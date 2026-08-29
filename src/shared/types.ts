@@ -1,0 +1,291 @@
+// ============================================================================
+// Shared types used by main process, preload and renderer.
+// ============================================================================
+
+export interface ModelFile {
+  name: string
+  path: string
+}
+
+// A single .gguf model file that lives inside a model group (folder).
+export interface ModelEntry {
+  name: string
+  path: string
+  size: number
+}
+
+// Multimodal projector file detected alongside models in the same folder.
+export interface MmprojFile {
+  name: string
+  path: string
+  size: number
+}
+
+// A sidecar draft/speculative-head file detected alongside models in the
+// same folder — same treatment as MmprojFile (shown non-interactively in the
+// Models tab, excluded from the Template Model File dropdown), but tagged
+// with its detected tier.
+export interface SpecDecodeSidecarFile {
+  name: string
+  path: string
+  size: number
+  tier: number
+  method: string
+  label: string
+}
+
+// LM-Studio style grouping: one folder may hold several .gguf model files plus
+// (optionally) a single shared mmproj file. All models in the folder share it.
+export interface ModelGroup {
+  folder: string        // display name (folder basename)
+  folderPath: string    // absolute path to the folder
+  external: boolean     // true when the folder is under an external model folder
+  models: ModelEntry[]  // .gguf/.bin/.ggml files excluding mmproj and spec-decode sidecars
+  mmproj: MmprojFile | null
+  specDecodeSidecars: SpecDecodeSidecarFile[]
+  totalSize: number     // sum of models + mmproj
+  modelSize: number     // sum of models only
+}
+
+export interface BackendVersion {
+  id: string              // unique key: `${rootIndex}::${backendKey}::${version}`
+  name: string            // stable version identifier (version subfolder name) — used for template matching
+  displayName: string     // human readable, e.g. "llama.cpp: (b10448-...)"
+  backendKey: string      // fork folder name, e.g. "llama.cpp" — used for commands lookup
+  version: string         // version subfolder name (alias of `name`)
+  path: string            // absolute path to the directory containing the exe (cwd)
+  exe: string             // exe filename, relative to `path`
+  hasCommands: boolean    // whether a commands.json exists for backendKey
+  rootDir: string         // backend root folder (default BACKEND_DIR or external)
+  external: boolean       // true when discovered inside an external backend folder
+}
+
+export interface CommandParam {
+  arg: string
+  short?: string
+  label: string
+  description: string
+  type: 'boolean' | 'number' | 'string' | 'select' | 'text'
+  default?: string | number | boolean | null
+  options?: string[]
+  min?: number
+  max?: number
+  placeholder?: string
+  env?: string
+  deprecated?: boolean
+  // When true, the select widget for this param omits the synthetic empty
+  // "Default" choice — used for params (like --load-mode) whose own option
+  // list already includes an explicit value equivalent to "don't override
+  // this" (e.g. 'auto'), so a separate blank placeholder would just be a
+  // confusing duplicate of one of the real choices.
+  requireValue?: boolean
+}
+export interface CommandCategory {
+  name: string
+  icon: string
+  commands: CommandParam[]
+}
+export interface CommandsSchema {
+  version: string
+  categories: CommandCategory[]
+}
+export interface Template {
+  id: string
+  name: string
+  description?: string
+  backendVersion?: string
+  modelPath?: string
+  serverPort: number
+  args: Record<string, string | number | boolean | null>
+  tags?: string[]
+  launchMode?: 'chat' | 'api'
+  createdAt: string
+  updatedAt: string
+  _file?: string
+}
+export interface ReleaseAsset {
+  name: string
+  downloadUrl: string
+  size: number
+}
+export interface ReleaseInfo {
+  tagName: string
+  name: string
+  url: string
+  publishedAt: string
+  isNewer?: boolean
+  assets: ReleaseAsset[]
+  error?: string
+}
+// 'stopping' = a Stop was requested and we're waiting for the process tree to
+// die + the port to be released (Stop→Start race fix). The Start button is
+// disabled and shows a spinner during this short window.
+export type RunningStatus = 'idle' | 'running' | 'stopping' | 'error'
+export interface CardState {
+  template: Template
+  status: RunningStatus
+  pid?: number
+  expanded: boolean
+  tempPort?: number
+}
+
+// Tracked backend repository (a fork of llama.cpp to watch for releases).
+export interface TrackedBackend {
+  id: string              // stable slug, e.g. "llama-cpp" or "atomic-llama-cpp-turboquant"
+  repo: string            // "owner/repo"
+  name: string            // display name e.g. "llama.cpp"
+  folderName: string      // subfolder name under BACKEND_DIR for this backend
+  isDefault: boolean      // true for built-in entries (cannot be deleted)
+  // Optional default options injected into the commands.json for select params,
+  // keyed by the param arg name (e.g. "--cache-type-k").
+  defaultOptions?: Record<string, string[]>
+}
+
+// Result of checking a single tracked backend for updates.
+export interface TrackedBackendRelease extends ReleaseInfo {
+  trackedId: string
+  folderName: string
+}
+
+// Aggregated result of the global "Check for updates" action.
+export interface BackendsTrackerResult {
+  results: TrackedBackendRelease[]
+}
+
+// Theme preference stored in settings.json.
+export type ThemePref = 'system' | 'dark' | 'light'
+
+// CPU hardware info used for thread slider bounds and recommended defaults.
+export interface CpuInfo {
+  physicalCores: number   // physical core count (not logical/hyperthreaded)
+  logicalCores: number    // logical processor count (os.cpus().length)
+  modelName: string       // CPU model string
+}
+
+// Speculative decoding mode exposed in the Advanced Parameters UI.
+export type SpeculationMode = 'off' | 'mtp' | 'draft' | 'dspark'  // superseded by SpecMethod; kept for the stored detection-cache shape
+// Full speculative-decoding tier system: native model-embedded MTP, external
+// draft models, and EAGLE3/DSpark2/DFlash2 draft heads.
+export type SpecMethod = 'off' | 'native-mtp' | 'draft-model' | 'eagle3' | 'dspark2' | 'dflash2'
+export interface SpecCandidate { tier: number; method: SpecMethod; label: string; path: string | null; name: string | null; reason: string }
+export interface SpecDetectionResult { tier: number; method: SpecMethod; path?: string | null; reason?: string; candidates: SpecCandidate[]; error?: string }
+
+// GGUF model metadata extracted from the file header.
+export interface GgufMetadata {
+  blockCount: number | null       // llama.block_count — GPU layer slider max
+  contextLength: number | null    // llama.context_length — context slider max
+  expertCount: number | null      // llama.expert_count — MoE expert slider max
+  chatTemplate: string | null     // tokenizer.chat_template — Jinja editor
+  hiddenSize: number | null       // llama.embedding_length — VRAM KV math
+  kvHeads: number | null          // llama.attention.head_count_kv — VRAM KV math
+  modelName: string | null        // general.name
+  architecture: string | null     // general.architecture
+  isMoe: boolean                  // derived: expert_count > 0 or expert tensors found
+  fileSizeMB: number              // file size in MB for VRAM estimation
+  // BPW-accurate VRAM math: full attention geometry + file type.
+  headCount: number | null        // llama.attention.head_count — for head_dim = n_embd / n_head
+  headCountKv: number | null      // alias of kvHeads (explicit name)
+  keyLength: number | null        // llama.attention.key_length — explicit per-head K dim (overrides n_embd/n_head)
+  valueLength: number | null      // llama.attention.value_length — explicit per-head V dim
+  slidingWindow: number | null    // llama.attention.sliding_window — SWA layers cap KV at min(ctx, S)
+  kvLoraRank: number | null       // llama.attention.kv_lora_rank — MLA (DeepSeek-V2/V3) compressed latent
+  qkRopeHeadDim: number | null    // llama.attention.qk_rope_head_dim — MLA decoupled RoPE dim
+  expertUsedCount: number | null  // llama.expert_used_count — active experts (speed only, not RAM)
+  expertSharedCount: number | null // llama.expert_shared_count
+  fileType: string | null         // general.file_type — dominant quant enum (e.g. "Q4_K_M", "F16")
+  fileTypeValue: number | null    // numeric general.file_type enum (for BPW lookup)
+  // `fileType` above is now the FILENAME-derived quant label
+  // when the filename has a recognizable one (e.g. "...-UD-Q3_K_XL.gguf" ->
+  // "Q3_K_XL"), since Unsloth's Dynamic/mixed quants can have an internal
+  // general.file_type that legitimately disagrees with their own naming.
+  // fileTypeInternal keeps the raw internal metadata value for reference/BPW
+  // lookups (which need the ACTUAL dominant per-tensor type, not the
+  // marketing label, for an accurate weight-memory estimate).
+  fileTypeInternal: string | null
+  // The filename-derived quant label, kept
+  // separately (never used to override fileType above) purely so the UI can
+  // show it alongside the authoritative internal value when they disagree —
+  // see the Quant display in CmdParamsEditor.tsx.
+  fileTypeFilenameHint: string | null
+  vocabSize: number | null         // tokenizer vocabulary size — logits buffer estimate
+  // Hybrid SSM/attention models (Qwen3-Next, Qwen3.5/3.8, gpt-oss) —
+  // only every Nth layer (N = full_attention_interval) carries a KV cache.
+  // The rest use linear-attention/RNN with constant-size state. Dividing the
+  // layer count by this fixes the 3-4x KV overshoot for these architectures.
+  fullAttentionInterval: number | null
+  // Speculative decoding Tier 1 — whether this model's own GGUF metadata
+  // declares an embedded Multi-Token-Prediction head (the
+  // `{arch}.nextn_predict_layers` convention). A static fact of the model
+  // file, extracted once as part of this same metadata parse/cache — never
+  // re-scanned separately by the Speculative Decoding widget.
+  hasNativeMtp: boolean
+  error?: string
+}
+
+// VRAM telemetry returned by the main process for the budgeting algorithm.
+export interface VramInfo {
+  freeVRAMMB: number       // free VRAM in MB (0 if unavailable)
+  totalVRAMMB: number      // total VRAM in MB (0 if unavailable)
+  hasNvidia: boolean       // whether an NVIDIA GPU was detected (legacy flag)
+  gpuName: string | null   // full GPU model name (e.g. "AMD Radeon RX 9070 XT")
+  vendor?: string | null   // "NVIDIA" | "AMD" | "Intel" | "Other" | null
+  gpuType?: string | null  // "discrete" | "integrated" | null
+  error?: string
+}
+
+// System RAM info for guardrail enforcement.
+export interface SystemRamInfo {
+  totalRAMMB: number
+  freeRAMMB: number
+}
+
+// Model Loading Guardrail mode.
+export type GuardrailMode = 'off' | 'relaxed' | 'balanced' | 'strict' | 'custom'
+
+// Sampling preset for the presets manager.
+export interface SamplingPreset {
+  id: string
+  name: string
+  isDefault: boolean    // true for the 3 hardcoded presets
+  isStarred: boolean    // true for the main default preset
+  values: {
+    temperature?: number
+    topK?: number
+    topP?: number
+    minP?: number
+    repeatPenalty?: number
+    presencePenalty?: number
+  }
+}
+
+// Model Defaults settings.
+export interface ModelDefaultsSettings {
+  autoFitEnabled: boolean
+  autoFitContextLength: number
+  guardrailMode: GuardrailMode
+  customMaxSizeGB: number
+  // When true, memory calculations use the currently-available Free
+  // VRAM / Free RAM (polled every 10s). When false (default), they use the
+  // static maximum VRAM / RAM totals — more conservative & stable.
+  useCurrentMemState?: boolean
+  // MoE offloading strategy. 'offload' = find a good GPU layer count
+  // (default). 'max' = push as many layers to GPU as possible, forcing MoE
+  // expert weights onto CPU (--moe-cpu-layers). When 'max', the "Maximum
+  // available" AutoFill option is disabled (it would conflict).
+  moeOffloadStrategy?: 'offload' | 'max'
+}
+
+// Base URL Override settings.
+// The override forces every launched backend onto a single configurable port
+// (default 1234). Only the port number is user-editable; the URL is always
+// `http://localhost:<port>/v1`. Optionally the server can bind to all
+// interfaces (Serve on local network) and require an API key.
+export interface BaseUrlOverride {
+  enabled: boolean
+  port: number                 // just the port number (e.g. 1234)
+  serveOnLocalNetwork: boolean // when true, adds --host 0.0.0.0 to the server
+  apiKeyEnabled: boolean       // when true, adds --api-key <apiKey> to the server
+  apiKey: string               // the API key string
+}
+
+
