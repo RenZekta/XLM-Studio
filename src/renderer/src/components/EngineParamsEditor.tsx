@@ -10,7 +10,7 @@ import { strataInfoFor, strataVisionReader } from '../../../shared/strata'
 import type { CommandParam, CommandsSchema, StrataSettings, Template } from '../../../shared/types'
 import { ENGINES, type EngineId } from '../../../shared/engines'
 import {
-  buildStrataArgv, buildStrataQuickBaseline, estimateStrataMemory, strataDefaults, strataGgufDir, strataLaunchWarnings,
+  buildStrataArgv, buildStrataQuickBaseline, estimateStrataMemory, strataDefaults, strataLaunchSource, strataLaunchWarnings,
   STRATA_NATIVE_CONTEXT, STRATA_VARIANTS, strataIsCommon
 } from '../../../shared/strata'
 import { resolveEngineBackend } from '../utils/engineBackends'
@@ -252,7 +252,7 @@ export default function EngineParamsEditor({
   const preview = useMemo((): { tokens: PreviewToken[]; error?: string } => {
     if (!modelPath) return { tokens: [] }
     const built = buildStrataArgv({
-      ggufDir: strataGgufDir(modelPath), family: verdict?.family, model: verdict?.model, port: effectivePort,
+      ...strataLaunchSource(modelPath, verdict, args), family: verdict?.family, model: verdict?.model, port: effectivePort,
       args: parallelOverride ? { ...args, '--parallel': parallelOverride } : args,
       host: hostOverride, apiKey: apiKeyOverride, dataDir: strataCfg?.strataDataDir
     })

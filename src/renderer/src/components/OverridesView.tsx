@@ -157,6 +157,7 @@ export default function OverridesView() {
   const [engineTab, setEngineTab] = useState<EngineId>('llama.cpp')
   // Strata's own override (parallel requests); null = off.
   const [strataParallel, setStrataParallel] = useState<number | null>(null)
+  const [strataParallelDraft, setStrataParallelDraft] = useState<string | null>(null)
   useEffect(() => {
     window.api.getEngineSettings().then(e => setStrataParallel(e.strata.parallelOverride)).catch(() => {})
   }, [])
@@ -402,7 +403,7 @@ export default function OverridesView() {
               const currentValue = (modelDefaults as any)[field] ?? 4
               const draft = (parallelValueDraft as any)?.[draftKey]
               const commitValue = async (raw: number) => {
-                const clamped = Math.max(1, Math.min(256, Math.round(raw)))
+                const clamped = Math.max(1, Math.round(raw))
                 const d = { ...modelDefaults, [field]: clamped }
                 setModelDefaults(d); try { await window.api?.setModelDefaults?.(d) } catch {}
                 setParallelValueDraft((prev: any) => ({ ...(prev || {}), [draftKey]: null }))
@@ -411,7 +412,7 @@ export default function OverridesView() {
                 <div key={field} style={{ width: '100%', marginTop: 6 }}>
                   {label && <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 4, fontWeight: 600 }}>{label}</div>}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input type="range" min={1} max={64} step={1} value={currentValue} style={{ flex: 1 }}
+                    <input type="range" min={1} max={Math.max(64, currentValue)} step={1} value={currentValue} style={{ flex: 1 }}
                       onChange={(e) => commitValue(Number(e.target.value))} />
                     <input
                       type="text" inputMode="numeric" className="form-input" style={{ width: 70, textAlign: 'center' }}
@@ -731,7 +732,7 @@ export default function OverridesView() {
               <div>
                 <div className="settings-row-label">Override --parallel for every Strata Template</div>
                 <div className="settings-row-sub">
-                  Strata decodes one request at a time by default (1). Each extra slot takes VRAM from the expert cache, so speed drops as slots are added. Range 1 to 8.
+                  Strata decodes one request at a time by default (1). Each extra slot takes VRAM from the expert cache, so speed drops as slots are added. XLM Studio sets no limit; each model's engine uses its own maximum and says so when it starts.
                 </div>
               </div>
               <div className="toggle-wrap">
@@ -744,11 +745,20 @@ export default function OverridesView() {
             {strataParallel !== null && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <input
-                  type="range" min={1} max={8} step={1} value={strataParallel}
+                  type="range" min={1} max={Math.max(64, strataParallel)} step={1} value={strataParallel}
                   onChange={e => saveStrataParallel(Number(e.target.value))}
                   style={{ flex: 1 }}
                 />
-                <span className="mono" style={{ minWidth: 20, textAlign: 'right' }}>{strataParallel}</span>
+                <input
+                  type="number" min={1} step={1} className="form-input" style={{ width: 70, textAlign: 'center' }}
+                  value={strataParallelDraft ?? String(strataParallel)}
+                  onChange={e => {
+                    setStrataParallelDraft(e.target.value)
+                    const n = Math.floor(Number(e.target.value))
+                    if (e.target.value !== '' && Number.isFinite(n) && n >= 1) saveStrataParallel(n)
+                  }}
+                  onBlur={() => setStrataParallelDraft(null)}
+                />
               </div>
             )}
           </div>

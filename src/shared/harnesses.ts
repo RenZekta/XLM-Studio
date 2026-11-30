@@ -102,6 +102,10 @@ export interface HarnessSettings {
   // Harnesses that keep an "XLM Studio" provider.
   syncOn: HarnessId[]
   autoUpdate: boolean
+  // The share of a model's context window a harness may ask for as one reply
+  // (its max output tokens). A reply as long as the whole window leaves no room
+  // for the prompt, and the harness cannot compact a conversation that has none.
+  maxOutputPercent: number
   // Config folder overrides (DSH_HOME, the pi agent folder, the opencode, Kimi, Qwen, Crush and Goose config folders).
   configDirs: Partial<Record<HarnessId, string>>
   // Pithagoras runs in a container built from a git clone: the folder of that
@@ -114,9 +118,23 @@ export interface HarnessSettings {
   pithagorasWorkspacesDir: string
 }
 
+export const DEFAULT_MAX_OUTPUT_PERCENT = 85
+
+export function clampMaxOutputPercent(v: unknown): number {
+  const n = Math.round(Number(v))
+  return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : DEFAULT_MAX_OUTPUT_PERCENT
+}
+
+// A model's max output tokens for a share of its context; 0 when the context is not known.
+export function maxOutputTokens(contextWindow: number, percent: number): number {
+  if (!(contextWindow > 0)) return 0
+  return Math.max(1, Math.floor(contextWindow * clampMaxOutputPercent(percent) / 100))
+}
+
 export const DEFAULT_HARNESS_SETTINGS: HarnessSettings = {
   syncOn: [],
   autoUpdate: false,
+  maxOutputPercent: DEFAULT_MAX_OUTPUT_PERCENT,
   configDirs: {},
   pithagorasDir: '',
   pithagorasUrl: '',
@@ -141,6 +159,7 @@ export function migrateHarnessSettings(raw: any): HarnessSettings {
   return {
     syncOn: HARNESS_ORDER.filter(id => syncOn.includes(id)),
     autoUpdate: !!raw?.autoUpdate,
+    maxOutputPercent: raw?.maxOutputPercent === undefined ? DEFAULT_MAX_OUTPUT_PERCENT : clampMaxOutputPercent(raw.maxOutputPercent),
     configDirs,
     pithagorasDir: typeof raw?.pithagorasDir === 'string' ? raw.pithagorasDir.trim() : '',
     pithagorasUrl: typeof raw?.pithagorasUrl === 'string' ? raw.pithagorasUrl.trim().replace(/\/+$/, '') : '',
@@ -221,6 +240,8 @@ export interface HarnessModel {
   // 0 when it can't be told; the harness default applies then.
   contextWindow: number
   maxTokens: number
+  // The share of the context window maxTokens was taken from.
+  outputPercent: number
   vision: boolean
   // The model thinks before it answers (the harness shows and handles reasoning).
   reasoning: boolean
@@ -241,6 +262,8 @@ export interface ProviderBuildInput {
   nativeContext: (modelPath: string) => number | null
   // The model's chat template from its GGUF header, when known.
   chatTemplate: (modelPath: string) => string | null
+  // The share of the context window offered as max output tokens; 85 when absent.
+  maxOutputPercent?: number
 }
 
 export interface SkippedTemplate {
@@ -339,7 +362,8 @@ export function buildHarnessProviders(templates: Template[], input: ProviderBuil
     let g = groups.get(key)
     if (!g) { g = { main: followsOverride, port, apiKey, models: [] }; groups.set(key, g) }
     const ctx = templateContext(t, input.autoFit, input.nativeContext)
-    g.models.push({ id, name: str(t.name) || id, contextWindow: ctx, maxTokens: ctx, vision: hasVision(t), reasoning: templateReasoning(t, input.chatTemplate) })
+    const outputPercent = clampMaxOutputPercent(input.maxOutputPercent ?? DEFAULT_MAX_OUTPUT_PERCENT)
+    g.models.push({ id, name: str(t.name) || id, contextWindow: ctx, maxTokens: maxOutputTokens(ctx, outputPercent), outputPercent, vision: hasVision(t), reasoning: templateReasoning(t, input.chatTemplate) })
   }
 
   const providers: HarnessProvider[] = []

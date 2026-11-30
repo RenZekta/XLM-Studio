@@ -3,6 +3,7 @@ function cleanName(filename: string): string {
   return filename
     .replace(/\.gguf$/i, '')
     .replace(/\.ggml$/i, '')
+    .replace(/\.strata$/i, '')
     .replace(/[_-]+/g, ' ')
     .replace(/\b(Q\d[_KMS]*|IQ\d[_KMS]*|F16|F32|BF16|GGUF|GGML)\b/gi, '') 
     .replace(/\s+/g, ' ')

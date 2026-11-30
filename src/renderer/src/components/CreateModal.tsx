@@ -216,11 +216,14 @@ export default function CreateModal() {
     const notes: string[] = []
     if (parsed.ggufDir) {
       const same = (a: string, b: string) => a.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase() === b.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase()
-      const files = models.filter(g => same(g.folderPath, parsed.ggufDir)).flatMap(g => g.models)
+      // A custom build is given its file; any other model is given its folder.
+      const isFile = /\.(gguf|strata)$/i.test(parsed.ggufDir)
+      const dir = isFile ? parsed.ggufDir.replace(/[^\\/]+$/, '') : parsed.ggufDir
+      const files = models.filter(g => same(g.folderPath, dir)).flatMap(g => g.models)
       const variant = String(parsed.args['--model'] ?? '').toLowerCase()
-      const pick = (variant && files.find(f => f.name.toLowerCase().includes(variant))) || files[0]
+      const pick = (isFile && files.find(f => same(f.path, parsed.ggufDir))) || (variant && files.find(f => f.name.toLowerCase().includes(variant))) || files[0]
       if (pick) {
-        if (!modelPath || !same(modelPath.replace(/[^\\/]+$/, ''), parsed.ggufDir)) setModelPath(pick.path)
+        if (isFile ? !same(modelPath, pick.path) : !modelPath || !same(modelPath.replace(/[^\\/]+$/, ''), parsed.ggufDir)) setModelPath(pick.path)
       } else if (!modelPath) {
         notes.push(`Pick the model file inside ${parsed.ggufDir}: it is not in your model folders.`)
       }

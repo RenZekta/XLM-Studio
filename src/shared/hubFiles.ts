@@ -1,7 +1,8 @@
-// The GGUF files of a Hugging Face repo, grouped into what the user actually
+// The GGUF and .strata files of a Hugging Face repo, grouped into what the user actually
 // chooses between: one file, or a model split into numbered shards
 // ("name-00001-of-00004.gguf") that only work together.
 import { parseShardName } from './ggufShards'
+import { isStrataPackFile, strataPackRole } from './strataPack'
 
 export interface HubFile {
   name: string        // path inside the repo
@@ -13,7 +14,7 @@ export interface HubEntry {
   key: string
   title: string       // the file name; for a shard set, the name without its shard suffix
   folder: string      // repo folder the files sit in, '' for the root
-  support: boolean    // a vision projector or a speculative-decoding head rather than a model
+  support: boolean    // a vision projector, a Strata Vision or Engram file or a speculative-decoding head rather than a model
   shards: HubFile[]   // in shard order; one item for a single file
   shardCount: number  // how many parts the file names promise, 1 for a single file
   size: number        // of the listed shards
@@ -76,7 +77,7 @@ export function groupHubFiles(files: HubFile[], repoName: string): HubEntry[] {
     entry.shards = ranked.map(r => r.f)
     entry.size = entry.shards.reduce((sum, f) => sum + f.size, 0)
     entry.complete = ranked.length === entry.shardCount && ranked.every((r, i) => r.n === i + 1)
-    entry.support = entry.shards.some(f => MMPROJ_RE.test(f.name)) ||
+    entry.support = entry.shards.some(f => MMPROJ_RE.test(f.name) || (isStrataPackFile(f.name) && strataPackRole(baseOf(f.name)) !== 'model')) ||
       entry.folder.split('/').some(part => SUPPORT_FOLDER_RE.test(part)) ||
       (SUPPORT_NAME_RE.test(entry.shards[0].name) && entry.size <= SUPPORT_MAX_BYTES)
     ;(entry.support ? support : models).push(entry)

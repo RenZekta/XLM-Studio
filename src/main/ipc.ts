@@ -18,7 +18,7 @@ import type {
   ThemePref, ReleaseInfo, BaseUrlOverride, McpSettings, KvCacheCheckpointSettings, CheckpointMode,
   StrataSettings, StrataModelInfo, GitEngineStatus, InstalledOtherPlatform, EngineInstallMode
 } from '../shared/types'
-import { MCP_TOOL_IDS } from '../shared/types'
+import { MCP_TOOL_IDS, type StrataCompanionFile } from '../shared/types'
 import { extractBackendTypeFromAssetName } from '../shared/backendType'
 import { compareBackendVersions, isComparableBackendVersion, selectLatestRelease } from '../shared/backendVersion'
 import { BEELLAMA_BACKEND_KEY, BEELLAMA_KV_TYPES, BEELLAMA_EXTRA_COMMANDS } from '../shared/backendForks'
@@ -49,14 +49,16 @@ import { cloneOsOf } from './workDirs'
 import { mergeDefaultTracked, mergeCardForks } from '../shared/trackedMerge'
 import { setBackendKeyAliases } from '../shared/backendPin'
 import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
-import { strataTableHash, strataVerdict, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint } from '../shared/strata'
+import { strataTableHash, strataVerdict, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
 import { fingerprintGguf, ggufPresentShards } from './ggufTensors'
 import { groupShardedModels, parseShardName, shardName } from '../shared/ggufShards'
 import { resolveAppIcon } from './appIcon'
 import { parseFamilyTags, parseStrataCatalog, type StrataCatalog } from './strataCatalog'
 import { removeStrataRunScripts, type StrataRef } from './strataCleanup'
+import { readStrataPack, strataImportPlan } from './strataPack'
+import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataVerdictFromPlan } from '../shared/strataPack'
 import { resolvePinned } from '../shared/backendPin'
-import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter } from './strataDrafting'
+import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython } from './strataDrafting'
 import { LineAssembler } from './lineAssembler'
 import {
   STRATA_DATA_DIRNAME, DEFAULT_STRATA_DATA, strataLauncherName, looksLikeStrataClone, strataSourceDir, gitAvailable,
@@ -425,7 +427,7 @@ function migrateStrataSettings(raw: any): StrataSettings {
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
   return {
     pullBeforeLaunch: raw?.pullBeforeLaunch ?? true,
-    parallelOverride: Number.isInteger(raw?.parallelOverride) && raw.parallelOverride >= 1 && raw.parallelOverride <= 8 ? raw.parallelOverride : null,
+    parallelOverride: Number.isInteger(raw?.parallelOverride) && raw.parallelOverride >= 1 ? raw.parallelOverride : null,
     data: {
       mode: raw?.data?.mode === 'isolated' ? 'isolated' : 'global',
       dataDir: str(raw?.data?.dataDir),
@@ -854,9 +856,16 @@ function isMmprojFile(name: string): boolean {
   return MMPROJ_REGEX.test(name) && MODEL_EXTS.includes(extname(lower))
 }
 
+// The Vision and Engram files of a Strata model: kept with the folder, never listed as models.
+function isStrataCompanionFile(name: string): boolean {
+  return isStrataPackFile(name) && strataPackRole(name) !== 'model'
+}
+
 function isModelFile(name: string): boolean {
   const lower = name.toLowerCase()
   if (lower.endsWith('.tmp')) return false
+  // A Strata pack is a model unless it is a file that belongs to one (Vision, Engram).
+  if (isStrataPackFile(lower)) return strataPackRole(lower) === 'model'
   // No longer excludes spec-decode sidecars here — that
   // now needs the file's SIZE too (see isSpecDecodeSidecarFile above), which
   // isn't available from a filename alone. scanModelFolder below does the
@@ -880,8 +889,16 @@ async function scanModelFolder(folderPath: string, external: boolean): Promise<M
   // renderer (so the Models tab can show them, non-interactively, inside
   // their folder — same treatment as mmproj).
   const specDecodeSidecars: SpecDecodeSidecarFile[] = []
+  const strataCompanions: StrataCompanionFile[] = []
   for (const e of entries) {
     if (!e.isFile()) continue
+    if (isStrataCompanionFile(e.name)) {
+      try {
+        const st = await fsPromises.stat(join(folderPath, e.name))
+        strataCompanions.push({ name: e.name, path: join(folderPath, e.name), size: st.size, role: strataPackRole(e.name) as 'vision' | 'engram' })
+      } catch {}
+      continue
+    }
     if (isMmprojFile(e.name)) {
       try {
         const st = await fsPromises.stat(join(folderPath, e.name))
@@ -904,7 +921,7 @@ async function scanModelFolder(folderPath: string, external: boolean): Promise<M
   // Every projector is kept, the most precise first; that one is the default.
   const mmprojs = sortMmprojs(mmprojFiles)
   const mmproj: MmprojFile | null = mmprojs[0] ?? null
-  if (models.length === 0 && !mmproj && specDecodeSidecars.length === 0) return null
+  if (models.length === 0 && !mmproj && specDecodeSidecars.length === 0 && strataCompanions.length === 0) return null
   // The shards of a split model are one model, not several.
   const grouped = groupShardedModels(models)
   const modelSize = grouped.reduce((a, m) => a + m.size, 0)
@@ -917,7 +934,8 @@ async function scanModelFolder(folderPath: string, external: boolean): Promise<M
     mmproj,
     mmprojs,
     specDecodeSidecars,
-    totalSize: modelSize + mmprojSize,
+    strataCompanions,
+    totalSize: modelSize + mmprojSize + strataCompanions.reduce((a, c) => a + c.size, 0),
     modelSize
   }
 }
@@ -928,6 +946,7 @@ async function scanModelFolder(folderPath: string, external: boolean): Promise<M
 async function scanModelRoot(rootDir: string, rootExternal: boolean): Promise<ModelGroup[]> {
   const groups: ModelGroup[] = []
   const looseModels: ModelEntry[] = []
+  const looseCompanions: StrataCompanionFile[] = []
   let topEntries: import('fs').Dirent[]
   try {
     topEntries = await fsPromises.readdir(rootDir, { withFileTypes: true })
@@ -939,6 +958,11 @@ async function scanModelRoot(rootDir: string, rootExternal: boolean): Promise<Mo
       const subPath = join(rootDir, e.name)
       const g = await scanModelFolder(subPath, rootExternal)
       if (g) groups.push(g)
+    } else if (isStrataCompanionFile(e.name)) {
+      try {
+        const st = await fsPromises.stat(join(rootDir, e.name))
+        looseCompanions.push({ name: e.name, path: join(rootDir, e.name), size: st.size, role: strataPackRole(e.name) as 'vision' | 'engram' })
+      } catch {}
     } else if (isModelFile(e.name)) {
       // Loose model file at the root of the storage folder — wrap it as its own group
       // using the storage folder name, so it still appears in the list.
@@ -955,6 +979,7 @@ async function scanModelRoot(rootDir: string, rootExternal: boolean): Promise<Mo
             mmproj: null,
             mmprojs: [],
             specDecodeSidecars: [{ name: e.name, path: join(rootDir, e.name), size: st.size, tier: tierDef.tier, method: tierDef.method, label: tierDef.label }],
+            strataCompanions: [],
             totalSize: st.size,
             modelSize: 0
           })
@@ -974,8 +999,16 @@ async function scanModelRoot(rootDir: string, rootExternal: boolean): Promise<Mo
       mmproj: null,
       mmprojs: [],
       specDecodeSidecars: [],
-      totalSize: model.size,
+      strataCompanions: isStrataPackFile(model.name) ? looseCompanions : [],
+      totalSize: model.size + (isStrataPackFile(model.name) ? looseCompanions.reduce((a, c) => a + c.size, 0) : 0),
       modelSize: model.size
+    })
+  }
+  // Companions with no pack beside them still show, so they are not lost from the list.
+  if (looseCompanions.length && !looseModels.some(m => isStrataPackFile(m.name))) {
+    groups.push({
+      folder: basename(rootDir), folderPath: rootDir, external: rootExternal, models: [], mmproj: null, mmprojs: [],
+      specDecodeSidecars: [], strataCompanions: looseCompanions, totalSize: looseCompanions.reduce((a, c) => a + c.size, 0), modelSize: 0
     })
   }
   return groups
@@ -3443,7 +3476,7 @@ export function registerIpcHandlers(): void {
 
   // ----- File pickers -----
   ipcMain.handle('pick-model-file', async () => {
-    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML Models', extensions: ['gguf', 'bin', 'ggml'] }], properties: ['openFile'] })
+    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML / Strata Models', extensions: ['gguf', 'bin', 'ggml', 'strata'] }], properties: ['openFile'] })
     if (r.canceled || !r.filePaths.length) return null
     return { name: basename(r.filePaths[0]), path: r.filePaths[0] }
   })
@@ -3753,6 +3786,7 @@ export function registerIpcHandlers(): void {
         })
         await prepareDrafting({
           cloneDir: opts.backendPath, dataDir: data.dataDir, family: valueAfter('--family'), model: valueAfter('--model'),
+          customSource: valueAfter('--custom-label') ? valueAfter('--gguf-dir') : null,
           mode: drafter.mode, tags: parseFamilyTags(setupText, strataModuleReader(opts.backendPath)), env: data.env,
           io: { log: (line: string) => { sendLine(line); if (line.startsWith('Drafter:')) emitAppLog(opts.id, opts.name, line) } },
           installOnly: () => {
@@ -4962,7 +4996,7 @@ export function registerIpcHandlers(): void {
         const m = String(res.headers.link || '').match(/<([^>]+)>\s*;\s*rel="next"/)
         next = m && new URL(m[1]).hostname === 'huggingface.co' ? m[1] : null
       }
-      return entries.filter((f: any) => f.type === 'file' && f.path.toLowerCase().endsWith('.gguf')).map((f: any) => ({
+      return entries.filter((f: any) => f.type === 'file' && /\.(gguf|strata)$/i.test(f.path)).map((f: any) => ({
         name: f.path,
         size: f.size || 0,
         downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${f.path}`
@@ -5126,6 +5160,40 @@ export function registerIpcHandlers(): void {
   // key_length, value_length, sliding_window, MLA kv_lora_rank/qk_rope_head_dim,
   // file_type). Uses a typed reader that walks the metadata KV array and tensor
   // info array.
+  // A .strata pack has no GGUF header: its facts are in the manifest (Section 0).
+  // A pack whose manifest cannot be unpacked still gets a family from its name
+  // or size, and the engine reads the file itself when it starts.
+  async function extractStrataPackMetadata(modelPath: string, result: any) {
+    const fn = basename(modelPath)
+    const tell = (status: 'done' | 'error') => BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) win.webContents.send('metadata-extracting', { modelPath, name: fn, status })
+    })
+    const pack = await readStrataPack(modelPath)
+    // Not cached: a download in progress becomes readable later.
+    if (!pack.header) { tell('error'); return { ...result, error: `Not a usable .strata file: ${pack.problem ?? 'unreadable'}` } }
+    const facts = pack.manifest ? strataPackMetadata(pack.manifest) : null
+    const manifestFamily = pack.manifest ? strataPackFamily(pack.manifest) : null
+    Object.assign(result, {
+      fileSizeMB: Math.round(pack.size / (1024 * 1024)),
+      architecture: facts?.architecture ?? null, modelName: facts?.modelName ?? null, chatTemplate: facts?.chatTemplate ?? null,
+      blockCount: facts?.blockCount ?? null, contextLength: facts?.contextLength ?? null, expertCount: facts?.expertCount ?? null,
+      hiddenSize: facts?.hiddenSize ?? null, kvHeads: facts?.kvHeads ?? null, headCount: facts?.headCount ?? null,
+      isMoe: (facts?.expertCount ?? 0) > 0,
+      fileType: 'Strata pack',
+      strataPack: { family: manifestFamily ?? strataPackFamilyFromHints(fn, pack.size), manifestRead: !!pack.manifest, layout: pack.header.layout }
+    })
+    result.schemaVersion = METADATA_SCHEMA_VERSION
+    metadataCache[modelPath] = result
+    saveMetadataCache()
+    BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('gguf-metadata-updated', { modelPath, meta: result })
+        win.webContents.send('metadata-extracting', { modelPath, name: fn, status: 'done' })
+      }
+    })
+    return result
+  }
+
   async function extractGgufMetadataImpl(modelPath: string) {
     // Check the persistent cache first — metadata is stable for a given
     // file (it's read from the GGUF header), so caching avoids re-parsing on
@@ -5177,6 +5245,7 @@ export function registerIpcHandlers(): void {
         }
         return { ...result, error: 'File not found' }
       }
+      if (isStrataPackFile(modelPath)) return await extractStrataPackMetadata(modelPath, result)
       // The weights of a split model are spread over all its shards.
       let modelBytes = 0
       for (const shard of ggufPresentShards(modelPath)) modelBytes += (await fsPromises.stat(shard)).size
@@ -5700,7 +5769,9 @@ export function registerIpcHandlers(): void {
   // needs nothing here. While no engine is installed the snapshot we ship
   // stands in for the default Strata, so a model still shows what Strata
   // would say about it.
-  interface StrataEngineData { key: string; table: StrataTable | null; hash: string }
+  // `dir` is the engine's source folder (where strata.py is) and `epoch` changes when the engine
+  // is updated or gets its Python environment: what the engine says about a pack is asked again then.
+  interface StrataEngineData { key: string; table: StrataTable | null; hash: string; dir: string | null; epoch: string; custom: boolean }
   const strataTableCache = new Map<string, { stamp: number; table: StrataTable; hash: string }>()
   function readStrataTable(file: string): { table: StrataTable; hash: string } | null {
     try {
@@ -5713,6 +5784,21 @@ export function registerIpcHandlers(): void {
       return entry
     } catch {
       return null
+    }
+  }
+  // Whether an engine's setup.py has --custom-label (Strata 0.2.23 and later), read again when the file changes.
+  const strataCustomCache = new Map<string, { stamp: number; custom: boolean }>()
+  function setupTakesCustomLabel(dir: string): boolean {
+    const file = join(dir, 'setup.py')
+    try {
+      const stamp = statSync(file).mtimeMs
+      const hit = strataCustomCache.get(file)
+      if (hit && hit.stamp === stamp) return hit.custom
+      const custom = readFileSync(file, 'utf-8').includes('"--custom-label"')
+      strataCustomCache.set(file, { stamp, custom })
+      return custom
+    } catch {
+      return false
     }
   }
   async function installedStrataEngines(): Promise<StrataEngineData[]> {
@@ -5730,11 +5816,14 @@ export function registerIpcHandlers(): void {
       // models are not the ones the snapshot lists.
       const file = existsSync(own) ? own : t.id === 'strata' ? bundled : null
       const read = file ? readStrataTable(file) : null
-      engines.push({ key: t.folderName, table: read?.table ?? null, hash: read?.hash ?? 'none' })
+      const dir = strataSourceDir(clone)
+      let setupStamp = '-'
+      try { setupStamp = String(statSync(join(dir, 'setup.py')).mtimeMs) } catch {}
+      engines.push({ key: t.folderName, table: read?.table ?? null, hash: read?.hash ?? 'none', dir, epoch: `${setupStamp}:${existsSync(venvPython(dir)) ? 'env' : 'noenv'}`, custom: setupTakesCustomLabel(dir) })
     }
     if (engines.length === 0) {
       const read = readStrataTable(bundled)
-      engines.push({ key: '', table: read?.table ?? null, hash: read?.hash ?? 'none' })
+      engines.push({ key: '', table: read?.table ?? null, hash: read?.hash ?? 'none', dir: null, epoch: '-', custom: false })
     }
     return engines
   }
@@ -5797,20 +5886,33 @@ export function registerIpcHandlers(): void {
     return run
   }
 
+  // Strata's own format is a supported kind of file, so a readable pack always has a verdict. When the
+  // engine can look at the file itself, what it says wins: a fork may run other packs, or fewer.
+  async function strataPackVerdictFor(modelPath: string, meta: any, e: StrataEngineData): Promise<StrataVerdict> {
+    const facts = meta.strataPack as { family: string | null } | undefined
+    const baseline = strataPackBaseline({ name: basename(modelPath), size: statSync(modelPath).size, family: facts?.family ?? null })
+    const plan = e.dir ? await strataImportPlan(e.dir, modelPath) : null
+    return plan ? strataVerdictFromPlan(plan) : baseline
+  }
+
   async function computeStrataInfo(modelPath: string, meta: any, given?: StrataEngineData[]): Promise<any> {
     try {
       const engines = given ?? await installedStrataEngines()
       const have: Record<string, StrataModelInfo> = meta.strataEngines ?? {}
-      const upToDate = engines.length === Object.keys(have).length && engines.every(e => have[e.key]?.tableHash === e.hash)
+      // A pack is judged by the engine itself, so its verdict goes stale with the engine, not with the table.
+      const pack = isStrataPackFile(modelPath)
+      const stampOf = (e: StrataEngineData) => (pack ? `${e.hash}:pack:${e.epoch}` : e.hash) + (e.custom ? '+custom' : '')
+      const upToDate = engines.length === Object.keys(have).length && engines.every(e => have[e.key]?.tableHash === stampOf(e))
       if (upToDate && meta.strata) return meta
       const next: Record<string, StrataModelInfo> = {}
       let fp: StrataFingerprint | null | undefined
       for (const e of engines) {
-        if (have[e.key]?.tableHash === e.hash) { next[e.key] = have[e.key]; continue }
-        if (!e.table) { next[e.key] = { ...STRATA_NO_TABLE, tableHash: e.hash }; continue }
+        if (have[e.key]?.tableHash === stampOf(e)) { next[e.key] = have[e.key]; continue }
+        if (pack) { next[e.key] = { ...(await strataPackVerdictFor(modelPath, meta, e)), tableHash: stampOf(e), customBuilds: e.custom }; continue }
+        if (!e.table) { next[e.key] = { ...STRATA_NO_TABLE, tableHash: stampOf(e), customBuilds: e.custom }; continue }
         if (fp === undefined) fp = await fingerprintCached(modelPath)
         next[e.key] = fp
-          ? { ...strataVerdict(fp, e.table), tableHash: e.hash }
+          ? { ...strataVerdict(fp, e.table), tableHash: stampOf(e), customBuilds: e.custom }
           // The marker makes the next request look again: the shards may have arrived.
           : { kind: 'unverified', detail: 'Some shards of this model are missing next to this file, so it cannot be checked.', tableHash: `${e.hash}:incomplete` }
       }
@@ -6161,9 +6263,9 @@ export function registerIpcHandlers(): void {
       cpuThreadsOverridePercent: Math.max(0, Math.min(100, Number(defaults.cpuThreadsOverridePercent) || 50)),
       parallelOverrideEnabled: !!defaults.parallelOverrideEnabled,
       parallelInferenceMode: (defaults.parallelInferenceMode === 'separate') ? 'separate' : 'unified',
-      parallelOverrideValue: Math.max(1, Math.min(256, Number(defaults.parallelOverrideValue) || 4)),
-      parallelOverrideValueDense: Math.max(1, Math.min(256, Number(defaults.parallelOverrideValueDense) || 4)),
-      parallelOverrideValueMoe: Math.max(1, Math.min(256, Number(defaults.parallelOverrideValueMoe) || 4)),
+      parallelOverrideValue: Math.max(1, Math.floor(Number(defaults.parallelOverrideValue)) || 4),
+      parallelOverrideValueDense: Math.max(1, Math.floor(Number(defaults.parallelOverrideValueDense)) || 4),
+      parallelOverrideValueMoe: Math.max(1, Math.floor(Number(defaults.parallelOverrideValueMoe)) || 4),
       perfMaxSessions: Math.max(1, Math.min(500, Number(defaults.perfMaxSessions) || 20)),
       autoOpenChatUI: !!defaults.autoOpenChatUI
     }
