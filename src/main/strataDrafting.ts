@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'fs'
-import { join } from 'path'
+import { existsSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'fs'
+import { join, resolve } from 'path'
 import { spawn, type SpawnOptions } from 'child_process'
 import { strataSourceDir } from './strataLayout'
 import { STRATA_SHAPE_FAMILIES } from '../shared/strata'
@@ -14,8 +14,9 @@ import { STRATA_SHAPE_FAMILIES } from '../shared/strata'
 
 // strata_control/drafting.py MODES.
 export const DRAFTING_MODES = ['auto', 'mtp', 'dflash2', 'off'] as const
-// The drafters of Hy4-Flash and Inkling-2-Mini (their families' DRAFTERS, besides off).
-export const SHAPE_DRAFTERS = ['dfly2', 'dspark'] as const
+// The drafters only Hy4-Flash and Inkling-2-Mini have, besides off (their families' DRAFTERS). Inkling-2-Mini's is DFlash 2,
+// which the Qwen families have too, so it is already in DRAFTING_MODES.
+export const SHAPE_DRAFTERS = ['dfly2'] as const
 export type DraftingMode = (typeof DRAFTING_MODES)[number] | (typeof SHAPE_DRAFTERS)[number]
 
 export function normalizeDrafting(v: unknown): DraftingMode {
@@ -103,8 +104,26 @@ export function writeConfigAtomic(path: string, text: string): void {
   renameSync(tmp, path)
 }
 
+// A custom build has a run config of its own, named after its label. It is found by the file it was
+// made from (custom_source), which setup writes as the absolute path it was given.
+export function customRunConfigPath(cloneDir: string, source: string): string | null {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const want = norm(source)
+  let names: string[] = []
+  try { names = readdirSync(cloneDir).filter(n => /^strata-.+\.json$/.test(n)) } catch { return null }
+  for (const n of names.sort()) {
+    try {
+      const cfg = JSON.parse(readFileSync(join(cloneDir, n), 'utf8'))
+      if (cfg && cfg.custom === true && typeof cfg.custom_source === 'string' && norm(cfg.custom_source) === want) return join(cloneDir, n)
+    } catch { /* not a run config */ }
+  }
+  return null
+}
+
 export interface PrepareInput {
   cloneDir: string
+  // The file a custom build runs, so its own run config is the one saved to (not the official model's).
+  customSource?: string | null
   dataDir: string
   family: string
   model: string
@@ -130,16 +149,18 @@ export async function prepareDrafting(p: PrepareInput): Promise<void> {
     }
     // setup.py, strata.py, .venv and the run configs share one folder.
     const src = strataSourceDir(p.cloneDir)
-    const cfgPath = runConfigPath(src, p.tags, p.family, p.model)
-    if (!cfgPath) {
+    const find = () => (p.customSource ? customRunConfigPath(src, p.customSource) : runConfigPath(src, p.tags, p.family, p.model))
+    let cfgPath = find()
+    if (!cfgPath && !p.customSource) {
       if (p.mode !== 'auto') io.log(`Drafter: unknown family "${p.family}", ${p.mode} not saved.`)
       return
     }
-    if (!existsSync(cfgPath) && p.mode === 'auto') return
-    if (!existsSync(cfgPath)) {
+    if (!cfgPath || !existsSync(cfgPath)) {
+      if (p.mode === 'auto') return
       io.log(`Drafter: no run config yet, installing first to save ${p.mode} ...`)
       const code = await p.installOnly()
-      if (code !== 0 || !existsSync(cfgPath)) {
+      cfgPath = find()
+      if (code !== 0 || !cfgPath || !existsSync(cfgPath)) {
         io.log(`Drafter: install ${code === 0 ? 'wrote no run config' : `failed (exit ${code})`}, ${p.mode} not saved.`)
         return
       }

@@ -21,7 +21,7 @@ import { applyPreset } from '../shared/cardRules'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { applyCardChange, cardCatalog, findPreset } from './cardTools'
 import { engineCardOf } from './engineCards'
-import { buildStrataArgv, buildStrataQuickBaseline, strataGgufDir, strataInfoFor, strataIsCommon } from '../shared/strata'
+import { buildStrataArgv, buildStrataQuickBaseline, strataInfoFor, strataIsCommon, strataLaunchSource } from '../shared/strata'
 
 // Speculative-decoding tier table — mirrors src/main/ipc.ts's own
 // SPEC_TIER_DEFS/classifySidecarFilename (and CmdParamsEditor.tsx's
@@ -224,15 +224,16 @@ async function buildStrataLaunchArgs(template: Template): Promise<{ args: string
   if (!template.modelPath) throw new ToolError('This Strata template has no model file selected.')
   let family: string | undefined
   let model: string | undefined
+  let info: ReturnType<typeof strataInfoFor>
   try {
     const meta = await D().getGgufMetadata(template.modelPath)
-    const info = strataInfoFor(meta, template.backendKey)
+    info = strataInfoFor(meta, template.backendKey)
     family = info?.family
     model = info?.model
   } catch {}
   const forcedParallel = (await D().loadSettings()).strata?.parallelOverride
   const built = buildStrataArgv({
-    ggufDir: strataGgufDir(template.modelPath), family, model,
+    ...strataLaunchSource(template.modelPath, info, template.args || {}), family, model,
     port: template.serverPort || 8080,
     args: { ...(template.args || {}), ...(forcedParallel ? { '--parallel': forcedParallel } : {}) }
   })

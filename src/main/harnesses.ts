@@ -922,7 +922,7 @@ export function initHarnessManager(deps: HarnessDeps) {
     return { all, h: all.harnesses ?? migrateHarnessSettings(null) }
   }
 
-  async function providersNow(all: SettingsLike): Promise<{ providers: HarnessProvider[]; skipped: SkippedTemplate[] }> {
+  async function providersNow(all: SettingsLike, h: HarnessSettings): Promise<{ providers: HarnessProvider[]; skipped: SkippedTemplate[] }> {
     const templates = deps.listTemplates() as unknown as Template[]
     // The builder is synchronous, so the trained contexts are looked up first.
     const autoFit = { enabled: !!all.modelDefaults?.autoFitEnabled, contextLength: Number(all.modelDefaults?.autoFitContextLength) || 0 }
@@ -943,7 +943,8 @@ export function initHarnessManager(deps: HarnessDeps) {
       override: all.baseUrlOverride,
       autoFit,
       nativeContext: p => native.get(p) ?? null,
-      chatTemplate: p => chat.get(p) ?? null
+      chatTemplate: p => chat.get(p) ?? null,
+      maxOutputPercent: h.maxOutputPercent
     })
   }
 
@@ -956,7 +957,7 @@ export function initHarnessManager(deps: HarnessDeps) {
   async function applySync(force: boolean): Promise<void> {
     const { all, h } = await settings()
     if (!h.syncOn.length) return
-    const { providers } = await providersNow(all)
+    const { providers } = await providersNow(all, h)
     const jobs: Array<{ id: HarnessId; files: ConfigFile[]; api?: string }> = []
     for (const id of HARNESS_ORDER) {
       if (!syncOn(h, id)) continue
@@ -1045,7 +1046,7 @@ export function initHarnessManager(deps: HarnessDeps) {
 
   async function getState(): Promise<HarnessState> {
     const { all, h } = await settings()
-    const { providers, skipped } = await providersNow(all)
+    const { providers, skipped } = await providersNow(all, h)
     const statuses = await Promise.all(HARNESS_ORDER.map(id => status(id, h, all)))
     return {
       settings: h,

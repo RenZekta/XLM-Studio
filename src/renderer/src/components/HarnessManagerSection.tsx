@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Plug, Download, Hammer, RefreshCw, Loader2, AlertCircle, Link2, Folder, Check, ExternalLink, Trash, Terminal } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { buildLogId } from '../../../shared/sourceBuild'
-import { HARNESSES, HARNESS_ORDER, type HarnessId, type HarnessSettings, type HarnessState, type HarnessStatus } from '../../../shared/harnesses'
+import { HARNESSES, HARNESS_ORDER, DEFAULT_MAX_OUTPUT_PERCENT, clampMaxOutputPercent, type HarnessId, type HarnessSettings, type HarnessState, type HarnessStatus } from '../../../shared/harnesses'
 
 function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
@@ -31,6 +31,8 @@ export default function HarnessManagerSection() {
   const [pithDir, setPithDir] = useState('')
   const [pithWork, setPithWork] = useState('')
   const [pithPassword, setPithPassword] = useState('')
+  // The slider moves freely and is saved when released, so dragging doesn't rewrite every harness config.
+  const [outputDraft, setOutputDraft] = useState<number | null>(null)
 
   // Only the newest answer counts, so a slow older one can't undo a newer state.
   const seq = useRef(0)
@@ -76,6 +78,13 @@ export default function HarnessManagerSection() {
       statuses: p.syncOn ? prev.statuses.map(st => ({ ...st, syncOn: p.syncOn!.includes(st.id) })) : prev.statuses
     }))
     await window.api.setHarnessSettings(p)
+  }
+
+  function commitOutput() {
+    if (outputDraft === null) return
+    const next = clampMaxOutputPercent(outputDraft)
+    setOutputDraft(null)
+    if (next !== settings!.maxOutputPercent) void patch({ maxOutputPercent: next })
   }
 
   async function check() {
@@ -246,6 +255,28 @@ export default function HarnessManagerSection() {
           )}
         </div>
       )}
+
+      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+        <div>
+          <div className="settings-row-label">Max output tokens</div>
+          <div className="settings-row-sub">
+            The share of each model's context window a harness may use for one reply. A reply allowed to fill the whole window leaves no room for the conversation, so a harness cannot compact it.
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%' }}>
+          <input
+            type="range" min={1} max={100} step={1} value={outputDraft ?? settings.maxOutputPercent}
+            style={{ flex: 1 }}
+            onChange={e => setOutputDraft(Number(e.target.value))}
+            onPointerUp={commitOutput} onKeyUp={commitOutput} onBlur={commitOutput}
+          />
+          <span className="mono" style={{ minWidth: 40, textAlign: 'right' }}>{outputDraft ?? settings.maxOutputPercent}%</span>
+          <button className="btn btn-ghost btn-sm" disabled={(outputDraft ?? settings.maxOutputPercent) === DEFAULT_MAX_OUTPUT_PERCENT}
+            onClick={() => { setOutputDraft(null); void patch({ maxOutputPercent: DEFAULT_MAX_OUTPUT_PERCENT }) }}>
+            Reset
+          </button>
+        </div>
+      </div>
 
       <div className="settings-row">
         <div>

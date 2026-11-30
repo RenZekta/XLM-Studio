@@ -9,7 +9,7 @@ import EngineParamsEditor from './EngineParamsEditor'
 import CardParamsEditor from './CardParamsEditor'
 import LayoutToolbar from './LayoutToolbar'
 import { engineDef, engineOf } from '../../../shared/engines'
-import { buildStrataArgv, strataGgufDir, strataInfoFor } from '../../../shared/strata'
+import { buildStrataArgv, strataInfoFor, strataLaunchSource } from '../../../shared/strata'
 import { resolveEngineBackend, resolveLlamaTarget } from '../utils/engineBackends'
 import { effectiveTemplatePort, starColorForPort } from '../utils/templatePort'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from '../../../shared/customArgs'
@@ -151,8 +151,9 @@ export default function ModelCard({ card, selected, cut }: Props) {
       // The Overrides page can force one parallel value on every Strata
       // Template, like the llama.cpp parallel override does for its own.
       const forcedParallel = (await window.api.getEngineSettings().catch(() => null))?.strata.parallelOverride
+      const info = strataInfoFor(meta, build.backendKey)
       const built = buildStrataArgv({
-        ggufDir: strataGgufDir(modelPath), family: strataInfoFor(meta, build.backendKey)?.family, model: strataInfoFor(meta, build.backendKey)?.model,
+        ...strataLaunchSource(modelPath, info, card.template.args), family: info?.family, model: info?.model,
         port: card.template.serverPort || 8080,
         args: forcedParallel ? { ...card.template.args, '--parallel': forcedParallel } : card.template.args
       })

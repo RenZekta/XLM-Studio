@@ -1,5 +1,5 @@
 {
-  "version": "2026.11.strata-2",
+  "version": "2026.11.strata-3",
   "categories": [
     {
       "name": "Model",
@@ -8,16 +8,23 @@
         {
           "arg": "--family",
           "label": "Model Family",
-          "description": "Which file family this GGUF belongs to (the engine's --family). Detected from the file when the engine's table knows it; the list is what the engine this Template runs on offers.",
+          "description": "Which file family this model file belongs to (the engine's --family). Detected from the file when the engine's table knows it; the list is what the engine this Template runs on offers.",
           "type": "string",
           "placeholder": "Pick one"
         },
         {
           "arg": "--model",
           "label": "Model Variant",
-          "description": "Which variant of the family this GGUF is (the engine's --model, e.g. its quantization). Detected from the file when the engine's table knows it; the list follows the family.",
+          "description": "Which variant of the family this model file is (the engine's --model, e.g. its quantization). Detected from the file when the engine's table knows it; the list follows the family.",
           "type": "string",
           "placeholder": "Pick one"
+        },
+        {
+          "arg": "--custom-label",
+          "label": "Custom Build Name",
+          "description": "Runs the model file as your own build (a fine-tune, a merge, another maker's quantization or .strata pack of a model Strata runs) under this name, with its own settings file; the official install of that model is left alone. Left empty, XLM Studio names the build after its file when the file is not one the engine installs.",
+          "type": "string",
+          "placeholder": "Automatic"
         },
         {
           "arg": "--vision",
@@ -210,13 +217,20 @@
           "placeholder": "700"
         },
         {
+          "arg": "--peer-reserve-mib",
+          "label": "Second-Card Reserve (MiB)",
+          "description": "Qwen3.6-35B-A3B on two GPUs: the VRAM the second-card expert tier leaves free there. The engine's default is 600.",
+          "type": "number",
+          "min": 0,
+          "placeholder": "600"
+        },
+        {
           "arg": "--parallel",
           "label": "Parallel Requests",
           "description": "Up to N requests decode together. Each slot takes VRAM from the expert cache. 1 means one at a time.",
           "type": "number",
           "default": 1,
-          "min": 1,
-          "max": 8
+          "min": 1
         }
       ]
     },
@@ -268,14 +282,13 @@
         {
           "arg": "--drafter",
           "label": "Drafter",
-          "description": "The speculative decoding drafter. Auto: Strata chooses best for the model and GPU based on measured speed. Drafters are downloaded at runtime. DFly2 is Hy4-Flash's drafter and DSpark is Inkling-2-Mini's; both are on by default, so Auto already uses them. Off turns DSpark off; Hy4-Flash's setup turns DFly2 on at every start, so Off does not apply there.",
+          "description": "The speculative decoding drafter. Auto: Strata chooses best for the model and GPU based on measured speed. Drafters are downloaded at runtime. DFly2 is Hy4-Flash's drafter and DFlash2 is Inkling-2-Mini's; both are on by default, so Auto already uses them. Off turns Inkling-2-Mini's drafter off; Hy4-Flash's setup turns DFly2 on at every start, so Off does not apply there.",
           "type": "select",
           "options": [
             "auto",
             "mtp",
             "dflash2",
             "dfly2",
-            "dspark",
             "off"
           ],
           "optionLabels": {
@@ -283,7 +296,6 @@
             "mtp": "MTP",
             "dflash2": "DFlash2",
             "dfly2": "DFly2 (Hy4-Flash)",
-            "dspark": "DSpark (Inkling-2-Mini)",
             "off": "Off"
           }
         },

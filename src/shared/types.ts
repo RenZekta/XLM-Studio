@@ -55,14 +55,24 @@ export interface ModelGroup {
   folder: string        // display name (folder basename)
   folderPath: string    // absolute path to the folder
   external: boolean     // true when the folder is under an external model folder
-  models: ModelEntry[]  // .gguf/.bin/.ggml files excluding mmproj and spec-decode sidecars
+  models: ModelEntry[]  // .gguf/.bin/.ggml/.strata files excluding mmproj, Strata companions and spec-decode sidecars
   // The projector used by default: the most precise one found (see mmprojRank).
   mmproj: MmprojFile | null
   // Every projector found in the folder, best first; mmproj is the first of them.
   mmprojs: MmprojFile[]
   specDecodeSidecars: SpecDecodeSidecarFile[]
-  totalSize: number     // sum of models + mmproj
+  strataCompanions?: StrataCompanionFile[]
+  totalSize: number     // sum of models + mmproj + Strata companions
   modelSize: number     // sum of models only
+}
+
+// A file that belongs to a Strata pack model and is not a model itself: the
+// picture reader (Vision) or Hy4-Flash's Engram shard.
+export interface StrataCompanionFile {
+  name: string
+  path: string
+  size: number
+  role: 'vision' | 'engram'
 }
 
 export interface BackendVersion {
@@ -538,6 +548,8 @@ export interface StrataModelInfo {
   tableHash: string
   // Backend key of the engine that gave this verdict (set on `strata`).
   engineKey?: string
+  // The engine's setup takes --custom-label, so a file it does not install by name can run as a custom build.
+  customBuilds?: boolean
 }
 
 // VRAM telemetry returned by the main process for the budgeting algorithm.

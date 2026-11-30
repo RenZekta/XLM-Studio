@@ -108,7 +108,7 @@ Tracks decode and prefill speed for every running template by polling llama-serv
 
 **Overrides**
 
-Global settings applied across all templates: the Base URL override, per-model defaults (AutoFit context minimum, MoE offload strategy, CPU-thread recommendation, mmproj auto-enable and more), and a Parallel Inference override that forces `--parallel`/`-np` to one value for all models, or separate values for Dense and MoE.
+Global settings applied across all templates: the Base URL override, per-model defaults (AutoFit context minimum, MoE offload strategy, CPU-thread recommendation, mmproj auto-enable and more), and a Parallel Inference override that forces `--parallel`/`-np` to one value for all models, or separate values for Dense and MoE. There is no upper limit; Strata applies its own.
 
 <img width="806" height="984" alt="image" src="https://github.com/user-attachments/assets/47c55a63-3063-4982-82aa-df8302c55a42" />
 
@@ -150,7 +150,7 @@ A link to another branch (`https://github.com/owner/repo/tree/branch` or `owner/
 [Strata](https://github.com/Niko1221/Strata) runs Qwen3.8-Flash-Next on consumer GPUs by keeping the MoE weights in RAM. One instance per OS for separate engines.
 
 - **Engine, Repo, Backend:** every template picks an Engine (llama.cpp or Strata), then a repo and, where there are several, a GPU backend. Values are kept per engine when you switch back and forth.
-- **Automatic model validation:** every GGUF is fingerprinted and checked against each installed Strata engine (forks included) using that engine's own file table, so new models need no app update. The Models tab shows the verdict, and new templates for a recognised file start on Strata. Model Family and Variant are dropdowns autofilled from the engine itself.
+- **Automatic model validation:** every GGUF is fingerprinted and checked against each installed Strata engine (forks included) using that engine's own file table, so new models need no app update. The Models tab shows the verdict, and new templates for a recognised file start on Strata. Strata's own `.strata` packs (Hy4-Flash, Inkling-2-Mini) are supported natively, and the engine's own check replaces XLM's when it can make one. A file the engine does not install under its own name runs as a custom build (`--custom-label`). Model Family and Variant are dropdowns autofilled from the engine itself.
 - **Presets and editor:** like the llama.cpp editor, minus Manual. FULL AUTO leaves every value to Strata's recommendation; Quick carries over context size and KV precision. Fields show the value Strata will actually use, with a Common/Full switch, the context slider, launch preview and a memory estimate (KV cache, experts on GPU, RAM).
 - **Image input:** Automatic by default (Strata's own behavior); choose no, yes, gpu or cpu.
 - **Drafter:** Auto, MTP, DFlash2 or Off, in Speculative Decoding. XLM writes the choice to the model's run config before each launch and fetches DFlash2 drafter files if needed.
@@ -199,7 +199,7 @@ cd (X:\your\chosen\destination\XLM-Studio) && npm install && npm run build && np
 
 - **Core:** upgraded visuals, Model Hub, Download Manager, template-based execution, version and engine management, visual command editor.
 - **Deep control:** VRAM/RAM budget calculator, five-tier speculative decoding management and control, TurboQuant and BeeLlama support (KVarN and low-bit KV types, SWA overrides, DFlash depth controller), mmproj control and management, unified KV cache, presets, YaRN scaling automatic control, command preview, monitoring, overrides.
-- **Automation:** MCP control over XLM Studio. Harness Manager: keeps an XLM Studio provider in coding harnesses (DSH, OpenCode, Pi, Kimi Code, Qwen Code, Crush, Goose, Pithagoras), marks reasoning models, adds the MCP server to every harness with an MCP client (removed again in skill mode) and installs, updates and removes them, so their versions never go stale. Persistent KV cache for quick conversation resume after switching or restarting templates (hybrid-model support depends on the fork).
+- **Automation:** MCP control over XLM Studio. Harness Manager: keeps an XLM Studio provider in coding harnesses (DSH, OpenCode, Pi, Kimi Code, Qwen Code, Crush, Goose, Pithagoras), marks reasoning models, sets each model's max output tokens to a share of its context window (85% by default, adjustable), adds the MCP server to every harness with an MCP client (removed again in skill mode) and installs, updates and removes them, so their versions never go stale. Persistent KV cache for quick conversation resume after switching or restarting templates (hybrid-model support depends on the fork).
 - **Expansion:** Alternative engines: Strata support (v2.2.0), the first model-specific engine.
 
 **Planned**

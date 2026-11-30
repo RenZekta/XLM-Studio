@@ -49,7 +49,7 @@ const input = (over = {}) => ({
   check('a duplicate name is skipped and reported', skipped.length === 1 && skipped[0].name === 'Qwen' && skipped[0].reason === 'duplicate-name')
   const gemma = providers[0].models.find(m => m.id === 'Gemma')
   check('a projector means image input', gemma.vision === true && providers[0].models.find(m => m.id === 'Qwen').vision === false)
-  check('max output tokens is the context window', gemma.contextWindow === 16384 && gemma.maxTokens === 16384)
+  check('max output tokens is 85% of the context window by default', gemma.contextWindow === 16384 && gemma.maxTokens === 13926 && gemma.outputPercent === 85)
 }
 {
   const { providers } = H.buildHarnessProviders([tpl('A', { serverPort: 7001 })], input({ override: { enabled: false, port: 1234, serveOnLocalNetwork: false, apiKeyEnabled: false, apiKey: '' } }))
@@ -72,7 +72,7 @@ const input = (over = {}) => ({
       tpl('S2', { engine: 'strata', args: { '--vision': 'no' } }),
       tpl('S3', { engine: 'strata', args: { '--vision': 'cpu' } })
     ], input()).providers[0].models
-    check('strata: --context is the window', sp[0].contextWindow === 65536 && sp[0].maxTokens === 65536)
+    check('strata: --context is the window', sp[0].contextWindow === 65536 && sp[0].maxTokens === 55705)
     check('strata: no --context falls back to a native size', sp[1].contextWindow > 0)
     check('strata: vision is on unless it is "no"', sp[0].vision && !sp[1].vision && sp[2].vision)
   }
@@ -102,7 +102,7 @@ const prov = H.buildHarnessProviders([
   const p = j.providers['xlm-studio']
   check('pi: the entry has URL, protocol and a placeholder key', p.baseUrl === 'http://localhost:1234/v1' && p.api === 'openai-completions' && p.apiKey === 'xlm-studio')
   const g = p.models.find(m => m.id === 'Gemma')
-  check('pi: model carries context, output limit and image input', g.contextWindow === 16384 && g.maxTokens === 16384 && g.input.join() === 'text,image')
+  check('pi: model carries context, output limit and image input', g.contextWindow === 16384 && g.maxTokens === 13926 && g.input.join() === 'text,image')
   check('pi: running again changes nothing', H.syncPiModels(r.text, prov).changed === false)
 
   const existing = '{\n  // my providers\n  "providers": {\n    "ollama": { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama", "models": [{ "id": "x" }] },\n    "xlm-studio-5555": { "baseUrl": "old" }\n  }\n}\n'
@@ -129,7 +129,7 @@ const prov = H.buildHarnessProviders([
   const p = j.providers['xlm-studio']
   check('opencode: provider uses the V2 shape', p.package === 'aisdk:@ai-sdk/openai-compatible' && p.settings.baseURL === 'http://localhost:1234/v1' && j.$schema === 'https://opencode.ai/config.json')
   const g = p.models['Gemma']
-  check('opencode: model has limits and capabilities', g.modelID === 'Gemma' && g.limit.context === 16384 && g.limit.output === 16384 && g.capabilities.input.join() === 'text,image')
+  check('opencode: model has limits and capabilities', g.modelID === 'Gemma' && g.limit.context === 16384 && g.limit.output === 13926 && g.capabilities.input.join() === 'text,image')
   check('opencode: no key still writes a placeholder apiKey', p.settings.apiKey === 'xlm-studio')
   check('opencode: running again changes nothing', H.syncOpencodeConfig(r.text, prov).changed === false)
   const existing = '{\n  "$schema": "https://opencode.ai/config.json",\n  /* keep */\n  "providers": { "other": { "name": "o" } },\n  "theme": "dark",\n}\n'
@@ -316,7 +316,7 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('crush: chat completions, a key, no model discovery', cj.providers['xlm-studio'].type === 'completions' && cj.providers['xlm-studio'].api_key === 'xlm-studio' && cj.providers['xlm-studio'].discover_models === false)
   check('crush: a key goes through a shell, so $ is escaped', cj.providers['xlm-studio-9000'].api_key === 'secret\\$1')
   const cm = cj.providers['xlm-studio'].models
-  check('crush: context, vision and thinking are per model', cm.find(m => m.id === 'A').context_window === 32768 && cm.find(m => m.id === 'A').default_max_tokens === 32768 && cm.find(m => m.id === 'A').capabilities.vision === true && cm.find(m => m.id === 'C').reasoning.thinking === 'toggleable' && cm.find(m => m.id === 'A').reasoning.thinking === 'never')
+  check('crush: context, vision and thinking are per model', cm.find(m => m.id === 'A').context_window === 32768 && cm.find(m => m.id === 'A').default_max_tokens === 27852 && cm.find(m => m.id === 'A').capabilities.vision === true && cm.find(m => m.id === 'C').reasoning.thinking === 'toggleable' && cm.find(m => m.id === 'A').reasoning.thinking === 'never')
   check('crush: MCP is an http server', cj.mcp['xlm-studio'].type === 'http' && cj.mcp['xlm-studio'].url === mcp.url && cj.mcp['xlm-studio'].headers.Authorization === 'Bearer tok' && cj.mcp.other.url === 'http://x/mcp')
   check('crush: nothing to change the second time', !H.syncCrushConfig(c1.text, provs, mcp).changed)
   const c2 = JSON.parse(H.syncCrushConfig(c1.text, [], null).text)
@@ -363,6 +363,18 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('env: an active line beats a commented one', H.setEnvKey('# W=old\nW=a\n', 'W', 'b') === '# W=old\nW=b\n')
   check('env: a value is told from an empty or commented key', H.envHasValue(example, 'PORTAL_PASSWORD') && !H.envHasValue(example, 'PORTAL_SECRET') && !H.envHasValue(example, 'WORKSPACES_DIR'))
   check('settings: the workspaces folder is kept trimmed', H.migrateHarnessSettings({ pithagorasWorkspacesDir: ' /w ' }).pithagorasWorkspacesDir === '/w')
+}
+
+// ---- Max output tokens
+{
+  const at = (pct, over = {}) => H.buildHarnessProviders([tpl('A', { args: { '--ctx-size': 10000 } }), tpl('B', { args: {} })], input({ maxOutputPercent: pct, ...over })).providers[0].models
+  check('output: the share of the window follows the setting', at(50)[0].maxTokens === 5000 && at(100)[0].maxTokens === 10000 && at(1)[0].maxTokens === 100)
+  check('output: a model whose window is unknown gets none', at(85)[1].contextWindow === 0 && at(85)[1].maxTokens === 0)
+  check('output: out-of-range values are clamped', at(250)[0].maxTokens === 10000 && at(0)[0].maxTokens === 100 && at(-5)[0].maxTokens === 100)
+  check('output: the default is 85', H.DEFAULT_MAX_OUTPUT_PERCENT === 85 && H.migrateHarnessSettings(null).maxOutputPercent === 85 && H.migrateHarnessSettings({ maxOutputPercent: 'x' }).maxOutputPercent === 85)
+  check('output: a saved share is kept and rounded', H.migrateHarnessSettings({ maxOutputPercent: 60 }).maxOutputPercent === 60 && H.migrateHarnessSettings({ maxOutputPercent: 72.6 }).maxOutputPercent === 73 && H.migrateHarnessSettings({ maxOutputPercent: 400 }).maxOutputPercent === 100)
+  const crush = JSON.parse(H.syncCrushConfig(null, H.buildHarnessProviders([tpl('U', { args: {} })], input({ maxOutputPercent: 50 })).providers, null).text)
+  check('output: Crush with an unknown window budgets from its fallback window', crush.providers['xlm-studio'].models[0].default_max_tokens === Math.floor(H.CRUSH_FALLBACK_CONTEXT / 2))
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')

@@ -1,11 +1,8 @@
 # Instructions for agents working on XLM-Studio
 
-This is a solo-developer project. There's no PR review process and no
-maintainer capacity to protect, so most of a typical AI-contribution policy
-doesn't apply here. The one thing that matters: code and comments should read
+Text, code and comments should read
 as if a single careful engineer wrote them, not as a transcript of a chat
 session.
-
 ## Comments
 
 Keep comments concise. A comment should tell a future reader something the

@@ -1,6 +1,6 @@
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
 import { Document, isMap, isSeq, parseDocument, YAMLMap, YAMLSeq } from 'yaml'
-import { MCP_ENTRY_NAME, PLACEHOLDER_API_KEY, XLM_PROVIDER_PREFIX, type HarnessMcp, type HarnessModel, type HarnessProvider } from './harnesses'
+import { MCP_ENTRY_NAME, PLACEHOLDER_API_KEY, XLM_PROVIDER_PREFIX, maxOutputTokens, type HarnessMcp, type HarnessModel, type HarnessProvider } from './harnesses'
 
 // How each harness's provider config is edited: only the entries XLM Studio
 // owns change, everything else (other keys, comments) is left as it was.
@@ -504,7 +504,7 @@ export function syncCrushConfig(text: string | null, providers: HarnessProvider[
         id: m.id,
         name: m.name,
         context_window: m.contextWindow || CRUSH_FALLBACK_CONTEXT,
-        default_max_tokens: m.maxTokens || CRUSH_FALLBACK_CONTEXT,
+        default_max_tokens: m.maxTokens || maxOutputTokens(CRUSH_FALLBACK_CONTEXT, m.outputPercent),
         reasoning: { thinking: m.reasoning ? 'toggleable' : 'never' },
         capabilities: { vision: m.vision, audio: false }
       }))

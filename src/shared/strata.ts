@@ -153,7 +153,8 @@ export function bestStrataInfo<T extends { kind: StrataVerdictKind }>(byEngine: 
 
 // The verdict that applies to one engine (a repo's backend key) when the
 // Template names it, else the best one.
-export interface StrataInfoLike extends StrataVerdict { tableHash?: string; engineKey?: string }
+// customBuilds: the engine's setup takes --custom-label (a Strata before 0.2.23 does not).
+export interface StrataInfoLike extends StrataVerdict { tableHash?: string; engineKey?: string; customBuilds?: boolean }
 
 export function strataInfoFor(
   meta: { strata?: StrataInfoLike; strataEngines?: Record<string, StrataInfoLike> } | null | undefined,
@@ -355,7 +356,7 @@ export const STRATA_DFLASH2_FAMILIES = ['qwen', 'gyro', 'unsloth']
 // draft vocabulary, no resident budget and no Flash-Next KV or RoPE settings.
 export const STRATA_SHAPE_FAMILIES: Record<string, { title: string; drafter: string; drafterLabel: string; context: number }> = {
   'hy4-flash': { title: 'Hy4-Flash', drafter: 'dfly2', drafterLabel: 'DFly2', context: 131072 },
-  'inkling-2-mini': { title: 'Inkling-2-Mini', drafter: 'dspark', drafterLabel: 'DSpark', context: 32768 }
+  'inkling-2-mini': { title: 'Inkling-2-Mini', drafter: 'dflash2', drafterLabel: 'DFlash2', context: 32768 }
 }
 
 // KV modes setup.py passes to the Inkling engine (the rest are ignored there).
@@ -374,14 +375,17 @@ export function strataDrafterWarning(
   const d = textOf(drafter)
   const fam = textOf(family).toLowerCase()
   const shape = shapeOf(family)
-  if (d === 'dfly2' || d === 'dspark') {
+  // DSpark was Inkling-2-Mini's drafter before DFlash 2; setup still reads the word, as Auto.
+  if (d === 'dspark') return 'DSpark is no longer a Strata drafter. Inkling-2-Mini drafts with DFlash2, which Auto already uses.'
+  if (d === 'dfly2') {
     const owner = Object.values(STRATA_SHAPE_FAMILIES).find(s => s.drafter === d)
     if (owner && fam && shape?.drafter !== d) return `${owner.drafterLabel} is the drafter of ${owner.title} only; other families ignore it.`
     return ''
   }
-  if (shape && (d === 'mtp' || d === 'dflash2')) {
+  if (shape && shape.drafter !== d && (d === 'mtp' || d === 'dflash2')) {
     return `${shape.title} drafts with ${shape.drafterLabel}; ${d === 'mtp' ? 'MTP' : 'DFlash2'} is read as Auto there.`
   }
+  if (shape && d === 'dflash2') return ''
   if (d !== 'dflash2') return ''
   if (fam && !STRATA_DFLASH2_FAMILIES.includes(fam)) {
     return `DFlash2 supports only the ${STRATA_DFLASH2_FAMILIES.join(', ')} families. Other families fall back to the MTP, which is not downloaded when DFlash2 is selected.`
@@ -396,8 +400,11 @@ export function strataDrafterWarning(
 export type StrataArgValue = string | number | boolean | null | undefined
 
 export interface StrataLaunchInput {
-  // Folder holding every shard of the model (setup picks the set by name).
+  // Folder holding every shard of the model (setup picks the set by name), or, for a
+  // custom build, the model file itself (see strataLaunchSource).
   ggufDir: string
+  // Runs the file at ggufDir as your own build under this name.
+  customLabel?: string | null
   family?: string | null
   model?: string | null
   port: number
@@ -447,6 +454,27 @@ export function strataGgufDir(modelPath: string): string {
   return cleanPathArg(i < 0 ? '.' : modelPath.slice(0, i + 1))
 }
 
+// The name of a custom build when the Template gives none: the file's, without its extension or shard suffix.
+export function strataCustomLabelOf(modelPath: string): string {
+  const base = modelPath.slice(Math.max(modelPath.lastIndexOf('/'), modelPath.lastIndexOf('\\')) + 1)
+  return base.replace(/\.[^.]*$/, '').replace(/-\d{5}-of-\d{5}$/i, '') || 'custom'
+}
+
+// What setup's --gguf-dir and --custom-label get for a model file. A file the engine installs under its
+// own name is found in its folder. Any other file of a model the engine runs (a fine-tune, a merge, a
+// pack under a name of its own) is run where it is, as a custom build under a name of its own, so it
+// gets its own settings and the official install is left alone. A Template's own name wins, and an
+// engine whose setup has no --custom-label keeps getting the folder.
+export function strataLaunchSource(
+  modelPath: string,
+  info: { kind?: StrataVerdictKind; customBuilds?: boolean } | null | undefined,
+  args: Record<string, StrataArgValue>
+): { ggufDir: string; customLabel: string | null } {
+  const own = textOf(args['--custom-label'])
+  if (info?.customBuilds && (own || info.kind === 'layout')) return { ggufDir: modelPath, customLabel: own || strataCustomLabelOf(modelPath) }
+  return { ggufDir: strataGgufDir(modelPath), customLabel: null }
+}
+
 // Arguments for START-HERE.bat / setup.sh. --yes answers any prompt a flag
 // does not, and --no-browser keeps setup from opening the system browser.
 export function buildStrataArgv(input: StrataLaunchInput): { argv: string[] } | { error: string } {
@@ -456,6 +484,7 @@ export function buildStrataArgv(input: StrataLaunchInput): { argv: string[] } | 
     return { error: 'Strata needs to know which model family and variant this GGUF is. Pick them in the Template.' }
   }
   const argv = ['--yes', '--no-browser', '--family', family, '--model', model, '--gguf-dir', input.ggufDir, '--port', String(input.port)]
+  if (textOf(input.customLabel)) argv.push('--custom-label', textOf(input.customLabel))
   if (input.dataDir) argv.push('--data-dir', input.dataDir)
 
   const host = textOf(input.host) || textOf(input.args['--host'])
@@ -465,7 +494,8 @@ export function buildStrataArgv(input: StrataLaunchInput): { argv: string[] } | 
 
   const sent = new Set<string>()
   for (const [key, value] of Object.entries(input.args)) {
-    if (!key.startsWith('--') || STRATA_OWN_FLAGS.has(key) || STRATA_ACTION_FLAGS.has(key)) continue
+    // The name of a custom build is sent from customLabel, which strataLaunchSource gives only to an engine that takes it.
+    if (!key.startsWith('--') || key === '--custom-label' || STRATA_OWN_FLAGS.has(key) || STRATA_ACTION_FLAGS.has(key)) continue
     if (value === false || value === null || value === undefined) continue
     if (value === true) { argv.push(key); sent.add(key); continue }
     if (Array.isArray(value)) {

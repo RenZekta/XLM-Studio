@@ -244,6 +244,10 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
   const expanded = !!expandedModelGroups[group.folderPath]
   const mmproj = group.mmproj
   const mmprojs = group.mmprojs?.length ? group.mmprojs : mmproj ? [mmproj] : []
+  // Strata packs get their picture reader (Vision) and Hy4-Flash its Engram shard as .strata files of their own.
+  const companions = group.strataCompanions ?? []
+  const packsOnly = group.models.every(m => /\.strata$/i.test(m.name)) && (group.models.length > 0 || companions.length > 0)
+  const hasVision = companions.some(c => c.role === 'vision')
   return (
     <div className="model-group">
       <div className="model-group-header" onClick={() => toggleModelGroup(group.folderPath)}>
@@ -255,6 +259,12 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
           <span className="mmproj-badge" title={mmprojs.map(m => m.name).join('\n')}>
             <Eye size={11} /> {mmprojs.length > 1 ? `${mmprojs.length} mmproj` : 'mmproj'}
           </span>
+        ) : packsOnly ? (
+          hasVision && (
+            <span className="mmproj-badge" title={companions.filter(c => c.role === 'vision').map(c => c.name).join('\n')}>
+              <Eye size={11} /> Vision
+            </span>
+          )
         ) : (
           <span className="mmproj-badge absent" title="No multimodal projector detected">no mmproj</span>
         )}
@@ -312,6 +322,19 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
                       ? (mmprojs.length > 1 ? 'default (most precise), auto-detected' : 'auto-detected, shared by this folder')
                       : 'also detected; a Template can pick it'}
                   </span>
+                </div>
+              </div>
+            </div>
+          ))}
+          {companions.map(c => (
+            <div key={c.path} className="models-file-row" style={{ opacity: 0.7 }}
+              title={c.role === 'vision' ? 'Picture reader of the Strata packs in this folder. Not listed as a separate model.' : "Engram shard of Hy4-Flash. Not listed as a separate model."}>
+              <div className="models-file-icon">{c.role === 'vision' ? <Eye size={16} /> : <Layers size={16} />}</div>
+              <div className="models-file-meta">
+                <span className="models-file-name" style={{ color: 'var(--text-secondary)' }}>{c.name}</span>
+                <div className="model-size-breakdown">
+                  <span className="mmproj-chip">{c.role === 'vision' ? 'Vision' : 'Engram'} {formatBytes(c.size)}</span>
+                  <span style={{ fontSize: 10 }}>Strata companion file, auto-detected</span>
                 </div>
               </div>
             </div>

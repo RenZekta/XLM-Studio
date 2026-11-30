@@ -194,12 +194,12 @@ check('missing family is an error', 'error' in S.buildStrataArgv({ ...base, fami
   check('withDrafting changes nothing when the file already says so (so it is not rewritten each launch)', DM.withDrafting(w1.text, 'dflash2').changed === false && DM.withDrafting(cfg, 'auto').changed === false &&
     DM.withDrafting(JSON.stringify({ drafting: 'DFlash2' }), 'dflash2').changed === false)
   check('withDrafting puts a saved choice back to Auto, and reads a file with a BOM', DM.withDrafting(w1.text, 'auto').changed === true && JSON.parse(DM.withDrafting(w1.text, 'auto').text).drafting === 'auto' && DM.withDrafting('\uFEFF' + cfg, 'mtp').changed === true)
-  check('splitDrafter reads dfly2 and dspark and never sends them to setup', sp(['--x', '--drafter', 'dfly2', '--y']).mode === 'dfly2' && sp(['--x', '--drafter', 'dspark']).mode === 'dspark' &&
-    sp(['--x', '--drafter', 'dfly2', '--y']).argv.join(' ') === '--x --y' && sp(['--drafter', 'dspark']).argv.length === 0)
-  check('withDrafting saves dfly2, dspark and off for the Hy4 and Inkling configs', (() => {
-    const c = JSON.stringify({ drafting: 'dspark', parallel: 1 })
+  check('splitDrafter reads dfly2 and never sends it to setup; the retired dspark reads as Auto', sp(['--x', '--drafter', 'dfly2', '--y']).mode === 'dfly2' && sp(['--x', '--drafter', 'dspark']).mode === 'auto' &&
+    sp(['--x', '--drafter', 'dfly2', '--y']).argv.join(' ') === '--x --y' && sp(['--drafter', 'dspark']).argv.length === 0 && sp(['--drafter', 'dflash2']).argv.join(' ') === '--drafter dflash2')
+  check('withDrafting saves dfly2 and off for the Hy4 and Inkling configs', (() => {
+    const c = JSON.stringify({ drafting: 'dfly2', parallel: 1 })
     const off = DM.withDrafting(c, 'off')
-    return off.changed && off.previous === 'dspark' && JSON.parse(off.text).drafting === 'off' && DM.withDrafting(off.text, 'dspark').changed && DM.withDrafting(c, 'dspark').changed === false &&
+    return off.changed && off.previous === 'dfly2' && JSON.parse(off.text).drafting === 'off' && DM.withDrafting(off.text, 'dfly2').changed && DM.withDrafting(c, 'dfly2').changed === false &&
       JSON.parse(DM.withDrafting(JSON.stringify({ drafting: 'dfly2' }), 'off').text).drafting === 'off'
   })())
   check('withDrafting gives up on a file that is not a JSON object', DM.withDrafting('not json', 'mtp') === null && DM.withDrafting('[1]', 'mtp') === null && DM.withDrafting('null', 'mtp') === null)
@@ -230,8 +230,8 @@ check('quick baseline leaves image input on Automatic, like Full Auto', q['--vis
   check('quick baseline of these families is context only', JSON.stringify(qs) === '{"--context":32768}' && S.buildStrataQuickBaseline({ contextLength: 8192, family: 'qwen' })['--kv'] === 'int8')
   const W = (args, fam) => S.strataLaunchWarnings(args, fam)
   check('drafter warnings: a drafter belongs to its family, MTP and DFlash2 mean Auto on these families',
-    W({ '--drafter': 'dfly2' }, 'hy4-flash').length === 0 && W({ '--drafter': 'dspark' }, 'inkling-2-mini').length === 0 && W({ '--drafter': 'dfly2' }, '').length === 0 &&
-    W({ '--drafter': 'dfly2' }, 'inkling-2-mini').some(w => w.includes('DFly2') && w.includes('Hy4-Flash')) && W({ '--drafter': 'dspark' }, 'qwen').some(w => w.includes('DSpark') && w.includes('Inkling-2-Mini')) &&
+    W({ '--drafter': 'dfly2' }, 'hy4-flash').length === 0 && W({ '--drafter': 'dflash2' }, 'inkling-2-mini').length === 0 && W({ '--drafter': 'dfly2' }, '').length === 0 &&
+    W({ '--drafter': 'dfly2' }, 'inkling-2-mini').some(w => w.includes('DFly2') && w.includes('Hy4-Flash')) && ['qwen', 'inkling-2-mini'].every(f => W({ '--drafter': 'dspark' }, f).some(w => w.includes('DSpark') && w.includes('DFlash2'))) &&
     W({ '--drafter': 'dflash2' }, 'hy4-flash').some(w => w.includes('read as Auto')) && W({ '--drafter': 'mtp' }, 'inkling-2-mini').some(w => w.includes('read as Auto')) &&
     W({ '--drafter': 'dflash2' }, 'qwen').length === 0 && W({ '--drafter': 'dflash2' }, 'coder').some(w => w.includes('supports only')))
   check('KV warnings: Hy4 uses none, Inkling takes four, fp8 and k8v8 are Inkling only',
@@ -614,11 +614,14 @@ print(json.dumps({"tags": tags, "shape": shape}))
   const realTags = real.tags
   const shapeFams = Object.keys(real.shape)
   // XLM saves the choice itself (strata_control/drafting.py MODES) and sends setup the --drafter values it takes.
-  // dfly2 (Hy4-Flash) and dspark (Inkling-2-Mini) are those families' drafters (their DRAFTERS), saved the same way.
+  // dfly2 (Hy4-Flash) and dflash2 (Inkling-2-Mini) are those families' drafters (their DRAFTERS). Only dfly2 is new
+  // to the list; dspark, which setup.py still takes, was Inkling-2-Mini's before DFlash 2 and is not offered.
   const shapeDrafters = [...new Set(shapeFams.map(f => real.shape[f].drafter))]
+  const ownDrafters = shapeDrafters.filter(d => !modes.includes(d))
+  const retiredDrafters = ['dspark']
   check('drafter choices are drafting.py MODES plus the Hy4 and Inkling drafters, and setup.py --drafter takes only ones XLM offers', !!schemaDrafter && setupDrafter.length > 0 && modes.length > 0 &&
-    schemaDrafter.options.join() === [...modes.filter(m => m !== 'off'), ...shapeDrafters, 'off'].join() && setupDrafter.every(c => schemaDrafter.options.includes(c)) &&
-    DM.DRAFTING_MODES.join() === modes.join() && DM.SHAPE_DRAFTERS.join() === shapeDrafters.join(), `${drafterChoices} | ${modes} | ${shapeDrafters}`)
+    schemaDrafter.options.join() === [...modes.filter(m => m !== 'off'), ...ownDrafters, 'off'].join() && setupDrafter.every(c => schemaDrafter.options.includes(c) || retiredDrafters.includes(c)) &&
+    DM.DRAFTING_MODES.join() === modes.join() && DM.SHAPE_DRAFTERS.join() === ownDrafters.join(), `${drafterChoices} | ${modes} | ${shapeDrafters}`)
   check('Hy4 and Inkling families mirror their modules: drafter, context, title, drafters', shapeFams.length > 0 && shapeFams.join() === Object.keys(S.STRATA_SHAPE_FAMILIES).join() && shapeFams.every(f => {
     const r = real.shape[f], m = S.STRATA_SHAPE_FAMILIES[f]
     return m && r.title.endsWith(m.title) && m.drafter === r.drafter && m.drafterLabel.toLowerCase() === r.drafter && m.context === r.context && r.drafters.join() === ['off', r.drafter].join()
@@ -724,14 +727,15 @@ tasks.push((async () => {
     return { installs, lines }
   }
   const cfgFile = (family, model) => DM.runConfigPath(clone, tags, family, model)
-  fs.writeFileSync(cfgFile('inkling-2-mini', 'SQ-10'), JSON.stringify({ drafting: 'dspark' }, null, 1))
+  fs.writeFileSync(cfgFile('inkling-2-mini', 'SQ-10'), JSON.stringify({ drafting: 'dflash2' }, null, 1))
   const results = []
-  for (const mode of ['auto', 'mtp', 'dflash2', 'dfly2', 'dspark', 'off']) results.push(await run('inkling-2-mini', 'SQ-10', mode), await run('hy4-flash', 'SQ-96', mode))
+  const draftModes = ['auto', 'mtp', 'dflash2', 'dfly2', 'off']
+  for (const mode of draftModes) results.push(await run('inkling-2-mini', 'SQ-10', mode), await run('hy4-flash', 'SQ-96', mode))
   check('Inkling and Hy4: no install and no run config written for any drafter choice',
-    results.every(r => r.installs === 0) && JSON.parse(fs.readFileSync(cfgFile('inkling-2-mini', 'SQ-10'), 'utf8')).drafting === 'dspark' && !fs.existsSync(cfgFile('hy4-flash', 'SQ-96')))
+    results.every(r => r.installs === 0) && JSON.parse(fs.readFileSync(cfgFile('inkling-2-mini', 'SQ-10'), 'utf8')).drafting === 'dflash2' && !fs.existsSync(cfgFile('hy4-flash', 'SQ-96')))
   const hy4Off = await run('hy4-flash', 'SQ-96', 'off')
   check('Hy4: Off says it cannot be applied; Inkling and the other choices say nothing',
-    hy4Off.lines.length === 1 && /cannot be applied/.test(hy4Off.lines[0]) && results.filter((r, i) => !(i === 11)).every(r => r.lines.length === 0))
+    hy4Off.lines.length === 1 && /cannot be applied/.test(hy4Off.lines[0]) && results.filter((r, i) => i !== draftModes.indexOf('off') * 2 + 1).every(r => r.lines.length === 0))
   check('setup gets --drafter off for Inkling only', JSON.stringify(DM.setupDrafterArgs('inkling-2-mini', 'off')) === '["--drafter","off"]' &&
     ['dspark', 'dfly2', 'auto', 'mtp', 'dflash2'].every(m => DM.setupDrafterArgs('inkling-2-mini', m).length === 0) &&
     DM.setupDrafterArgs('hy4-flash', 'off').length === 0 && DM.setupDrafterArgs('coder', 'off').length === 0)
@@ -768,6 +772,180 @@ tasks.push((async () => {
     CL.removeStrataRunScripts(input(tpl('hy4-flash', 'SQ-64', 'zzz'), [])).length === 0 && has(cloneB, 'run-hy4-flash-sq-64.sh'))
   check('a llama.cpp Template removes nothing', CL.removeStrataRunScripts(input({ engine: 'llama.cpp', args: { '--family': 'qwen', '--model': 'IQ3_S' } }, [])).length === 0)
   check('a failing delete does not throw', CL.removeStrataRunScripts({ ...input(tpl('hy4-flash', 'SQ-64', 'b'), []), remove: () => { throw new Error('locked') } }).length === 0)
+}
+
+// -- custom builds --------------------------------------------------------------
+{
+  const on = { kind: 'layout', customBuilds: true }
+  const src = (m, info, args = {}) => S.strataLaunchSource(m, info, args)
+  check('custom: a file the engine installs is found in its folder', JSON.stringify(src('/m/q/a-00001-of-00003.gguf', { kind: 'known', customBuilds: true })) === JSON.stringify({ ggufDir: '/m/q', customLabel: null }))
+  check('custom: a file of the same layout runs as a build named after the file',
+    src('/m/q/My-Tune-00001-of-00003.gguf', on).ggufDir === '/m/q/My-Tune-00001-of-00003.gguf' && src('/m/q/My-Tune-00001-of-00003.gguf', on).customLabel === 'My-Tune' && src('/m/p/Tune.strata', on).customLabel === 'Tune')
+  check('custom: a name given in the Template wins, even for a known file', src('/m/q/a.gguf', { kind: 'known', customBuilds: true }, { '--custom-label': ' Mine ' }).customLabel === 'Mine')
+  check('custom: an engine without --custom-label keeps getting the folder', src('/m/q/a.gguf', { kind: 'layout' }, { '--custom-label': 'x' }).customLabel === null && src('/m/q/a.gguf', { kind: 'layout' }).ggufDir === '/m/q' && src('/m/q/a.gguf', undefined).customLabel === null)
+  check('custom: other verdicts are left as they were', ['untested', 'unverified', 'no'].every(kind => src('/m/q/a.gguf', { kind, customBuilds: true }).customLabel === null))
+  const argv = S.buildStrataArgv({ ggufDir: '/m/q/a.gguf', customLabel: 'My Tune', family: 'qwen', model: 'Q4', port: 8080, args: { '--custom-label': 'ignored', '--parallel': 3 } }).argv
+  check('custom: the name is sent once, after the file', argv.filter(a => a === '--custom-label').length === 1 && argv[argv.indexOf('--custom-label') + 1] === 'My Tune' && argv[argv.indexOf('--gguf-dir') + 1] === '/m/q/a.gguf' && argv.includes('--parallel'), argv.join(' '))
+  check('custom: no name, none sent', !S.buildStrataArgv({ ggufDir: '/m/q', family: 'qwen', model: 'Q4', port: 8080, args: {} }).argv.includes('--custom-label'))
+  check('parallel: any count is sent as it is', S.buildStrataArgv({ ggufDir: '/m/q', family: 'qwen', model: 'Q4', port: 8080, args: { '--parallel': 200 } }).argv.join(' ').includes('--parallel 200'))
+
+  tasks.push((async () => {
+    const clone = path.join(tmp, 'custom-clone'); fs.mkdirSync(clone, { recursive: true })
+    const tags = { qwen: '' }
+    const official = DM.runConfigPath(clone, tags, 'qwen', 'Q4')
+    fs.writeFileSync(official, JSON.stringify({ drafting: 'mtp' }))
+    const source = path.join(tmp, 'models', 'My-Tune.gguf')
+    const own = path.join(clone, 'strata-custom-my-tune.json')
+    const other = path.join(clone, 'strata-custom-other.json')
+    fs.writeFileSync(other, JSON.stringify({ custom: true, custom_source: path.join(tmp, 'models', 'Other.gguf'), drafting: 'mtp' }))
+    check('custom: a build\'s run config is found by the file it runs', DM.customRunConfigPath(clone, source) === null)
+    let installs = 0
+    const lines = []
+    const prep = mode => DM.prepareDrafting({ cloneDir: clone, dataDir: tmp, family: 'qwen', model: 'Q4', mode, tags, env: {}, customSource: source, io: { log: l => lines.push(l) },
+      installOnly: async () => { installs++; fs.writeFileSync(own, JSON.stringify({ custom: true, custom_source: source, drafting: 'auto' })); return 0 } })
+    await prep('auto')
+    check('custom: Auto with no run config yet installs nothing', installs === 0 && !fs.existsSync(own))
+    await prep('dflash2')
+    check('custom: the drafter is saved to the build\'s own run config, made by a first install',
+      installs === 1 && JSON.parse(fs.readFileSync(own, 'utf8')).drafting === 'dflash2' && DM.customRunConfigPath(clone, source) === own, lines.join(' | '))
+    check('custom: the official run config and another build\'s are left alone', JSON.parse(fs.readFileSync(official, 'utf8')).drafting === 'mtp' && JSON.parse(fs.readFileSync(other, 'utf8')).drafting === 'mtp')
+    await prep('off')
+    check('custom: a later choice is saved to the same file, with no second install', installs === 1 && JSON.parse(fs.readFileSync(own, 'utf8')).drafting === 'off')
+  })())
+}
+
+// -- .strata packs -------------------------------------------------------------
+{
+  const zlib = require('zlib')
+  const SP = bundle('src/shared/strataPack.ts', 'strataPackShared')
+  const MP = bundle('src/main/strataPack.ts', 'strataPackMain')
+  const dir = fs.mkdtempSync(path.join(tmp, 'packs-'))
+
+  // A stored-block zstd frame: what Strata's own tests write.
+  function storedFrame(buf) {
+    const hdr = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00])
+    const blocks = []
+    for (let i = 0; i < buf.length || i === 0; i += 131072) {
+      const chunk = buf.subarray(i, i + 131072)
+      const last = i + 131072 >= buf.length ? 1 : 0
+      const h = Buffer.alloc(3)
+      h.writeUIntLE((chunk.length << 3) | (0 << 1) | last, 0, 3)
+      blocks.push(h, chunk)
+    }
+    return Buffer.concat([hdr, ...blocks])
+  }
+  function makePack(name, manifest, { k16 = false, frame = storedFrame, pad = 0 } = {}) {
+    const body = frame(Buffer.from(JSON.stringify(manifest), 'utf8'))
+    const off = k16 ? 16384 : 4096
+    const head = Buffer.alloc(off)
+    Buffer.from([0x53, 0x54, 0x52, 0x41, 0x54, 0x41, 0x00, 0x01]).copy(head, 0)
+    head.writeUInt32LE(1, 8); head.writeUInt16LE(0, 12); head.writeUInt16LE(6, 14)
+    const base = k16 ? 0x20 : 0x10
+    if (k16) head.writeUInt16LE(7, 0x10)
+    for (let i = 0; i < 6; i++) {
+      const o = base + 64 * i
+      if (i === 0) { head.writeBigUInt64LE(BigInt(off), o); head.writeBigUInt64LE(BigInt(body.length), o + 8) }
+      head.writeUInt32LE(i, o + 48)
+    }
+    const p = path.join(dir, name)
+    fs.writeFileSync(p, Buffer.concat([head, body, Buffer.alloc(pad)]))
+    return p
+  }
+  const inkling = { arch: 'inkling2_loop', chat_template: '{{ messages }}', config: { model_type: 'inkling2', text_config: { num_hidden_layers: 24, hidden_size: 2304, max_position_embeddings: 32768, num_experts: 128, num_key_value_heads: 4, num_attention_heads: 16 } } }
+  const hy4 = { arch: 'hy4flash', config: { model_type: 'hy_v4' } }
+
+  check('pack: .strata files are found by extension and told apart by role',
+    SP.isStrataPackFile('/m/A.STRATA') && !SP.isStrataPackFile('/m/a.gguf') &&
+    SP.strataPackRole('Hy4-Flash-Vision.strata') === 'vision' && SP.strataPackRole('Hy4-Flash-Engram-Q8.strata') === 'engram' &&
+    SP.strataPackRole('Hy4-Flash-SQ-64.strata') === 'model' && SP.strataPackRole('Inkling-2-Mini-Vision-v2.strata') === 'vision')
+
+  tasks.push((async () => {
+    const a = await MP.readStrataPack(makePack('a4k.strata', inkling))
+    check('pack: a 4 KiB layout header and a stored manifest are read', a.header?.layout === '4k' && a.manifest?.arch === 'inkling2_loop' && a.problem === null, a.problem)
+    const b = await MP.readStrataPack(makePack('b16k.strata', hy4, { k16: true }))
+    check('pack: a 16 KiB layout header is read', b.header?.layout === '16k' && b.manifest?.arch === 'hy4flash' && b.problem === null, b.problem)
+    if (typeof zlib.zstdCompressSync === 'function') {
+      const c = await MP.readStrataPack(makePack('c.strata', inkling, { frame: buf => zlib.zstdCompressSync(buf) }))
+      check('pack: a zstd-compressed manifest is read', c.manifest?.chat_template === '{{ messages }}' && c.problem === null, c.problem)
+    } else skip('pack: a zstd-compressed manifest is read (this Node has no zstd)')
+    const noZ = await MP.readStrataPack(makePack('d.strata', inkling, { frame: () => Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00, 0x05, 0x00, 0x00, 1, 2, 3, 4, 5]) }))
+    check('pack: a manifest that will not decode leaves the header read and says why', noZ.header !== null && noZ.manifest === null && !!noZ.problem && !noZ.notAPack)
+    const junk = path.join(dir, 'junk.strata'); fs.writeFileSync(junk, Buffer.alloc(8192, 7))
+    const j = await MP.readStrataPack(junk)
+    check('pack: a file with another header is not a pack', j.notAPack === true && j.header === null)
+    const trunc = path.join(dir, 'trunc.strata'); fs.writeFileSync(trunc, fs.readFileSync(path.join(dir, 'a4k.strata')).subarray(0, 4200))
+    const t = await MP.readStrataPack(trunc)
+    check('pack: a cut-off download is a problem, not a crash', t.manifest === null && !!t.problem)
+    const e = await MP.readStrataPack(path.join(dir, 'missing.strata'))
+    check('pack: a missing file is a problem, not a crash', e.manifest === null && !!e.problem)
+  })())
+
+  check('pack: the family comes from the manifest, else the name, else the size',
+    SP.strataPackFamily(inkling) === 'inkling-2-mini' && SP.strataPackFamily(hy4) === 'hy4-flash' && SP.strataPackFamily({ arch: 'llama' }) === null &&
+    SP.strataPackFamilyFromHints('Hy4-Flash-X.strata', 1) === 'hy4-flash' && SP.strataPackFamilyFromHints('x.strata', 60e9) === 'hy4-flash' &&
+    SP.strataPackFamilyFromHints('x.strata', 15e9) === 'inkling-2-mini' && SP.strataPackFamilyFromHints('x.strata', 40e9) === null)
+  check('pack: the build comes from the name, else the size',
+    SP.strataPackBuild('hy4-flash', 'Hy4-Flash-SQ-96.strata', 1).model === 'SQ-96' && SP.strataPackBuild('hy4-flash', 'my.strata', 114e9).model === 'SQ-128' &&
+    SP.strataPackBuild('hy4-flash', 'my.strata', 70e9).model === 'SQ-64' && !SP.strataPackBuild('hy4-flash', 'my.strata', 70e9).byName &&
+    SP.strataPackBuild('inkling-2-mini', 'Inkling-2-Mini-SQv2-20.strata', 1).model === 'SQ-20' && SP.strataPackBuild('inkling-2-mini', 'a-sq-15.strata', 1).byName &&
+    SP.strataPackBuild('inkling-2-mini', 'my.strata', 18e9).model === 'SQ-20' && SP.strataPackBuild('inkling-2-mini', 'my.strata', 13e9).model === 'SQ-15' && SP.strataPackBuild('inkling-2-mini', 'my.strata', 5e9).model === 'SQ-10')
+  const base = n => SP.strataPackBaseline({ name: n, size: 62030467072, family: 'hy4-flash' })
+  check('pack: a published name is a known build, any other name a custom build, no family is unverified',
+    base('Hy4-Flash-SQ-64.strata').kind === 'known' && base('Hy4-Flash-SQ-64.strata').model === 'SQ-64' &&
+    base('my-tune.strata').kind === 'layout' && base('my-tune.strata').family === 'hy4-flash' &&
+    SP.strataPackBaseline({ name: 'x.strata', size: 1, family: null }).kind === 'unverified')
+  check('pack: the manifest gives the Models tab its facts', (() => {
+    const m = SP.strataPackMetadata(inkling)
+    return m.architecture === 'inkling2_loop' && m.blockCount === 24 && m.hiddenSize === 2304 && m.contextLength === 32768 && m.expertCount === 128 && m.kvHeads === 4 && m.headCount === 16 && m.chatTemplate === '{{ messages }}'
+  })() && SP.strataPackMetadata({}).blockCount === null)
+
+  // The engine's own reading, as `strata.py models import FILE --plan --json` prints it.
+  const planJson = (ok, cand, extra = {}) => JSON.stringify({ schema_version: 1, ok, plan: { candidate_selection: cand, custom: !!(cand && cand.custom), messages: [], plain_issues: [], issues: [], missing_shards: [], ...extra } })
+  const known = SP.parseStrataImportPlan(planJson(true, { family: 'hy4-flash', model: 'SQ-64', custom: false }))
+  const custom = SP.parseStrataImportPlan('warming up\n' + planJson(true, { family: 'ornith', model: 'Q6_K', custom: true, suggested_label: 'tune' }, { messages: ['Not exactly a tested build.'] }))
+  const refused = SP.parseStrataImportPlan(planJson(false, null, { messages: ['This model type is not supported.'], plain_issues: ['x.gguf: unsupported'] }))
+  const shards = SP.parseStrataImportPlan(planJson(false, null, { missing_shards: ['m-00002.gguf'] }))
+  check('plan: the engine\'s answer becomes a verdict',
+    SP.strataVerdictFromPlan(known).kind === 'known' && SP.strataVerdictFromPlan(known).model === 'SQ-64' &&
+    SP.strataVerdictFromPlan(custom).kind === 'layout' && SP.strataVerdictFromPlan(custom).detail === 'Not exactly a tested build.' && custom.label === 'tune' &&
+    SP.strataVerdictFromPlan(refused).kind === 'no' && SP.strataVerdictFromPlan(refused).detail === 'This model type is not supported.' &&
+    SP.strataVerdictFromPlan(shards).kind === 'unverified')
+  check('plan: output that is not a plan is no answer', SP.parseStrataImportPlan('') === null && SP.parseStrataImportPlan('usage: strata models import') === null && SP.parseStrataImportPlan('{"x":1}') === null && SP.parseStrataImportPlan('{ nope') === null)
+  check('plan: an engine that cannot run the command gives no answer', MP.strataImportPlan(dir, path.join(dir, 'a4k.strata')) instanceof Promise)
+  tasks.push(MP.strataImportPlan(dir, path.join(dir, 'a4k.strata')).then(r => check('plan: no environment means no answer, not an error', r === null)))
+
+  // Against a Strata clone: its own readers see the same files the same way.
+  if (hasStrata) {
+    const py = process.platform === 'win32' ? 'python' : 'python3'
+    const run = code => { try { return execFileSync(py, ['-c', code], { cwd: strataDir, encoding: 'utf8', timeout: 120000 }).trim() } catch { return null } }
+    const cases = [{ arch: 'inkling2_loop' }, { arch: 'hy4flash', config: { model_type: 'hy_v4' } }, { config: { model_type: 'inkling2' } }, { config: { architectures: ['HunyuanV4'] } }, { arch: 'llama' }, {}]
+    const want = run(`import json;from strata_control.strata_manifest import family_of_manifest as f;print(json.dumps([f(m) for m in json.loads(${JSON.stringify(JSON.stringify(cases))})]))`)
+    if (want === null) skip('pack: family_of_manifest agrees with Strata (its Python did not run)')
+    else check('pack: family_of_manifest agrees with Strata', JSON.stringify(cases.map(SP.strataPackFamily)) === JSON.stringify(JSON.parse(want)), want)
+    const hints = [['Hy4-Flash-x.strata', 1], ['inkling.strata', 99e9], ['x.strata', 45e9], ['x.strata', 44.9e9], ['x.strata', 30e9], ['x.strata', 30.1e9]]
+    const wantH = run(`import json;from strata_control.strata_manifest import family_from_hints as f;print(json.dumps([f(n,int(s)) for n,s in json.loads(${JSON.stringify(JSON.stringify(hints))})]))`)
+    if (wantH === null) skip('pack: family_from_hints agrees with Strata (its Python did not run)')
+    else check('pack: family_from_hints agrees with Strata', JSON.stringify(hints.map(([n, s]) => SP.strataPackFamilyFromHints(n, s))) === JSON.stringify(JSON.parse(wantH)), wantH)
+    const sizes = [['Inkling-2-Mini-SQv2-20.strata', 1], ['x-sq-15.strata', 1], ['x_sq_10.strata', 1], ['x.strata', 17e9], ['x.strata', 16.9e9], ['x.strata', 12e9], ['x.strata', 11.9e9]]
+    const wantB = run(`import json;from strata_control.models import _inkling_build_for_bytes as f;print(json.dumps([f(int(s),n) for n,s in json.loads(${JSON.stringify(JSON.stringify(sizes))})]))`)
+    if (wantB === null) skip('pack: the Inkling build rule agrees with Strata (its Python did not run)')
+    else check('pack: the Inkling build rule agrees with Strata', JSON.stringify(sizes.map(([n, s]) => SP.strataPackBuild('inkling-2-mini', n, s).model)) === JSON.stringify(JSON.parse(wantB)), wantB)
+    const files = run(`import json;from strata_control import hy4_family as h;print(json.dumps({k:v[0] for k,v in h.FILES.items() if k.endswith('.strata') and 'Engram' not in k and 'Vision' not in k}))`)
+    if (files === null) skip('pack: the Hy4-Flash builds agree with Strata (its Python did not run)')
+    else {
+      const f = JSON.parse(files)
+      check('pack: the Hy4-Flash builds agree with Strata', Object.keys(f).length === 3 && Object.entries(f).every(([n, bytes]) => SP.strataPackBuild('hy4-flash', n, bytes).model === n.replace(/^Hy4-Flash-|\.strata$/g, '') && SP.strataPackBuild('hy4-flash', 'x.strata', bytes).model === n.replace(/^Hy4-Flash-|\.strata$/g, '')), files)
+    }
+    const real = run(`import sys,json;sys.path.insert(0,'tests/terminal');import strata_fixtures as f;import pathlib;d=pathlib.Path(${JSON.stringify(dir)});(d/'Hy4-Flash-SQ-64.strata').write_bytes(f.hy4_strata());(d/'Inkling-2-Mini-SQ-15.strata').write_bytes(f.inkling_strata());(d/'k16.strata').write_bytes(f.hy4_strata(k16=True));print('ok')`)
+    if (real !== 'ok') skip('pack: Strata\'s own test packs are read (its fixtures did not run)')
+    else tasks.push((async () => {
+      const h = await MP.readStrataPack(path.join(dir, 'Hy4-Flash-SQ-64.strata'))
+      const i = await MP.readStrataPack(path.join(dir, 'Inkling-2-Mini-SQ-15.strata'))
+      const k = await MP.readStrataPack(path.join(dir, 'k16.strata'))
+      check('pack: Strata\'s own test packs are read, in both layouts', !h.problem && !i.problem && !k.problem && k.header.layout === '16k' &&
+        SP.strataPackFamily(h.manifest) === 'hy4-flash' && SP.strataPackFamily(i.manifest) === 'inkling-2-mini', [h.problem, i.problem, k.problem].join('|'))
+    })())
+  } else skip('pack: constants and readers agree with Strata')
 }
 
 function finish() {
