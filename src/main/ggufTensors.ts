@@ -134,6 +134,29 @@ export function ggufPresentShards(path: string): string[] {
   return out
 }
 
+// Where the metadata of a set lives: llama.cpp's gguf-split writes every key
+// into the first shard and only the split position into the others, so reading
+// a later shard says nothing about the model. A path that is not a later shard,
+// or whose first shard is missing, is its own.
+export function ggufFirstShard(path: string): string {
+  const shard = parseShardName(basename(path))
+  if (!shard || shard.index === 1) return path
+  const first = join(dirname(path), shardName(shard, 1))
+  return existsSync(first) ? first : path
+}
+
+export interface GgufSetSize { bytes: number; present: number; total: number }
+
+// What a path's set weighs right now and how many of its promised shards exist.
+// Shards land one by one as a set downloads, so this changes while it does.
+export async function ggufSetSize(path: string): Promise<GgufSetSize> {
+  const shard = parseShardName(basename(path))
+  const present = ggufPresentShards(path)
+  let bytes = 0
+  for (const p of present) bytes += (await stat(p).catch(() => null))?.size ?? 0
+  return { bytes, present: present.length, total: shard ? shard.total : 1 }
+}
+
 // Every shard of the set a path belongs to, or null when a shard is missing.
 export function ggufShardPaths(path: string): string[] | null {
   const shard = parseShardName(basename(path))

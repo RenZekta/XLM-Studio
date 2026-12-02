@@ -4,7 +4,7 @@
 // Strata. A pack always has a verdict of its own here, and the engine's check
 // replaces it whenever the engine can make one (forks may run other packs).
 
-import type { StrataVerdict } from './strata'
+import type { StrataVerdict, StrataWeights } from './strata'
 
 export const STRATA_PACK_EXT = '.strata'
 
@@ -36,6 +36,9 @@ export const STRATA_MANIFEST_MAX = 64 * 1024 * 1024
 export interface StrataPackHeader {
   layout: '4k' | '16k'
   section0: { offset: number; length: number }
+  // All six sections, by index: 0 manifest, 1 dense trunk (and drafter), 2 Engram
+  // seed, 3 expert directory, 4 expert bodies, 5 self-check.
+  sections: Array<{ offset: number; length: number }>
 }
 
 interface Probe { off: number; len: number; id: number }
@@ -67,7 +70,16 @@ export function parseStrataPackHeader(frame: Uint8Array, fileSize: number): Stra
   const chosen = b.strict ? b : a
   const { off, len } = chosen.ents[0]
   if (!len || off < FRAME_BYTES || (fileSize && off + len > fileSize)) throw new Error('no usable Section 0 in either section table')
-  return { layout: b.strict ? '16k' : '4k', section0: { offset: off, length: len } }
+  return { layout: b.strict ? '16k' : '4k', section0: { offset: off, length: len }, sections: chosen.ents.map(e => ({ offset: e.off, length: e.len })) }
+}
+
+// What a pack weighs, from the section table alone: Section 1 holds everything
+// that is not an expert and Section 4 the expert bodies (the sizes Strata's own
+// planners start from). Null for a file without both, such as a Vision pack.
+export function strataPackWeights(header: StrataPackHeader): StrataWeights | null {
+  const dense = header.sections[1]?.length ?? 0
+  const experts = header.sections[4]?.length ?? 0
+  return dense > 0 && experts > 0 ? { source: 'pack', denseBytes: dense, expertBytes: experts } : null
 }
 
 // Section 0 is compressed with zstd. Frames made of stored blocks need no

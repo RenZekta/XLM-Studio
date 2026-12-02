@@ -7,11 +7,12 @@ import SegmentedToggle from './SegmentedToggle'
 import HybridSlider from './HybridSlider'
 import CommandPreview, { type PreviewToken } from './CommandPreview'
 import { strataInfoFor, strataVisionReader } from '../../../shared/strata'
+import { estimateStrataMemoryFor } from '../../../shared/strataMemory'
 import type { CommandParam, CommandsSchema, StrataSettings, Template } from '../../../shared/types'
 import { ENGINES, type EngineId } from '../../../shared/engines'
 import {
-  buildStrataArgv, buildStrataQuickBaseline, estimateStrataMemory, strataDefaults, strataLaunchSource, strataLaunchWarnings,
-  STRATA_NATIVE_CONTEXT, STRATA_VARIANTS, strataIsCommon
+  buildStrataArgv, buildStrataQuickBaseline, strataDefaults, strataLaunchSource, strataLaunchWarnings,
+  STRATA_NATIVE_CONTEXT, strataIsCommon
 } from '../../../shared/strata'
 import { resolveEngineBackend } from '../utils/engineBackends'
 import { syncYarnAuto } from '../../../shared/yarnAuto'
@@ -209,15 +210,20 @@ export default function EngineParamsEditor({
   const useCurrent = modelDefaults?.useCurrentMemState !== false
   const vramGb = ((useCurrent ? vramInfo?.freeVRAMMB : vramInfo?.totalVRAMMB) || 0) / 1024
   const ramGb = ((useCurrent ? systemRam?.freeRAMMB : systemRam?.totalRAMMB) || 0) / 1024
-  const estimate = STRATA_VARIANTS[variant] && engine === 'strata'
-    ? estimateStrataMemory({
-        variant, context: effectiveCtx, kv: String(effective('--kv')),
-        // Only the GPU encoder takes VRAM; the CPU one does not.
-        vision: vision === 'gpu',
+  // The memory model follows the family and the file's own weights (GGUF tensors of every
+  // shard, or a pack's section table), not the variant name alone.
+  const estimate = engine === 'strata'
+    ? estimateStrataMemoryFor({
+        family, variant, weights: meta?.strataWeights ?? null,
+        context: effectiveCtx, kv: String(effective('--kv')), vision,
         kvStreaming: String(effective('--kv-streaming')), lowRam: String(effective('--low-ram')),
-        reserveMib: Number(effective('--vram-reserve-mib')), vramGb, ramGb
+        reserveMib: Number(effective('--vram-reserve-mib')),
+        parallel: Number(effective('--parallel')) || 1,
+        drafter: String(effective('--drafter')), backend: String(effective('--backend')),
+        vramGb, ramGb, ramTotalGb
       })
     : null
+  const shardsMissing = !!meta?.shardsTotal && (meta.shardsPresent ?? 0) < meta.shardsTotal
 
   // ----- Loading guardrail -----
   // The same modes as the llama.cpp editor, judged on this engine's own RAM
@@ -228,7 +234,8 @@ export default function EngineParamsEditor({
   const totalRamGuard = (systemRam?.totalRAMMB || 0) / 1024
   const customMaxGb = modelDefaults?.customMaxSizeGB || 0
   const guardWarning = (() => {
-    if (!estimate || guardMode === 'off' || totalRamGuard <= 0) return ''
+    // Hy4-Flash and Inkling plan their RAM use and read the rest from the SSD: nothing to overcommit.
+    if (!estimate || estimate.kind !== 'flash-next' || guardMode === 'off' || totalRamGuard <= 0) return ''
     const limit = totalRamGuard * (guardFraction[guardMode] ?? 0.75)
     if (guardMode === 'custom' && customMaxGb > 0 && estimate.arenaGb > customMaxGb) {
       return `The model's experts (${estimate.arenaGb.toFixed(1)} GB) exceed your custom limit of ${customMaxGb} GB.`
@@ -485,12 +492,31 @@ export default function EngineParamsEditor({
       {estimate && (
         <div className="cpu-info-banner" style={{ flexWrap: 'wrap' }}>
           <span>KV cache: <strong>{estimate.kvGb.toFixed(1)}</strong> GB at {kLabel(effectiveCtx)} ({(estimate.kvBytesPerToken / 1024).toFixed(1)} KB/token)</span>
-          {vramGb > 0 && <span>Experts on GPU: <strong>{estimate.expertCacheGb.toFixed(1)}</strong> of {estimate.arenaGb.toFixed(1)} GB ({Math.round(estimate.gpuShare * 100)}%)</span>}
-          {ramGb > 0 && (
-            <span style={estimate.fitsRam ? undefined : { color: 'var(--danger)' }}>
-              RAM: needs about <strong>{estimate.ramNeedGb.toFixed(0)}</strong> GB, {useCurrent ? 'free' : 'installed'} {ramGb.toFixed(0)} GB{estimate.lowRam ? ' (low-RAM mode)' : ''}
+          {vramGb > 0 && (
+            <span title={estimate.source === 'file' ? 'The expert size is read from the model file.' : undefined}>
+              Experts on GPU: <strong>{estimate.expertCacheGb.toFixed(1)}</strong> of {estimate.arenaGb.toFixed(1)} GB ({Math.round(estimate.gpuShare * 100)}%)
             </span>
           )}
+          {estimate.kind === 'flash-next' ? (
+            ramGb > 0 && (
+              <span style={estimate.fitsRam ? undefined : { color: 'var(--danger)' }}>
+                RAM: needs about <strong>{estimate.ramNeedGb.toFixed(0)}</strong> GB, {useCurrent ? 'free' : 'installed'} {ramGb.toFixed(0)} GB{estimate.lowRam ? ' (low-RAM mode)' : ''}{estimate.budget ? ' for every expert; Strata reads what its RAM budget cannot hold from the file' : ''}
+              </span>
+            )
+          ) : (
+            <>
+              <span>Experts in RAM: <strong>{(estimate.expertRamGb ?? 0).toFixed(1)}</strong> GB{estimate.hostKvGb > 0 ? ` (+ ${estimate.hostKvGb.toFixed(1)} GB of KV)` : ''}</span>
+              <span style={estimate.ssdGb > 0.05 && estimate.ssdGb > (estimate.nearResidentGb ?? 0) ? { color: 'var(--warning)' } : undefined}>
+                Read from SSD: <strong>{estimate.ssdGb.toFixed(1)}</strong> GB{estimate.ssdGb <= 0.05 ? ' (all in memory)' : estimate.ssdGb <= (estimate.nearResidentGb ?? 0) ? ' (near resident)' : ''}
+              </span>
+              {estimate.startable === false && <span style={{ color: 'var(--danger)' }}>The KV cache of this context does not fit the card.</span>}
+            </>
+          )}
+        </div>
+      )}
+      {!estimate && engine === 'strata' && shardsMissing && (
+        <div className="cpu-info-banner" style={{ color: 'var(--warning)' }}>
+          Only {meta?.shardsPresent} of {meta?.shardsTotal} shards of this model are next to the file, so its memory cannot be estimated yet.
         </div>
       )}
       {guardWarning && (

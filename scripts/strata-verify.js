@@ -42,6 +42,7 @@ const E = bundle('src/shared/engines.ts', 'engines')
 const C = bundle('src/main/strataCatalog.ts', 'catalog')
 const DM = bundle('src/main/strataDrafting.ts', 'drafting')
 const CL = bundle('src/main/strataCleanup.ts', 'cleanup')
+const SM = bundle('src/shared/strataMemory.ts', 'strataMemory')
 
 // -- engine registry ---------------------------------------------------------
 check('engineOf defaults legacy records to llama.cpp and keeps unknown ids', E.engineOf({}) === 'llama.cpp' && E.engineOf(undefined) === 'llama.cpp' && E.engineOf('bogus') === 'bogus')
@@ -255,6 +256,51 @@ check('expert cache matches low_ram_gpu_gb formula', worst < 1e-9, 'max diff ' +
 const ram = S.estimateStrataMemory({ variant: 'IQ3_S', context: 262144, kv: 'int8', lowRam: 'off', kvStreaming: 'on', vramGb: 24, ramGb: 128 })
 check('IQ3 RAM need matches ctx_ram_need', Math.abs(ram.ramNeedGb - (50.3 + 262144 * 13 * 1056 / 1e9 + 24)) < 1e-9, String(ram.ramNeedGb))
 check('low-RAM mode auto-detected when RAM is short', S.estimateStrataMemory({ variant: 'IQ3_S', context: 32768, vramGb: 24, ramGb: 48 }).lowRam === true)
+// RAM is counted in GiB and the experts in GB: IQ3_S (50.3 GB = 46.8 GiB) is in low-RAM mode below 56.8 GiB, not 60.3.
+check('low-RAM threshold converts the experts to GiB', S.estimateStrataMemory({ variant: 'IQ3_S', context: 32768, vramGb: 24, ramGb: 58 }).lowRam === false &&
+  S.estimateStrataMemory({ variant: 'IQ3_S', context: 32768, vramGb: 24, ramGb: 56 }).lowRam === true)
+check('low-RAM mode judges installed RAM, not the free amount', S.estimateStrataMemory({ variant: 'IQ3_S', context: 32768, vramGb: 24, ramGb: 20, ramTotalGb: 64 }).lowRam === false)
+check('an Unsloth-style file never gets low-RAM mode', S.estimateStrataMemory({ variant: 'Q8_0', context: 32768, vramGb: 24, ramGb: 32, lowRam: 'on' }).lowRam === false &&
+  S.estimateStrataMemory({ variant: 'Q8_0', context: 32768, vramGb: 24, ramGb: 32 }).budget === true)
+{
+  // The table's arena is the routed experts of the file in GB, to 0.1 GB. The one exception is
+  // the Coder's IQ1_M, which Strata lists in GiB (23.4 for 25.15 GB); it is named here so that
+  // any other entry that drifts fails and so that this one is dropped once Strata fixes it.
+  const gibEntries = new Set(['coder/IQ1_M'])
+  const fp = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'strata-fingerprints.json'), 'utf8'))
+  const off = []
+  const usedGib = new Set()
+  for (const [key, v] of Object.entries(fp)) {
+    const model = key.split('/')[1]
+    if (key.startsWith('_') || !S.STRATA_VARIANTS[model]) continue
+    const bytes = Object.values(v.expert_bytes).reduce((a, b) => a + b, 0)
+    const table = S.STRATA_VARIANTS[model].arenaGb
+    if (Math.abs(bytes / 1e9 - table) <= 0.06) continue
+    if (gibEntries.has(key) && Math.abs(bytes / 2 ** 30 - table) <= 0.06) usedGib.add(key)
+    else off.push(`${key} ${(bytes / 1e9).toFixed(2)} GB vs ${table}`)
+  }
+  check('variant table arena equals the routed-expert bytes of its fingerprint (Coder IQ1_M in GiB)', off.length === 0 && usedGib.size === gibEntries.size, off.join('; ') || `GiB exceptions that matched: ${[...usedGib]}`)
+  const w = { source: 'gguf', arch: 'qwen4exp', denseBytes: 3e9, expertBytes: 50.3e9 }
+  const asFile = SM.estimateStrataMemoryFor({ family: 'qwen', variant: 'my-fork-variant', weights: w, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 })
+  const asTable = S.estimateStrataMemory({ variant: 'IQ3_S', context: 32768, vramGb: 24, ramGb: 64 })
+  // The table's IQ3 variants carry a larger RAM allowance (24 GB) than the 10 GB a file of unknown type gets.
+  check('Flash-Next: a variant missing from the table is sized from the file',
+    asFile && asFile.source === 'file' && asFile.arenaGb === 50.3 && Math.abs(asFile.expertCacheGb - asTable.expertCacheGb) < 1e-9 && Math.abs(asFile.ramNeedGb - (50.3 + 10)) < 1e-9, JSON.stringify(asFile))
+  check('Flash-Next: the table wins for a variant it lists', SM.estimateStrataMemoryFor({ family: 'qwen', variant: 'IQ3_S', weights: { ...w, expertBytes: 1e9 }, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 }).arenaGb === 50.3)
+  check('another family that reuses a Flash-Next variant name gets no Flash-Next estimate',
+    SM.estimateStrataMemoryFor({ family: 'qwen36', variant: 'UD-Q4_K_XL', weights: w, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 }) === null)
+  check('no estimate without a variant in the table or a file of a known family',
+    SM.estimateStrataMemoryFor({ family: '', variant: 'nope', weights: w, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 }) === null &&
+    SM.estimateStrataMemoryFor({ family: 'qwen', variant: 'nope', weights: null, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 }) === null)
+  const pack = { source: 'pack', denseBytes: 5.92e9, expertBytes: 56.04e9 }
+  const hy = SM.estimateStrataMemoryFor({ family: 'hy4-flash', weights: pack, context: 131072, vision: 'cpu', vramGb: 24, ramGb: 64 })
+  check('Hy4-Flash: a pack is placed across VRAM, RAM and SSD', hy && hy.kind === 'hy4-flash' && Math.abs(hy.expertCacheGb + hy.expertRamGb + hy.ssdGb - 56.04) < 0.02 && hy.arenaGb === 56.04, JSON.stringify(hy))
+  check('Hy4-Flash: a GGUF has no estimate', SM.estimateStrataMemoryFor({ family: 'hy4-flash', weights: w, context: 32768, vision: 'none', vramGb: 24, ramGb: 64 }) === null)
+  const ink = SM.estimateStrataMemoryFor({ family: 'inkling-2-mini', weights: { source: 'pack', denseBytes: 3.67e9, expertBytes: 15.68e9 }, context: 32768, vision: 'none', vramGb: 24, ramGb: 64, backend: 'cuda' })
+  check('Inkling: a pack that fits the card says so', ink && ink.ssdGb === 0 && ink.expertCacheGb === 15.68 && ink.startable === true, JSON.stringify(ink))
+  check('Inkling: a pack on a small card spills to RAM, not past it', (e => e && e.expertCacheGb < 15.68 && e.expertRamGb > 0 && e.ssdGb === 0)(
+    SM.estimateStrataMemoryFor({ family: 'inkling-2-mini', weights: { source: 'pack', denseBytes: 3.67e9, expertBytes: 15.68e9 }, context: 32768, vision: 'none', vramGb: 8, ramGb: 64, backend: 'cuda' })))
+}
 
 // -- line assembler ----------------------------------------------------------
 {
@@ -456,6 +502,20 @@ if (!pythonOk) {
     check('reader sums both shards and skips the norm-named tensor',
       multi.arch === 'qwen4exp' && multi.tensors === 6 && multi.expertBytes.IQ3_S === 56320 && multi.expertBytes.Q2_0 === 33792, JSON.stringify(multi))
     check('incomplete shard set yields null', (await G.fingerprintGguf(path.join(tmp, 'lone-00001-of-00002.gguf'))) === null)
+    {
+      // A split model weighs all its shards, and its keys are in the first.
+      const w = S.strataWeightsFromFingerprint(multi)
+      check('weights of a split GGUF are the experts and the rest of every shard', w.source === 'gguf' && w.expertBytes === 90112 && w.denseBytes === multi.bytes - 90112 && w.denseBytes >= 140416 && w.expertByType.IQ3_S === 56320, JSON.stringify(w))
+      const first = path.join(tmp, 'm-00001-of-00002.gguf'), second = path.join(tmp, 'm-00002-of-00002.gguf')
+      check('the first shard is where the keys are, from any shard of the set', G.ggufFirstShard(second) === first && G.ggufFirstShard(first) === first && G.ggufFirstShard(path.join(tmp, 'other.gguf')) === path.join(tmp, 'other.gguf'))
+      check('a later shard whose first shard is missing stands for itself', G.ggufFirstShard(path.join(tmp, 'gone-00002-of-00002.gguf')) === path.join(tmp, 'gone-00002-of-00002.gguf'))
+      const full = await G.ggufSetSize(second), part = await G.ggufSetSize(path.join(tmp, 'lone-00001-of-00002.gguf')), one = await G.ggufSetSize(path.join(tmp, 'other.gguf'))
+      check('set size counts every shard that exists', full.present === 2 && full.total === 2 && full.bytes === fs.statSync(first).size + fs.statSync(second).size, JSON.stringify(full))
+      check('set size of a set with a shard missing says so', part.present === 1 && part.total === 2 && part.bytes === fs.statSync(path.join(tmp, 'lone-00001-of-00002.gguf')).size, JSON.stringify(part))
+      check('set size of a single file', one.present === 1 && one.total === 1 && one.bytes === fs.statSync(path.join(tmp, 'other.gguf')).size, JSON.stringify(one))
+      // The same tensors in one file weigh the same as in two shards.
+      check('an incomplete set gives no weights, so no estimate from half a model', (await G.fingerprintGguf(path.join(tmp, 'lone-00001-of-00002.gguf'))) === null)
+    }
     const other = await G.fingerprintGguf(path.join(tmp, 'other.gguf'))
     check('another architecture is read, not refused', other.arch === 'llama' && S.strataVerdict(other, {}).kind === 'unverified')
     if (hasStrata) {
@@ -542,6 +602,97 @@ print(json.dumps(out))
 `]).toString())
   const wrong = expected.filter(([model, vram, ram, rec]) => S.strataRecommendedContext({ variant: model, vramTotalGb: vram, ramTotalGb: ram }) !== rec)
   check(`recommended context agrees with setup.py (${expected.length} cases)`, wrong.length === 0, JSON.stringify(wrong.slice(0, 3)))
+  // The low-RAM decision on a fine RAM grid (the grid above steps 4 GB and cannot see a unit slip).
+  {
+    const rams = []
+    for (let r = 16; r <= 200; r += 0.5) rams.push(r)
+    const choices = ['auto', 'on', 'off', 'mmap', 'resident']
+    const want = JSON.parse(execFileSync('python3', ['-c', `
+import sys, json
+sys.path.insert(0, ${JSON.stringify(strataDir)})
+import setup
+rams = ${JSON.stringify(rams)}
+print(json.dumps({m: {c: [setup.low_ram_wanted(m, r, c) for r in rams] for c in ${JSON.stringify(choices)}} for m in setup.MODELS}))
+`], { maxBuffer: 1 << 26 }).toString())
+    const lowWrong = []
+    for (const m of Object.keys(S.STRATA_VARIANTS)) for (const c of choices) rams.forEach((r, i) => {
+      if (S.estimateStrataMemory({ variant: m, context: 32768, vramGb: 24, ramGb: r, lowRam: c }).lowRam !== want[m][c][i]) lowWrong.push(`${m}/${c}/${r}`)
+    })
+    check(`low-RAM decision agrees with setup.py (${Object.keys(S.STRATA_VARIANTS).length * choices.length * rams.length} cases)`, lowWrong.length === 0, lowWrong.slice(0, 4).join(' '))
+    // Strata's own family lists: the memory model is picked by family.
+    const fams = JSON.parse(execFileSync('python3', ['-c', `
+import sys, json
+sys.path.insert(0, ${JSON.stringify(strataDir)})
+import setup
+print(json.dumps([list(setup.FAMILIES), list(setup.OWN_PATH_FAMILIES)]))
+`]).toString())
+    check('Flash-Next and own-path family lists match setup.py', JSON.stringify(fams[0]) === JSON.stringify(S.STRATA_FLASH_FAMILIES) && JSON.stringify(fams[1]) === JSON.stringify(S.STRATA_OWN_PATH_FAMILIES), JSON.stringify(fams))
+  }
+  // The Hy4-Flash and Inkling placements against hy4_fit.compute / inkling_fit.compute.
+  {
+    const run = code => JSON.parse(execFileSync('python3', ['-c', `import sys, json\nsys.path.insert(0, ${JSON.stringify(strataDir)})\n` + code], { maxBuffer: 1 << 28 }).toString())
+    const hyGrid = { vram: [0, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64], ram: [8, 16, 32, 64, 128, 256], ctx: [4096, 8192, 20480, 20481, 32768, 65536, 131072, 262144], vision: [false, true] }
+    const hy = run(`
+from strata_control import hy4_fit as H
+g = json.loads(${JSON.stringify(JSON.stringify(hyGrid))})
+rows = []
+for b, info in H.BUILDS.items():
+    for v in g['vram']:
+        for r in g['ram']:
+            for c in g['ctx']:
+                for vis in g['vision']:
+                    p = H.compute(b, v, r, c, vis)
+                    rows.append([info['dense_gb'], info['bodies_gb'], v, r, c, vis, p['vram_gb'], p['ram_gb'], p['ssd_gb']])
+print(json.dumps(rows))`)
+    const hyWrong = hy.filter(([dense, bodies, v, r, c, vis, pv, pr, ps]) => {
+      const t = SM.hy4Place(dense, bodies, v, r, c, vis)
+      return Math.abs(t.vramGb - pv) > 1e-9 || Math.abs(t.ramGb - pr) > 1e-9 || Math.abs(t.ssdGb - ps) > 1e-9
+    })
+    check(`Hy4-Flash placement agrees with hy4_fit.compute (${hy.length} cases)`, hyWrong.length === 0, JSON.stringify(hyWrong.slice(0, 2)))
+    check('Hy4-Flash grid reaches VRAM, RAM and SSD', hy.some(r => r[8] > 0) && hy.some(r => r[7] > 0) && hy.some(r => r[8] === 0 && r[7] > 0 && r[6] > 0))
+    const inGrid = { vram: [0, 4, 6, 8, 12, 16, 24, 32], ram: [8, 16, 32, 64, 128], ctx: [4096, 32768, 131072, 262144], parallel: [1, 4, 8, 16, 64], backend: [null, 'cuda', 'hip', 'sycl'], vision: [false, true], dspark: [true, false], fp8: [null, true, false] }
+    const ink = run(`
+from strata_control import inkling_fit as I
+g = json.loads(${JSON.stringify(JSON.stringify(inGrid))})
+rows = []
+for b in ['SQ-20', 'SQ-10', 'GSQ-RCO-IQ3_S', 'UD-Q4_K_XL']:
+    for be in g['backend']:
+        bodies = I.bodies_gb_for(b, be); dense = I.dense_gb_for(b, be)
+        for v in g['vram']:
+            for r in g['ram']:
+                for c in g['ctx']:
+                    for par in g['parallel']:
+                        for vis in g['vision']:
+                            for ds in g['dspark']:
+                                for fp in g['fp8']:
+                                    if fp is not None and be != 'hip': continue
+                                    p = I.compute(b, v, r, c, vis, par, ds, backend=be, fp8_kv=fp)
+                                    rows.append([bodies, dense, v, r, c, par, vis, ds, be, fp, p['vram_gb'], p['ram_gb'], p['ssd_gb'], p['host_kv_gb'], p['kv_dtype'], p['full_vram'], p.get('kv_fits', True)])
+print(json.dumps(rows))`)
+    const inkWrong = ink.filter(([bodies, dense, v, r, c, par, vis, ds, be, fp, pv, pr, ps, ph, kd, fv, kf]) => {
+      const t = SM.inklingPlace({ denseGb: dense, bodiesGb: bodies, vramGib: v, ramGib: r, ctx: c, vision: vis, parallel: par, dspark: ds, backend: be, fp8Kv: fp })
+      return Math.abs(t.vramGb - pv) > 1e-9 || Math.abs(t.ramGb - pr) > 1e-9 || Math.abs(t.ssdGb - ps) > 1e-9 || Math.abs(t.hostKvGb - ph) > 1e-9 || t.kvDtype !== kd || t.fullVram !== fv || t.kvFits !== kf
+    })
+    check(`Inkling placement agrees with inkling_fit.compute (${ink.length} cases)`, inkWrong.length === 0, JSON.stringify(inkWrong.slice(0, 2)))
+    check('Inkling grid reaches resident, RAM, SSD, host KV and FP8', ink.some(r => r[15]) && ink.some(r => r[11] > 0) && ink.some(r => r[12] > 0) && ink.some(r => r[13] > 0) && ink.some(r => r[14] === 'fp8') && ink.some(r => r[16] === false))
+    // A GGUF's experts, sized from its own tensor types, against bodies_gb_for (which rounds to 0.01 GB).
+    const builds = run(`
+from strata_control import inkling_fit as I
+out = {}
+for b, info in I.BUILDS.items():
+    if info.get('format') != 'gguf': continue
+    out[b] = {'elems': info['expert_elems_e9'], 'by': {be: I.bodies_gb_for(b, be) for be in ['cuda','hip','sycl','metal']}}
+print(json.dumps(out))`)
+    const blocks = { F32: [1, 4], F16: [1, 2], BF16: [1, 2], Q4_0: [32, 18], Q5_0: [32, 22], Q8_0: [32, 34], Q3_K: [256, 110], Q4_K: [256, 144], Q5_K: [256, 176], IQ1_S: [256, 50], IQ2_XXS: [256, 66], IQ2_XS: [256, 74], IQ2_S: [256, 82], IQ3_XXS: [256, 98], IQ3_S: [256, 110], IQ4_NL: [32, 18], IQ4_XS: [256, 136], MXFP4: [32, 17], NVFP4: [64, 36], Q2_0: [64, 18] }
+    let worst = 0, unknown = null
+    for (const [b, v] of Object.entries(builds)) {
+      const byType = {}
+      for (const [t, e9] of Object.entries(v.elems)) { if (!blocks[t]) unknown = t; else byType[t] = e9 * 1e9 * blocks[t][1] / blocks[t][0] }
+      const w = { source: 'gguf', denseBytes: 0, expertBytes: Object.values(byType).reduce((a, c) => a + c, 0), expertByType: byType }
+      for (const be of ['cuda', 'hip', 'sycl', 'metal']) worst = Math.max(worst, Math.abs(SM.inklingBodiesGb(w, be) - v.by[be]))
+    }
+    check('Inkling GGUF experts are sized like bodies_gb_for on every backend', unknown === null && worst < 0.015, `worst ${worst.toFixed(4)} GB${unknown ? ' unknown type ' + unknown : ''}`)
+  }
   const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'commands.strata.json'), 'utf8'))
   // Every add_argument of setup.py, hidden flags included.
   const setupArgs = JSON.parse(execFileSync('python3', ['-c', `
@@ -834,7 +985,7 @@ tasks.push((async () => {
     }
     return Buffer.concat([hdr, ...blocks])
   }
-  function makePack(name, manifest, { k16 = false, frame = storedFrame, pad = 0 } = {}) {
+  function makePack(name, manifest, { k16 = false, frame = storedFrame, pad = 0, sizes = {} } = {}) {
     const body = frame(Buffer.from(JSON.stringify(manifest), 'utf8'))
     const off = k16 ? 16384 : 4096
     const head = Buffer.alloc(off)
@@ -842,13 +993,21 @@ tasks.push((async () => {
     head.writeUInt32LE(1, 8); head.writeUInt16LE(0, 12); head.writeUInt16LE(6, 14)
     const base = k16 ? 0x20 : 0x10
     if (k16) head.writeUInt16LE(7, 0x10)
+    // Sections 1 to 5 follow the manifest, each on a page boundary; `sizes` gives the ones that exist.
+    let next = Math.ceil((off + body.length) / off) * off
+    const data = []
     for (let i = 0; i < 6; i++) {
       const o = base + 64 * i
       if (i === 0) { head.writeBigUInt64LE(BigInt(off), o); head.writeBigUInt64LE(BigInt(body.length), o + 8) }
+      else if (sizes[i]) {
+        head.writeBigUInt64LE(BigInt(next), o); head.writeBigUInt64LE(BigInt(sizes[i]), o + 8)
+        data.push(Buffer.alloc(next - off - body.length - data.reduce((a, b) => a + b.length, 0)), Buffer.alloc(sizes[i]))
+        next = Math.ceil((next + sizes[i]) / off) * off
+      }
       head.writeUInt32LE(i, o + 48)
     }
     const p = path.join(dir, name)
-    fs.writeFileSync(p, Buffer.concat([head, body, Buffer.alloc(pad)]))
+    fs.writeFileSync(p, Buffer.concat([head, body, ...data, Buffer.alloc(pad)]))
     return p
   }
   const inkling = { arch: 'inkling2_loop', chat_template: '{{ messages }}', config: { model_type: 'inkling2', text_config: { num_hidden_layers: 24, hidden_size: 2304, max_position_embeddings: 32768, num_experts: 128, num_key_value_heads: 4, num_attention_heads: 16 } } }
@@ -860,6 +1019,18 @@ tasks.push((async () => {
     SP.strataPackRole('Hy4-Flash-SQ-64.strata') === 'model' && SP.strataPackRole('Inkling-2-Mini-Vision-v2.strata') === 'vision')
 
   tasks.push((async () => {
+    {
+      // Section 1 holds the dense weights and Section 4 the expert bodies: the weights come from the section table alone.
+      for (const k16 of [false, true]) {
+        const r = await MP.readStrataPack(makePack(`w${k16 ? 16 : 4}.strata`, inkling, { k16, sizes: { 1: 8192, 4: 40960 } }))
+        const w = r.header && SP.strataPackWeights(r.header)
+        check(`pack: weights are read from Section 1 and Section 4 (${k16 ? '16k' : '4k'} layout)`,
+          !r.problem && r.header.sections.length === 6 && r.header.sections[1].length === 8192 && r.header.sections[4].length === 40960 &&
+          w && w.source === 'pack' && w.denseBytes === 8192 && w.expertBytes === 40960 && r.header.sections[4].offset > r.header.sections[1].offset, JSON.stringify([r.problem, w]))
+      }
+      const bare = await MP.readStrataPack(makePack('bare.strata', inkling))
+      check('pack: a file without dense and expert sections (a Vision pack) has no weights', bare.header && SP.strataPackWeights(bare.header) === null)
+    }
     const a = await MP.readStrataPack(makePack('a4k.strata', inkling))
     check('pack: a 4 KiB layout header and a stored manifest are read', a.header?.layout === '4k' && a.manifest?.arch === 'inkling2_loop' && a.problem === null, a.problem)
     const b = await MP.readStrataPack(makePack('b16k.strata', hy4, { k16: true }))

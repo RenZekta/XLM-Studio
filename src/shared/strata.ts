@@ -52,7 +52,7 @@ const GGML_TYPE_NAMES: Record<number, string> = {
   10: 'Q2_K', 11: 'Q3_K', 12: 'Q4_K', 13: 'Q5_K', 14: 'Q6_K', 15: 'Q8_K', 16: 'IQ2_XXS',
   17: 'IQ2_XS', 18: 'IQ3_XXS', 19: 'IQ1_S', 20: 'IQ4_NL', 21: 'IQ3_S', 22: 'IQ2_S',
   23: 'IQ4_XS', 24: 'I8', 25: 'I16', 26: 'I32', 27: 'I64', 28: 'F64', 29: 'IQ1_M',
-  30: 'BF16', 34: 'TQ1_0', 35: 'TQ2_0', 39: 'MXFP4', 42: 'Q2_0'
+  30: 'BF16', 34: 'TQ1_0', 35: 'TQ2_0', 39: 'MXFP4', 40: 'NVFP4', 42: 'Q2_0'
 }
 
 export function ggmlTypeName(id: number): string {
@@ -78,6 +78,25 @@ export function summarizeStrataTensors(arch: string | null, tensors: StrataTenso
     if (isRoutedExpert(t.name)) expertBytes[t.type] = (expertBytes[t.type] ?? 0) + t.bytes
   }
   return { arch, tensors: tensors.length, bytes, expertBytes }
+}
+
+// What a model file weighs, split the way Strata's planners split it: the
+// routed experts (placed on the GPU, in RAM or on the SSD) and everything
+// else (always on the GPU). GGUF sizes come from the tensor table of every
+// shard; a .strata pack states both in its section table.
+export interface StrataWeights {
+  source: 'gguf' | 'pack'
+  arch?: string | null
+  denseBytes: number
+  expertBytes: number
+  // Routed-expert bytes per GGML type: a backend that converts experts at load
+  // sizes them by type.
+  expertByType?: Record<string, number>
+}
+
+export function strataWeightsFromFingerprint(fp: StrataFingerprint): StrataWeights {
+  const expertBytes = Object.values(fp.expertBytes).reduce((a, b) => a + b, 0)
+  return { source: 'gguf', arch: fp.arch, denseBytes: Math.max(0, fp.bytes - expertBytes), expertBytes, expertByType: { ...fp.expertBytes } }
 }
 
 function sameBytes(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -258,7 +277,7 @@ export function strataRecommendedContext(i: StrataDefaultsInput): number {
   const variant = i.variant ? STRATA_VARIANTS[i.variant] : undefined
   if (variant && i.ramTotalGb > 0) {
     const iq3 = i.variant === 'IQ3_XXS' || i.variant === 'IQ3_S'
-    const lowRam = i.ramTotalGb < variant.arenaGb + STRATA_LOW_RAM_HEADROOM_GB
+    const lowRam = strataLowRamWanted(variant.arenaGb, variant.budget, i.ramTotalGb, 'auto')
     const ramCap = Math.max(...STRATA_CONTEXTS.filter(c => {
       if (c <= 131072) return true
       if (c === 204800) return false
@@ -358,6 +377,13 @@ export const STRATA_SHAPE_FAMILIES: Record<string, { title: string; drafter: str
   'hy4-flash': { title: 'Hy4-Flash', drafter: 'dfly2', drafterLabel: 'DFly2', context: 131072 },
   'inkling-2-mini': { title: 'Inkling-2-Mini', drafter: 'dflash2', drafterLabel: 'DFlash2', context: 32768 }
 }
+
+// setup.py FAMILIES: the families that run the Flash-Next memory model, whose
+// variants the table above lists. OWN_PATH_FAMILIES (Qwen3.6-35B, Ornith) run
+// other models that reuse some of those variant names (UD-Q4_K_XL, Q8_0), so a
+// variant name alone says nothing about which model it is.
+export const STRATA_FLASH_FAMILIES = ['qwen', 'swift', 'coder', 'unsloth', 'gyro', 'nvfp4']
+export const STRATA_OWN_PATH_FAMILIES = ['qwen36', 'ornith']
 
 // KV modes setup.py passes to the Inkling engine (the rest are ignored there).
 export const STRATA_INKLING_KV = ['fp16', 'fp8', 'k8v8', 'k8v4']
@@ -608,7 +634,11 @@ export const STRATA_IQ3_RAM_HEADROOM_GB = 24
 const KV_STREAMING_FROM = 65536
 
 export interface StrataMemoryInput {
-  variant: string
+  // A variant in the table above; the table wins over the file because it is
+  // what the engine installs under that name.
+  variant?: string | null
+  // The routed experts of a file whose variant is not in the table (GB).
+  arenaGb?: number | null
   context: number
   kv?: string | null
   vision?: boolean
@@ -617,9 +647,16 @@ export interface StrataMemoryInput {
   reserveMib?: number | null
   vramGb: number
   ramGb: number
+  // Installed RAM, which setup judges the low-RAM mode by; ramGb may be the free RAM.
+  ramTotalGb?: number
 }
 
+export type StrataMemoryKind = 'flash-next' | 'hy4-flash' | 'inkling-2-mini'
+
 export interface StrataMemoryEstimate {
+  kind: StrataMemoryKind
+  // Where the expert size comes from: the variant table or the model file.
+  source: 'table' | 'file'
   kvBytesPerToken: number
   kvGb: number
   // True when the KV cache beyond the base context lives in RAM.
@@ -632,36 +669,62 @@ export interface StrataMemoryEstimate {
   // RAM estimate for the experts plus context, and the RAM that is enough.
   ramNeedGb: number
   fitsRam: boolean
+  // Experts read from the SSD while the model answers; Flash-Next maps them from RAM instead.
+  ssdGb: number
+  // KV cache kept in RAM beside the experts.
+  hostKvGb: number
+  // Unsloth-style file: Strata reads the experts that do not fit its RAM budget from the file.
+  budget: boolean
+  // Hy4-Flash and Inkling-2-Mini only: the experts the plan holds in RAM, how much
+  // read from the SSD still counts as "near resident", and whether the plan says
+  // the context can start at all (its K/V must fit the card).
+  expertRamGb?: number
+  nearResidentGb?: number
+  startable?: boolean
+}
+
+// setup.py low_ram_wanted: RAM is counted in GiB and the experts in GB. An
+// Unsloth-style file has no low-RAM mode whatever is asked.
+export function strataLowRamWanted(arenaGb: number, budget: boolean, ramGib: number, choice?: string | null): boolean {
+  if (budget) return false
+  const c = choice ?? 'auto'
+  if (c === 'on' || c === 'mmap' || c === 'resident') return true
+  return c === 'auto' && ramGib < arenaGb * 1e9 / 2 ** 30 + STRATA_LOW_RAM_HEADROOM_GB
 }
 
 export function estimateStrataMemory(i: StrataMemoryInput): StrataMemoryEstimate | null {
-  const variant = STRATA_VARIANTS[i.variant]
-  if (!variant) return null
+  const variant = i.variant ? STRATA_VARIANTS[i.variant] : undefined
+  const arenaGb = variant?.arenaGb ?? i.arenaGb ?? 0
+  if (!(arenaGb > 0)) return null
+  const budget = variant?.budget ?? false
   const cell = STRATA_KV_CELL_BYTES[i.kv ?? 'int8'] ?? STRATA_KV_CELL_BYTES.int8
   const kvBytesPerToken = STRATA_KV_CELLS_PER_TOKEN * cell
-  const lowRam = i.lowRam === 'on' || i.lowRam === 'mmap' || i.lowRam === 'resident'
-    ? true
-    : i.lowRam === 'off' ? false : i.ramGb < variant.arenaGb + STRATA_LOW_RAM_HEADROOM_GB
+  const lowRam = strataLowRamWanted(arenaGb, budget, i.ramTotalGb ?? i.ramGb, i.lowRam)
   const streaming = i.kvStreaming ?? 'auto'
   const kvInRam = streaming === 'on' || (streaming === 'auto' && !lowRam && i.context >= KV_STREAMING_FROM)
   const longerKvGb = kvInRam ? 0 : Math.max(0, i.context - STRATA_BASE_CONTEXT) * kvBytesPerToken / 1e9
   const reserveGb = (i.reserveMib ?? STRATA_DEFAULT_RESERVE_MIB) / 1024
   const fixedGb = STRATA_BASE_VRAM_GB + STRATA_MTP_VRAM_GB + longerKvGb + (i.vision ? STRATA_VISION_VRAM_GB : 0) + reserveGb
-  const expertCacheGb = Math.max(0, Math.min(variant.arenaGb, i.vramGb - fixedGb))
+  const expertCacheGb = Math.max(0, Math.min(arenaGb, i.vramGb - fixedGb))
   const iq3 = i.variant === 'IQ3_XXS' || i.variant === 'IQ3_S'
   const kvRamGb = kvInRam ? i.context * kvBytesPerToken / 1e9 : 0
   const ramNeedGb = lowRam
-    ? variant.arenaGb - expertCacheGb + STRATA_LOW_RAM_HEADROOM_GB
-    : variant.arenaGb + kvRamGb + (iq3 ? STRATA_IQ3_RAM_HEADROOM_GB : STRATA_LOW_RAM_HEADROOM_GB)
+    ? arenaGb - expertCacheGb + STRATA_LOW_RAM_HEADROOM_GB
+    : arenaGb + kvRamGb + (iq3 ? STRATA_IQ3_RAM_HEADROOM_GB : STRATA_LOW_RAM_HEADROOM_GB)
   return {
+    kind: 'flash-next',
+    source: variant ? 'table' : 'file',
     kvBytesPerToken,
     kvGb: i.context * kvBytesPerToken / 1e9,
     kvInRam,
-    arenaGb: variant.arenaGb,
+    arenaGb,
     expertCacheGb,
-    gpuShare: variant.arenaGb > 0 ? expertCacheGb / variant.arenaGb : 0,
+    gpuShare: expertCacheGb / arenaGb,
     lowRam,
     ramNeedGb,
-    fitsRam: i.ramGb >= ramNeedGb
+    fitsRam: i.ramGb >= ramNeedGb,
+    ssdGb: 0,
+    hostKvGb: kvRamGb,
+    budget
   }
 }
