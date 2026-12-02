@@ -3,7 +3,7 @@
 // ============================================================================
 
 import type { EngineId, InstallKind } from './engines'
-import type { StrataVerdictKind } from './strata'
+import type { StrataVerdictKind, StrataWeights } from './strata'
 import type { BuildPlatform } from './assetPlatform'
 
 export interface ModelFile {
@@ -536,6 +536,15 @@ export interface GgufMetadata {
   // while none is installed and the bundled snapshot answers). `strata` is
   // the best of them.
   strataEngines?: Record<string, StrataModelInfo>
+  // What the file weighs, split into routed experts and the rest, for Strata's
+  // memory estimate: from the tensor tables of every shard of a GGUF, or from
+  // the section table of a .strata pack. Null while a shard is missing or the
+  // file is not a model; undefined until it has been read.
+  strataWeights?: StrataWeights | null
+  // Set for a model split into shards: how many exist next to the file and how
+  // many the set promises. fileSizeMB counts the ones that exist.
+  shardsPresent?: number
+  shardsTotal?: number
   error?: string
 }
 

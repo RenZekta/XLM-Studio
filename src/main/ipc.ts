@@ -49,14 +49,14 @@ import { cloneOsOf } from './workDirs'
 import { mergeDefaultTracked, mergeCardForks } from '../shared/trackedMerge'
 import { setBackendKeyAliases } from '../shared/backendPin'
 import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
-import { strataTableHash, strataVerdict, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
-import { fingerprintGguf, ggufPresentShards } from './ggufTensors'
+import { strataTableHash, strataVerdict, strataWeightsFromFingerprint, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
+import { fingerprintGguf, ggufFirstShard, ggufPresentShards, ggufSetSize } from './ggufTensors'
 import { groupShardedModels, parseShardName, shardName } from '../shared/ggufShards'
 import { resolveAppIcon } from './appIcon'
 import { parseFamilyTags, parseStrataCatalog, type StrataCatalog } from './strataCatalog'
 import { removeStrataRunScripts, type StrataRef } from './strataCleanup'
 import { readStrataPack, strataImportPlan } from './strataPack'
-import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataVerdictFromPlan } from '../shared/strataPack'
+import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataPackWeights, strataVerdictFromPlan } from '../shared/strataPack'
 import { resolvePinned } from '../shared/backendPin'
 import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython } from './strataDrafting'
 import { LineAssembler } from './lineAssembler'
@@ -5160,6 +5160,24 @@ export function registerIpcHandlers(): void {
   // key_length, value_length, sliding_window, MLA kv_lora_rank/qk_rope_head_dim,
   // file_type). Uses a typed reader that walks the metadata KV array and tensor
   // info array.
+  // A split model's shards land one by one while it downloads and its weights
+  // are the sum of all of them, so a size cached while some were missing would
+  // stay too small after the rest arrive (and every memory estimate with it).
+  // The keys are in the first shard, so only the size and the count are redone.
+  async function refreshShardedSize(modelPath: string, meta: any) {
+    if (!parseShardName(basename(modelPath)) || !existsSync(modelPath)) return meta
+    const set = await ggufSetSize(modelPath)
+    const mb = Math.round(set.bytes / (1024 * 1024))
+    if (meta.fileSizeMB === mb && meta.shardsPresent === set.present && meta.shardsTotal === set.total) return meta
+    const next = { ...meta, fileSizeMB: mb, shardsPresent: set.present, shardsTotal: set.total }
+    metadataCache[modelPath] = next
+    saveMetadataCache()
+    BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) win.webContents.send('gguf-metadata-updated', { modelPath, meta: next })
+    })
+    return next
+  }
+
   // A .strata pack has no GGUF header: its facts are in the manifest (Section 0).
   // A pack whose manifest cannot be unpacked still gets a family from its name
   // or size, and the engine reads the file itself when it starts.
@@ -5180,7 +5198,9 @@ export function registerIpcHandlers(): void {
       hiddenSize: facts?.hiddenSize ?? null, kvHeads: facts?.kvHeads ?? null, headCount: facts?.headCount ?? null,
       isMoe: (facts?.expertCount ?? 0) > 0,
       fileType: 'Strata pack',
-      strataPack: { family: manifestFamily ?? strataPackFamilyFromHints(fn, pack.size), manifestRead: !!pack.manifest, layout: pack.header.layout }
+      strataPack: { family: manifestFamily ?? strataPackFamilyFromHints(fn, pack.size), manifestRead: !!pack.manifest, layout: pack.header.layout },
+      // Section 1 and Section 4 sizes: what the memory estimate starts from.
+      strataWeights: strataPackWeights(pack.header)
     })
     result.schemaVersion = METADATA_SCHEMA_VERSION
     metadataCache[modelPath] = result
@@ -5202,8 +5222,10 @@ export function registerIpcHandlers(): void {
     // metadata schema. Older entries (missing e.g. fullAttentionInterval,
     // or any other field added since) fall through and get re-extracted —
     // otherwise a stale cache silently masks any fix to the extraction logic.
-    if (modelPath && metadataCache[modelPath] && metadataCache[modelPath].schemaVersion === METADATA_SCHEMA_VERSION) {
-      return metadataCache[modelPath]
+    // A pack cached before packs carried their weights is read again.
+    const stalePack = (m: any) => isStrataPackFile(modelPath) && m.strataWeights === undefined
+    if (modelPath && metadataCache[modelPath] && metadataCache[modelPath].schemaVersion === METADATA_SCHEMA_VERSION && !stalePack(metadataCache[modelPath])) {
+      return await refreshShardedSize(modelPath, metadataCache[modelPath])
     }
     // Broadcast that extraction is starting (for the renderer notification).
     if (modelPath) {
@@ -5247,9 +5269,11 @@ export function registerIpcHandlers(): void {
       }
       if (isStrataPackFile(modelPath)) return await extractStrataPackMetadata(modelPath, result)
       // The weights of a split model are spread over all its shards.
-      let modelBytes = 0
-      for (const shard of ggufPresentShards(modelPath)) modelBytes += (await fsPromises.stat(shard)).size
-      result.fileSizeMB = Math.round(modelBytes / (1024 * 1024))
+      const set = await ggufSetSize(modelPath)
+      result.fileSizeMB = Math.round(set.bytes / (1024 * 1024))
+      if (set.total > 1) { result.shardsPresent = set.present; result.shardsTotal = set.total }
+      // The keys of a split model are in its first shard; a template may name another.
+      const readPath = ggufFirstShard(modelPath)
 
       // ====== PRIORITY 1: Use native llama-gguf tool if available ======
       // This uses the C gguf_init_from_file() implementation, guaranteeing
@@ -5258,7 +5282,7 @@ export function registerIpcHandlers(): void {
       const ggufTool = await findGgufTool()
       if (ggufTool) {
         console.log('[GGUF] Using native llama-gguf tool:', ggufTool)
-        const toolOutput = await runGgufTool(ggufTool, modelPath)
+        const toolOutput = await runGgufTool(ggufTool, readPath)
         if (toolOutput && toolOutput.length > 50) {
           console.log('[GGUF] llama-gguf output length:', toolOutput.length)
           const kv = parseGgufToolOutput(toolOutput)
@@ -5361,7 +5385,7 @@ export function registerIpcHandlers(): void {
       }
 
       // ====== FALLBACK: JS parser (if native tool not available or failed) ======
-      const fd = await fsPromises.open(modelPath, 'r')
+      const fd = await fsPromises.open(readPath, 'r')
       // Read header: magic(4) + version(4) + tensor_count(8) + metadata_kv_count(8)
       const header = Buffer.alloc(24)
       await fd.read(header, 0, 24, 0)
@@ -5561,7 +5585,7 @@ export function registerIpcHandlers(): void {
       if (!result.blockCount || !result.contextLength || !result.chatTemplate) {
         try {
           // Re-open from the beginning and read the first 8 MB
-          const scanFd = await fsPromises.open(modelPath, 'r')
+          const scanFd = await fsPromises.open(readPath, 'r')
           const scanBuf = Buffer.alloc(16 * 1024 * 1024) // 16 MB scan window (increased for large tokenizers)
           const { bytesRead } = await scanFd.read(scanBuf, 0, scanBuf.length, 0)
           await scanFd.close()
@@ -5903,9 +5927,21 @@ export function registerIpcHandlers(): void {
       const pack = isStrataPackFile(modelPath)
       const stampOf = (e: StrataEngineData) => (pack ? `${e.hash}:pack:${e.epoch}` : e.hash) + (e.custom ? '+custom' : '')
       const upToDate = engines.length === Object.keys(have).length && engines.every(e => have[e.key]?.tableHash === stampOf(e))
-      if (upToDate && meta.strata) return meta
+      // What the model weighs, for the memory estimate: a pack's comes with its metadata; a GGUF's
+      // comes from the tensor tables of all its shards, so it waits (null) for a set that is still
+      // downloading and is looked at again once every shard is there.
+      const setComplete = !meta.shardsTotal || meta.shardsPresent === meta.shardsTotal
+      const needWeights = !pack && (meta.strataWeights === undefined || (meta.strataWeights === null && setComplete))
+      if (upToDate && meta.strata && !needWeights) return meta
       const next: Record<string, StrataModelInfo> = {}
       let fp: StrataFingerprint | null | undefined
+      let weightsChanged = false
+      if (needWeights) {
+        fp = await fingerprintCached(modelPath)
+        const w = fp ? strataWeightsFromFingerprint(fp) : null
+        weightsChanged = meta.strataWeights === undefined || JSON.stringify(w) !== JSON.stringify(meta.strataWeights)
+        meta.strataWeights = w
+      }
       for (const e of engines) {
         if (have[e.key]?.tableHash === stampOf(e)) { next[e.key] = have[e.key]; continue }
         if (pack) { next[e.key] = { ...(await strataPackVerdictFor(modelPath, meta, e)), tableHash: stampOf(e), customBuilds: e.custom }; continue }
@@ -5917,7 +5953,7 @@ export function registerIpcHandlers(): void {
           : { kind: 'unverified', detail: 'Some shards of this model are missing next to this file, so it cannot be checked.', tableHash: `${e.hash}:incomplete` }
       }
       const best = bestStrataInfo(next)
-      const changed = JSON.stringify(have) !== JSON.stringify(next)
+      const changed = weightsChanged || JSON.stringify(have) !== JSON.stringify(next)
       meta.strataEngines = next
       meta.strata = best ? { ...best.info, engineKey: best.key } : undefined
       metadataCache[modelPath] = meta
@@ -5948,7 +5984,9 @@ export function registerIpcHandlers(): void {
     try {
       const engines = await installedStrataEngines()
       for (const path of Object.keys(metadataCache)) {
-        if (existsSync(path)) await withStrataInfo(path, metadataCache[path], engines)
+        if (!existsSync(path)) continue
+        // A split model's size and shard count may have moved since it was cached.
+        await withStrataInfo(path, await refreshShardedSize(path, metadataCache[path]), engines)
       }
     } finally {
       strataRefreshRunning = false
