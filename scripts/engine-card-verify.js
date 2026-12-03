@@ -25,6 +25,7 @@ const C = bundle('src/shared/engineCard.ts', 'card')
 const E = bundle('src/shared/engines.ts', 'engines')
 const L = bundle('src/main/engineCards.ts', 'loader')
 const TM = bundle('src/shared/trackedMerge.ts', 'merge')
+const R = bundle('src/shared/cardReport.ts', 'report')
 
 const base = () => ({
   cardVersion: 1, id: 'my-engine', label: 'My Engine', engine: { folder: 'MyEngine' },
@@ -121,21 +122,128 @@ check('fork: params and defaultOptions are optional', C.validateEngineCard({ car
 
 const folderFor = (repo, taken, branch) => { let n = repo.split('/')[1] + (branch ? '@' + branch : ''); while (taken.has(n.toLowerCase())) n += '_'; return n }
 const f1 = fv.fork
-let m = TM.mergeCardForks([], [f1], folderFor)
+let m = TM.mergeCardEntries([], { forks: [f1], engines: [] }, folderFor)
 check('merge: a fork card adds a tracker entry', m.length === 1 && m[0].id === 'card-my-fork' && m[0].fromCard === 'my-fork' && m[0].repo === 'someone/llama.cpp' && m[0].branch === 'main' && m[0].isDefault === false && m[0].extraCommands[0].name === 'Fork', JSON.stringify(m))
 check('merge: the folder comes from the repo and branch', m[0].folderName === 'llama.cpp@main', m[0].folderName)
-check('merge: running it again changes nothing', JSON.stringify(TM.mergeCardForks(m, [f1], folderFor)) === JSON.stringify(m))
+check('merge: running it again changes nothing', JSON.stringify(TM.mergeCardEntries(m, { forks: [f1], engines: [] }, folderFor)) === JSON.stringify(m))
 const user = { id: 'user-1', repo: 'Someone/Llama.cpp', branch: 'main', name: 'mine', folderName: 'my-folder', isDefault: false }
-m = TM.mergeCardForks([user], [f1], folderFor)
+m = TM.mergeCardEntries([user], { forks: [f1], engines: [] }, folderFor)
 check('merge: a hand-made entry for the same repo and branch is taken over in place', m.length === 1 && m[0].id === 'user-1' && m[0].folderName === 'my-folder' && m[0].fromCard === 'my-fork')
-check('merge: an entry follows its card away', TM.mergeCardForks([{ ...user, fromCard: 'my-fork' }], [], folderFor).length === 0)
-m = TM.mergeCardForks(TM.mergeCardForks([], [f1], folderFor), [{ ...f1, label: 'Renamed', source: { repo: f1.source.repo }, params: undefined }], folderFor)
+check('merge: an entry follows its card away', TM.mergeCardEntries([{ ...user, fromCard: 'my-fork' }], { forks: [], engines: [] }, folderFor).length === 0)
+m = TM.mergeCardEntries(TM.mergeCardEntries([], { forks: [f1], engines: [] }, folderFor), { forks: [{ ...f1, label: 'Renamed', source: { repo: f1.source.repo }, params: undefined }], engines: [] }, folderFor)
 check('merge: a changed card updates the entry (name, no branch, no parameters)', m.length === 1 && m[0].name === 'Renamed' && m[0].branch === undefined && m[0].extraCommands === undefined && m[0].id === 'card-my-fork', JSON.stringify(m))
 const builtIn = { id: 'llama-cpp', repo: 'ggml-org/llama.cpp', name: 'llama.cpp', folderName: 'llama.cpp', isDefault: true }
-m = TM.mergeCardForks([builtIn], [{ ...f1, source: { repo: 'ggml-org/llama.cpp' } }], folderFor)
+m = TM.mergeCardEntries([builtIn], { forks: [{ ...f1, source: { repo: 'ggml-org/llama.cpp' } }], engines: [] }, folderFor)
 check('merge: a card for a built-in entry is left out', m.length === 1 && m[0].id === 'llama-cpp')
-m = TM.mergeCardForks([{ id: 'x', repo: 'a/b', name: 'b', folderName: 'llama.cpp@main', isDefault: false }], [f1], folderFor)
+m = TM.mergeCardEntries([{ id: 'x', repo: 'a/b', name: 'b', folderName: 'llama.cpp@main', isDefault: false }], { forks: [f1], engines: [] }, folderFor)
 check('merge: a new entry gets a free folder name', m.length === 2 && m[1].folderName === 'llama.cpp@main_', m.map(t => t.folderName).join())
+
+// ----- release (prebuilt downloads) -----
+const relBase = () => ({ ...base(), source: { repo: 'someone/eng', branch: 'main' }, release: { assets: { windows: 'eng-.*-win.*\\.zip', linux: ['eng-.*-linux.*\\.tar\\.gz', 'eng-linux'] } } })
+const relErrors = mutate => { const c = relBase(); mutate(c); return C.validateEngineCard(c).errors }
+const relOk = C.validateEngineCard(relBase())
+check('release: a card with source and release assets is valid', relOk.card && relOk.errors.length === 0 && !!relOk.card.release, relOk.errors.join('; '))
+check('release: a single pattern becomes a list', relOk.card.release.assets.windows.length === 1 && relOk.card.release.assets.linux.length === 2)
+check('release: it needs source', relErrors(c => { delete c.source }).some(e => /needs "source"/.test(e)))
+check('release: an empty assets object is refused', relErrors(c => { c.release = { assets: {} } }).length > 0)
+check('release: an unknown platform is refused', relErrors(c => { c.release.assets.beos = 'x' }).some(e => /unknown platform/.test(e)))
+check('release: a bad regular expression is refused', relErrors(c => { c.release.assets.linux = '(' }).some(e => /regular expression/.test(e)))
+check('release: an empty pattern is refused', relErrors(c => { c.release.assets.linux = [''] }).length > 0)
+check('release: an unknown key is only a warning', C.validateEngineCard({ ...relBase(), release: { assets: { linux: 'x' }, extra: 1 } }).warnings.some(w => /release: unknown key/.test(w)))
+const assetList = [{ name: 'eng-1.0-macos.zip' }, { name: 'eng-1.0-win-x64.ZIP' }, { name: 'eng-1.0-linux-x64.tar.gz' }, { name: 'eng-linux' }]
+check('release: the pattern of the platform picks the asset, ignoring case', C.pickCardAsset(relOk.card, 'win32', assetList)?.name === 'eng-1.0-win-x64.ZIP')
+check('release: patterns are tried in order', C.pickCardAsset(relOk.card, 'linux', [{ name: 'eng-linux' }, { name: 'eng-1.0-linux.tar.gz' }])?.name === 'eng-1.0-linux.tar.gz')
+check('release: a platform without patterns picks nothing', C.pickCardAsset(relOk.card, 'darwin', assetList) === null)
+check('release: default patterns serve every platform without its own', C.pickCardAsset({ ...relOk.card, release: { assets: { default: 'macos' } } }, 'darwin', assetList)?.name === 'eng-1.0-macos.zip')
+const cIm = relOk.card
+check('install mode: a card without releases only builds', C.cardInstallMode(base(), {}, 'binary') === 'source')
+check('install mode: downloading is the default when releases are offered', C.cardInstallMode(cIm, { fromCard: 'my-engine' }) === 'binary')
+check('install mode: Build from Source can be chosen', C.cardInstallMode(cIm, { fromCard: 'my-engine' }, 'source') === 'source')
+check('install mode: a hand-added branch can only be built', C.cardInstallMode(cIm, { branch: 'dev' }, 'binary') === 'source')
+check('install mode: the card\'s own branch can still be downloaded', C.cardInstallMode(cIm, { branch: 'main', fromCard: 'my-engine' }, 'binary') === 'binary')
+
+// ----- tracker entries of engine cards -----
+{
+  const ec = ok.card && C.validateEngineCard({ ...base(), source: { repo: 'someone/eng', branch: 'main' } }).card
+  const handMade = { id: 'eng-someone-x', repo: 'someone/eng', name: 'eng', folderName: 'eng-someone', isDefault: false }
+  let t = TM.mergeCardEntries([], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: a card with a source adds a git entry in the card\'s folder', t.length === 1 && t[0].engine === 'my-engine' && t[0].kind === 'git' && t[0].folderName === 'MyEngine' && t[0].fromCard === 'my-engine' && t[0].branch === 'main', JSON.stringify(t))
+  check('engine entry: a card without a source adds nothing', TM.mergeCardEntries([], { forks: [], engines: [ok.card] }, folderFor).length === 0)
+  check('engine entry: running it again changes nothing', JSON.stringify(TM.mergeCardEntries(t, { forks: [], engines: [ec] }, folderFor)) === JSON.stringify(t))
+  t = TM.mergeCardEntries([handMade], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: a llama.cpp entry for the same repo is not touched', t.length === 2 && t.some(x => x.id === 'eng-someone-x' && x.folderName === 'eng-someone' && !x.engine), JSON.stringify(t))
+  const claimed = { ...handMade, engine: 'my-engine', kind: 'git' }
+  t = TM.mergeCardEntries([claimed], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: an entry that already names the engine is taken over in place, keeping its folder', t.length === 1 && t[0].id === 'eng-someone-x' && t[0].folderName === 'eng-someone' && t[0].fromCard === 'my-engine', JSON.stringify(t))
+  const branch = { id: 'b', repo: 'someone/eng', name: 'My Engine (dev)', folderName: 'eng-someone@dev', isDefault: false, branch: 'dev', engine: 'my-engine', kind: 'git' }
+  t = TM.mergeCardEntries([branch], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: a branch of the engine added by hand keeps its own entry and folder', t.length === 2 && t.some(x => x.id === 'b' && x.folderName === 'eng-someone@dev') && t.some(x => x.fromCard === 'my-engine' && x.folderName === 'MyEngine'), JSON.stringify(t))
+  const fork = { id: 'f', repo: 'other/eng-fork', name: 'eng-fork', folderName: 'eng-fork-other', isDefault: false, engine: 'my-engine', kind: 'git' }
+  t = TM.mergeCardEntries([fork], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: a fork of the engine (another repo) is left alone', t.length === 2 && t.some(x => x.id === 'f' && x.folderName === 'eng-fork-other'))
+  check('engine entry: an entry follows its card away', TM.mergeCardEntries(TM.mergeCardEntries([], { forks: [], engines: [ec] }, folderFor), { forks: [], engines: [] }, folderFor).length === 0)
+  t = TM.mergeCardEntries([{ id: 'x', repo: 'a/b', name: 'b', folderName: 'MyEngine', isDefault: false }], { forks: [], engines: [ec] }, folderFor)
+  check('engine entry: a folder taken by another entry is not shared', t.length === 2 && t[1].folderName !== 'MyEngine', JSON.stringify(t))
+  const both = TM.mergeCardEntries([], { forks: [f1], engines: [ec] }, folderFor)
+  check('engine entry: fork cards and engine cards merge together', both.length === 2 && both.some(x => x.fromCard === 'my-fork') && both.some(x => x.fromCard === 'my-engine'))
+}
+
+// ----- scanning an engine folder: builds, clones and downloaded releases -----
+{
+  const eng = path.join(tmp, 'rel-engines')
+  const card = C.validateEngineCard({ ...base(), id: 'rel-eng', engine: { folder: 'RelEng' }, launch: { file: ['target/release/eng', 'eng'], argv: ['--model', '{model}'] } }).card
+  const dir = path.join(eng, 'RelEng')
+  fs.mkdirSync(path.join(dir, 'clone', 'target', 'release'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'clone', 'target', 'release', 'eng'), '')
+  fs.mkdirSync(path.join(dir, 'release', 'v1.2.0'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'release', '.xlm-backend-type'), '')
+  fs.writeFileSync(path.join(dir, 'release', 'v1.2.0', 'eng'), '')
+  fs.mkdirSync(path.join(dir, 'release', 'v1.0.0'), { recursive: true })
+  const found = L.scanCardEngine(card, 'Rel Eng', dir, 'RelEng', eng, 0, false)
+  const rel = found.find(v => v.name === 'v1.2.0')
+  check('scan: a downloaded release in a type folder is a version with its type', !!rel && rel.backendType === 'release' && rel.exe === 'eng' && rel.path === path.join(dir, 'release', 'v1.2.0'), JSON.stringify(found))
+  check('scan: a release without the launcher is not listed', !found.some(v => v.name === 'v1.0.0'))
+  check('scan: a built clone is still listed beside it, with no type', found.some(v => v.name === 'clone' && v.backendType === null && v.exe === 'target/release/eng'))
+  check('scan: the type folder itself is not a version', !found.some(v => v.name === 'release'))
+}
+
+// ----- engine.platforms (systems the engine runs on) -----
+{
+  const plat = (platforms, extra = {}) => ({ ...base(), engine: { folder: 'MyEngine', ...(platforms ? { platforms } : {}) }, ...extra })
+  const linuxOnly = C.validateEngineCard(plat(['linux']))
+  check('platforms: a card for one system is valid', !!linuxOnly.card && linuxOnly.errors.length === 0, linuxOnly.errors.join('; '))
+  check('platforms: it is kept on the card', JSON.stringify(linuxOnly.card.engine.platforms) === '["linux"]')
+  check('platforms: left out means every system', C.cardPlatforms(C.validateEngineCard(plat(null)).card).length === 3 && C.cardPlatformsLabel(C.validateEngineCard(plat(null)).card) === null)
+  check('platforms: all three is the same as none', C.cardPlatformsLabel(C.validateEngineCard(plat(['windows', 'macos', 'linux'])).card) === null)
+  check('platforms: the label of one system', C.cardPlatformsLabel(linuxOnly.card) === 'Linux only')
+  check('platforms: the label of two systems', C.cardPlatformsLabel(C.validateEngineCard(plat(['macos', 'windows'])).card) === 'Windows and macOS')
+  check('platforms: support is asked with Node names', C.cardSupportsPlatform(linuxOnly.card, 'linux') && !C.cardSupportsPlatform(linuxOnly.card, 'win32') && !C.cardSupportsPlatform(linuxOnly.card, 'darwin'))
+  check('platforms: an unknown system is not supported', !C.cardSupportsPlatform(linuxOnly.card, 'freebsd'))
+  check('platforms: a card without them runs on every system', C.cardSupportsPlatform(C.validateEngineCard(plat(null)).card, 'darwin'))
+  check('platforms: the message names the systems', /Linux only/.test(C.cardUnsupportedMessage(linuxOnly.card)) && /cannot be installed or run/.test(C.cardUnsupportedMessage(linuxOnly.card)))
+  check('platforms: an empty list is refused', C.validateEngineCard(plat([])).errors.some(e => /engine.platforms/.test(e)))
+  check('platforms: an unknown system is refused', C.validateEngineCard(plat(['beos'])).errors.some(e => /engine.platforms/.test(e)))
+  check('platforms: "default" is not a system', C.validateEngineCard(plat(['default'])).errors.some(e => /engine.platforms/.test(e)))
+  check('platforms: a string instead of a list is refused', C.validateEngineCard(plat('linux')).errors.some(e => /engine.platforms/.test(e)))
+  check('platforms: a system listed twice is a warning', C.validateEngineCard(plat(['linux', 'linux'])).warnings.some(w => /twice/.test(w)))
+  const perPlatform = file => plat(['linux', 'macos'], { launch: { file, argv: ['{params}'] } })
+  check('platforms: a listed system without a launcher is refused', C.validateEngineCard(perPlatform({ linux: 'run.sh' })).errors.some(e => /no launcher for macos/.test(e)))
+  check('platforms: a default launcher covers the listed systems', C.validateEngineCard(perPlatform({ default: 'run.sh' })).errors.length === 0)
+  check('platforms: a plain launcher covers them too', C.validateEngineCard(perPlatform(['run.sh'])).errors.length === 0)
+  check('platforms: a system not listed needs no launcher', C.validateEngineCard(plat(['linux'], { launch: { file: { linux: 'run.sh' }, argv: ['{params}'] } })).errors.length === 0)
+  check('platforms: a launcher for a system not listed is a warning', C.validateEngineCard(plat(['linux'], { launch: { file: { linux: 'run.sh', windows: 'run.bat' }, argv: ['{params}'] } })).warnings.some(w => /launch.file.windows is never used/.test(w)))
+  const rel = (assets, platforms = ['linux', 'windows']) => C.validateEngineCard({ ...plat(platforms), source: { repo: 'o/r' }, release: { assets } })
+  check('platforms: no download for a listed system is a warning', rel({ linux: 'x' }).warnings.some(w => /nothing to download for windows/.test(w)))
+  check('platforms: a default pattern covers the listed systems', rel({ default: 'x' }).warnings.length === 0)
+  check('platforms: a download for a system not listed is a warning', rel({ linux: 'x', macos: 'y' }, ['linux']).warnings.some(w => /release.assets.macos is never used/.test(w)))
+  check('platforms: samples are shown for a system the engine runs on', C.cardSamplePlatform(linuxOnly.card, 'darwin') === 'linux' && C.cardSamplePlatform(linuxOnly.card, 'linux') === 'linux')
+  check('platforms: the first listed system is used in canonical order', C.cardSamplePlatform(C.validateEngineCard(plat(['macos', 'windows'])).card, 'linux') === 'win32')
+  const winOnly = C.validateEngineCard(plat(['windows'], { launch: { file: 'run.bat', argv: ['--port', '{port}', '{params}'] } }))
+  check('report: a Windows-only launcher is not questioned when the card says so', !R.cardWarnings(winOnly).some(w => /only exists on Windows/.test(w)))
+  check('report: a Windows-only launcher is questioned when the card says nothing', R.cardWarnings(C.validateEngineCard({ ...base(), launch: { file: 'run.bat', argv: ['--port', '{port}', '{params}'] } })).some(w => /engine.platforms/.test(w)))
+  const shOnly = C.validateEngineCard(plat(['linux', 'macos'], { launch: { file: 'run.sh', argv: ['--port', '{port}', '{params}'] } }))
+  check('report: a shell launcher is not questioned when Windows is left out', !R.cardWarnings(shOnly).some(w => /cannot start on Windows/.test(w)))
+}
 
 // ----- loader -----
 const builtinDir = path.join(tmp, 'builtin')
@@ -176,13 +284,13 @@ check('a custom card replaces the built-in one', L.engineCardOf('shipped').label
 fs.writeFileSync(path.join(customDir, 'broken.json'), JSON.stringify({ ...base(), id: 'broken', label: 'Fixed', engine: { folder: 'Broken' } }))
 L.refreshEngineCards()
 check('fixing a card removes its errors file and loads it', !fs.existsSync(path.join(customDir, 'broken.errors.txt')) && L.engineCardOf('broken')?.label === 'Fixed')
-check('folder lookup is case-insensitive', L.cardForFolder('myengine')?.id === 'my-engine')
-const found = L.scanCardEngine(L.engineCardOf('my-engine'), path.join(engines, 'MyEngine'), 'MyEngine', engines, 0, false)
+check('folder lookup is case-insensitive', L.cardForFolder('myengine')?.card.id === 'my-engine')
+const found = L.scanCardEngine(L.engineCardOf('my-engine'), 'My Engine', path.join(engines, 'MyEngine'), 'MyEngine', engines, 0, false)
 check('each version folder with the launcher is one install, newest first', found.map(b => b.name).join() === 'v2,v1', found.map(b => b.name).join())
 check('installs carry the card engine id', found.every(b => b.engine === 'my-engine' && b.exe === launcher))
 fs.mkdirSync(path.join(engines, 'Flat'), { recursive: true })
 fs.writeFileSync(path.join(engines, 'Flat', launcher), '')
-const flat = L.scanCardEngine(L.engineCardOf('my-engine'), path.join(engines, 'Flat'), 'Flat', engines, 0, false)
+const flat = L.scanCardEngine(L.engineCardOf('my-engine'), 'My Engine', path.join(engines, 'Flat'), 'Flat', engines, 0, false)
 check('a launcher directly in the folder is one local install', flat.length === 1 && flat[0].name === 'local' && flat[0].path === path.join(engines, 'Flat'))
 const spawnSpec = L.buildCardSpawn(path.join(engines, 'a', 'run.sh'), ['--x'], { K: 'v' })
 check('.sh launchers run through bash', process.platform === 'win32' || (spawnSpec.command === 'bash' && spawnSpec.args[1] === '--x' && spawnSpec.options.env.K === 'v'))

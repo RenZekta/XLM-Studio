@@ -182,7 +182,7 @@ interface LlamaCppApi {
   setAutostartMainTemplates: (enabled: boolean) => Promise<{ success: boolean }>
   updateTrackedEngines: () => Promise<{ updated: string[]; errors: string[] }>
   installGitEngine: (trackedId: string) => Promise<{ success: boolean; error?: string; path?: string }>
-  updateGitEngine: (trackedId: string) => Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>
+  updateGitEngine: (trackedId: string, opts?: { pull?: boolean }) => Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>
   getEngineSettings: () => Promise<{ autoUpdateTrackedEngines: boolean; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>
   setAutoUpdateTrackedEngines: (enabled: boolean) => Promise<{ success: boolean }>
   setEngineInstallMode: (trackedId: string, mode: EngineInstallMode) => Promise<{ success: boolean }>
@@ -209,9 +209,7 @@ interface LlamaCppApi {
 
   // KV Cache Checkpoints
   installCardEngine: (cardId: string) => Promise<{ success: boolean; path?: string; error?: string }>
-  cancelCardInstall: (cardId: string) => Promise<{ success: boolean }>
-  onCardInstallLog: (cb: (e: { id: string; line: string; app: boolean }) => void) => () => void
-  onCardInstallState: (cb: (e: { id: string; busy: boolean }) => void) => () => void
+  cancelCardInstall: (key: string) => Promise<{ success: boolean }>
   getEngineOverrides: () => Promise<Record<string, Record<string, unknown>>>
   setEngineOverrides: (engine: string, values: Record<string, unknown>) => Promise<{ success: boolean }>
   onEngineOverridesChanged: (cb: (all: Record<string, Record<string, unknown>>) => void) => () => void

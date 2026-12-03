@@ -216,7 +216,7 @@ const api = {
   // ----- Engines (git-installed engines, tracker auto-update, Strata) -----
   updateTrackedEngines: () => ipcRenderer.invoke('update-tracked-engines') as Promise<{ updated: string[]; errors: string[] }>,
   installGitEngine: (trackedId: string) => ipcRenderer.invoke('install-git-engine', trackedId) as Promise<{ success: boolean; error?: string; path?: string }>,
-  updateGitEngine: (trackedId: string) => ipcRenderer.invoke('update-git-engine', trackedId) as Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>,
+  updateGitEngine: (trackedId: string, opts?: { pull?: boolean }) => ipcRenderer.invoke('update-git-engine', trackedId, opts) as Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>,
   getEngineSettings: () => ipcRenderer.invoke('get-engine-settings') as Promise<{ autoUpdateTrackedEngines: boolean; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>,
   setAutoUpdateTrackedEngines: (enabled: boolean) => ipcRenderer.invoke('set-auto-update-tracked-engines', enabled) as Promise<{ success: boolean }>,
   setEngineInstallMode: (trackedId: string, mode: EngineInstallMode) => ipcRenderer.invoke('set-engine-install-mode', trackedId, mode) as Promise<{ success: boolean }>,
@@ -246,17 +246,7 @@ const api = {
 
   // ----- KV Cache Checkpoints -----
   installCardEngine: (cardId: string) => ipcRenderer.invoke('install-card-engine', cardId) as Promise<{ success: boolean; path?: string; error?: string }>,
-  cancelCardInstall: (cardId: string) => ipcRenderer.invoke('cancel-card-install', cardId) as Promise<{ success: boolean }>,
-  onCardInstallLog: (cb: (e: { id: string; line: string; app: boolean }) => void) => {
-    const h = (_e: unknown, d: { id: string; line: string; app: boolean }) => cb(d)
-    ipcRenderer.on('card-install-log', h)
-    return () => ipcRenderer.removeListener('card-install-log', h)
-  },
-  onCardInstallState: (cb: (e: { id: string; busy: boolean }) => void) => {
-    const h = (_e: unknown, d: { id: string; busy: boolean }) => cb(d)
-    ipcRenderer.on('card-install-state', h)
-    return () => ipcRenderer.removeListener('card-install-state', h)
-  },
+  cancelCardInstall: (key: string) => ipcRenderer.invoke('cancel-card-install', key) as Promise<{ success: boolean }>,
   getEngineOverrides: () => ipcRenderer.invoke('get-engine-overrides') as Promise<Record<string, Record<string, unknown>>>,
   setEngineOverrides: (engine: string, values: Record<string, unknown>) => ipcRenderer.invoke('set-engine-overrides', engine, values) as Promise<{ success: boolean }>,
   onEngineOverridesChanged: (cb: (all: Record<string, Record<string, unknown>>) => void) => {

@@ -14,7 +14,7 @@ import { initGithubToken, getGithubToken, saveGithubToken, clearGithubToken, git
 import net from 'net'
 import type {
   ModelGroup, ModelEntry, MmprojFile, SpecDecodeSidecarFile, BackendVersion,
-  CommandsSchema, TrackedBackend, TrackedBackendRelease,
+  CommandsSchema, TrackedBackend, TrackedBackendRelease, InstalledBuildKinds,
   ThemePref, ReleaseInfo, BaseUrlOverride, McpSettings, KvCacheCheckpointSettings, CheckpointMode,
   StrataSettings, StrataModelInfo, GitEngineStatus, InstalledOtherPlatform, EngineInstallMode
 } from '../shared/types'
@@ -31,8 +31,8 @@ import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
 import { cardSkillDir, cardSkillInstalled, removeCardSkill, writeCardSkill } from './cardSkill'
 import { missingFromHelp } from '../shared/cardReport'
-import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, cardForFolder, scanCardEngine, buildCardSpawn } from './engineCards'
-import { buildCardArgv, cardEnv, cardLauncherFile, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
+import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, activeEngineCards, cardForFolder, setCardTrackedFolders, scanCardEngine, buildCardSpawn } from './engineCards'
+import { buildCardArgv, CARD_RELEASE_TYPE, cardEnv, cardInstallMode, cardPlatformsLabel, cardSupportsPlatform, cardUnsupportedMessage, cardLauncherCandidates, cardLauncherFile, findLauncher, pickCardAsset, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
 import type { CardCheckpoints, CardHttpSpec } from '../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { overrideArgsFor } from '../shared/cardRules'
@@ -46,7 +46,7 @@ import { parseRepoLink, pickBranch, branchSlug, trackedDisplayName, splitBuildAr
 import { findCudaRoot } from './cudaSdk'
 import { mergeEngineFolder } from './engineFolders'
 import { cloneOsOf } from './workDirs'
-import { mergeDefaultTracked, mergeCardForks } from '../shared/trackedMerge'
+import { mergeDefaultTracked, mergeCardEntries } from '../shared/trackedMerge'
 import { setBackendKeyAliases } from '../shared/backendPin'
 import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
 import { strataTableHash, strataVerdict, strataWeightsFromFingerprint, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
@@ -62,7 +62,7 @@ import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython } 
 import { LineAssembler } from './lineAssembler'
 import {
   STRATA_DATA_DIRNAME, DEFAULT_STRATA_DATA, strataLauncherName, looksLikeStrataClone, strataSourceDir, gitAvailable,
-  gitEngineVersionLabel, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
+  gitEngineVersionLabel, readHeadCommit, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
   probeGitEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
   gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom
 } from './strataEngine'
@@ -482,6 +482,10 @@ function migrateEngineInstallModes(data: any, tracked: TrackedBackend[]): Record
 }
 
 function installModeOf(s: AppSettings, t: TrackedBackend): EngineInstallMode {
+  if (t.kind === 'git' && !isBuiltinEngine(engineOf(t))) {
+    const stored = s.engineInstallModes?.[t.id]
+    return cardInstallMode(engineCardOf(engineOf(t)), t, stored === 'source' || stored === 'binary' ? stored : undefined)
+  }
   return s.engineInstallModes?.[t.id] === 'source' ? 'source' : 'binary'
 }
 
@@ -499,9 +503,10 @@ async function loadSettings(): Promise<AppSettings> {
     // built-in) is promoted in place, keeping its folder so installed
     // binaries and pinned templates still resolve.
     const merged = mergeDefaultTracked(tracked, DEFAULT_TRACKED)
-    // llama.cpp forks that cards define join the list and follow their card.
-    const dedupedTracked = dedupeTrackedBackendFolders(mergeCardForks(merged, activeForkCards(), backendFolderNameFor))
+    // Forks and engines that cards define join the list and follow their card.
+    const dedupedTracked = dedupeTrackedBackendFolders(mergeCardEntries(merged, { forks: activeForkCards(), engines: activeEngineCards() }, backendFolderNameFor))
     setBackendKeyAliases(dedupedTracked)
+    setCardTrackedFolders(dedupedTracked)
     return {
       externalModelFolders: Array.isArray(data.externalModelFolders) ? data.externalModelFolders : [],
       externalBackendFolders: Array.isArray(data.externalBackendFolders) ? data.externalBackendFolders : [],
@@ -1348,7 +1353,21 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
     const forkDir = join(rootDir, e.name)
     const folderCard = cardForFolder(e.name)
     if (folderCard) {
-      out.push(...scanCardEngine(folderCard, forkDir, e.name, rootDir, rootIndex, rootExternal))
+      // An engine that does not run on this system has nothing runnable here; the tracker still lists what is installed.
+      if (!cardSupportsPlatform(folderCard.card, process.platform)) continue
+      for (const v of scanCardEngine(folderCard.card, folderCard.name, forkDir, e.name, rootDir, rootIndex, rootExternal)) {
+        // A clone is named by what it is on, like a git engine's version.
+        if (existsSync(join(v.path, '.git'))) {
+          // What another OS built in its own clone cannot run here.
+          if (folderCard.card.source?.perOs) {
+            const owner = cloneOsOf(v.path)
+            if (owner && owner !== NATIVE_PLATFORM) continue
+          }
+          v.version = await gitEngineVersionLabel(v.path)
+          v.displayName = `${folderCard.name} (${v.version})`
+        }
+        out.push(v)
+      }
       continue
     }
     let l2Entries: import('fs').Dirent[]
@@ -3123,15 +3142,25 @@ export function registerIpcHandlers(): void {
       }
     }
     const s = await loadSettings()
-    if (s.trackedBackends.find(t => t.repo.toLowerCase() === repo.toLowerCase() && (t.branch ?? '') === (branch ?? ''))) return { success: false, error: 'Already tracked' }
+    const sameRepo = s.trackedBackends.filter(t => t.repo.toLowerCase() === repo.toLowerCase())
+    if (sameRepo.length > 0) {
+      // An entry with no branch follows the default one, which a card or a link can also name.
+      const defaultBranch = (await repoBranches(repo))?.defaultBranch ?? ''
+      const followed = (b?: string) => b ?? defaultBranch
+      const dup = sameRepo.find(t => followed(t.branch) === followed(branch))
+      if (dup) return { success: false, error: dup.fromCard ? `Already tracked by the engine card "${dup.name}"` : 'Already tracked' }
+    }
     const taken = new Set(s.trackedBackends.map(t => t.folderName.toLowerCase()))
     const folderName = backendFolderNameFor(repo, taken, branch)
-    const displayName = trackedDisplayName(repo.split('/').pop() || repo, branch)
     const id = folderName.replace(/@/g, '-') + '-' + Date.now().toString(36)
-    // Engines installed by cloning are recognised by the repo's files; a
-    // manual choice from the Add dialog overrides the probe.
-    const probed = manualEngine ? null : await probeGitEngine(repo, branch)
-    const engine: EngineId = manualEngine ? engineOf(manualEngine) : (probed?.engine ?? 'llama.cpp')
+    // The engine is the one named in the dialog, else the engine card whose
+    // repository this is, else one recognised by the repo's files (Strata) or by
+    // being a fork of a card's repository.
+    const cardOfRepo = activeEngineCards().find(c => c.source?.repo.toLowerCase() === repo.toLowerCase())
+    const probed = manualEngine || cardOfRepo ? null : await probeGitEngine(repo, branch)
+    const forkOf = manualEngine || cardOfRepo || probed ? undefined : await cardOfForkParent(repo)
+    const engine: EngineId = manualEngine ? engineOf(manualEngine) : (cardOfRepo?.id ?? probed?.engine ?? forkOf?.id ?? 'llama.cpp')
+    const displayName = trackedDisplayName(cardOfRepo?.label ?? (repo.split('/').pop() || repo), branch)
     const tracked: TrackedBackend = { id, repo, name: displayName, folderName, isDefault: false }
     if (branch) tracked.branch = branch
     if (engine !== 'llama.cpp') { tracked.engine = engine; tracked.kind = 'git' }
@@ -3143,6 +3172,16 @@ export function registerIpcHandlers(): void {
     await saveSettings(s)
     return { success: true, tracked }
   })
+  // The engine card a repository is a GitHub fork of, when it is one.
+  async function cardOfForkParent(repo: string): Promise<EngineCard | undefined> {
+    try {
+      const meta = await fetchJson(`https://api.github.com/repos/${repo}`) as { parent?: { full_name?: string }; source?: { full_name?: string } }
+      const origins = [meta.parent?.full_name, meta.source?.full_name].filter((x): x is string => !!x).map(x => x.toLowerCase())
+      return activeEngineCards().find(c => c.source && origins.includes(c.source.repo.toLowerCase()))
+    } catch {
+      return undefined
+    }
+  }
   ipcMain.handle('remove-tracked-backend', async (_e, trackedId: string) => {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
@@ -3800,6 +3839,7 @@ export function registerIpcHandlers(): void {
       // `taskkill /F /T` instead, so detached doesn't matter there.
       let cardSpawn: ReturnType<typeof buildCardSpawn> | null = null
       if (card) {
+        if (!cardSupportsPlatform(card, process.platform)) return { success: false, error: cardUnsupportedMessage(card) }
         cardSpawn = buildCardSpawn(exePath, finalArgs, cardEnvVars)
         if ('error' in cardSpawn) return { success: false, error: cardSpawn.error }
       }
@@ -4266,10 +4306,17 @@ export function registerIpcHandlers(): void {
   async function runQueuedDownload(q: QueuedDownload): Promise<void> {
     const { opts, sender } = q
     const archivePath = join(app.getPath('temp'), opts.assetName)
-    const isTarGz = opts.assetName.toLowerCase().endsWith('.tar.gz')
+    const isTarGz = /\.(tar\.gz|tgz)$/i.test(opts.assetName)
+    // A card engine's download is one build, not a GPU variant of one: it has a type of its own.
+    const cardEntry = opts.trackedId ? (await loadSettings()).trackedBackends.find(x => x.id === opts.trackedId && isCardGit(x)) : undefined
+    const backendType = cardEntry ? CARD_RELEASE_TYPE : extractBackendTypeFromAssetName(opts.assetName)
+    const cardOfEntry = cardEntry ? engineCardOf(engineOf(cardEntry)) : null
+    if (cardOfEntry && !cardSupportsPlatform(cardOfEntry, process.platform)) {
+      q.resolve({ success: false, error: cardUnsupportedMessage(cardOfEntry) })
+      return
+    }
     activeDownloadTrackedId = opts.trackedId || null
     activeDownloadAssetName = opts.assetName
-    const backendType = extractBackendTypeFromAssetName(opts.assetName)
     try {
       sendDownloadProgress(sender, { percent: 0, phase: 'downloading', trackedId: activeDownloadTrackedId, assetName: opts.assetName })
       await new Promise<void>((resolve, reject) => {
@@ -4291,7 +4338,7 @@ export function registerIpcHandlers(): void {
       })
       cancelBackendDl = null
       sendDownloadProgress(sender, { percent: 100, phase: 'extracting', trackedId: activeDownloadTrackedId, assetName: opts.assetName })
-      const versionHint = opts.version || opts.assetName.replace(/\.(zip|tar\.gz)$/i, '')
+      const versionHint = opts.version || opts.assetName.replace(/\.(zip|tar\.gz|tgz)$/i, '')
       const { versionDir } = await smartExtractBackend({
         archivePath,
         backendKey: opts.backendKey,
@@ -4299,6 +4346,18 @@ export function registerIpcHandlers(): void {
         versionHint,
         isTarGz
       })
+      // An archive without the card's launcher is not an install of that engine.
+      const card = cardEntry ? engineCardOf(engineOf(cardEntry)) : null
+      if (card) {
+        const fsApi = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
+        const candidates = cardLauncherCandidates(card, process.platform)
+        if (!findLauncher(versionDir, candidates, fsApi)) {
+          await rmrf(versionDir)
+          try { unlinkSync(archivePath) } catch { /* already gone */ }
+          q.resolve({ success: false, error: `${opts.assetName} has none of the files ${card.label}'s card names as its launcher (${candidates.join(', ')}).` })
+          return
+        }
+      }
       // Auto-delete outdated backend versions in the same fork+type folder.
       // Runs immediately after extraction so old versions are cleaned up
       // before the frontend re-reads the installed backends list.
@@ -4543,36 +4602,87 @@ export function registerIpcHandlers(): void {
   })
 
   // ----- Engines installed from a card's source and install steps -----
+  // Runs are keyed by tracker entry id, or by `card:<id>` for a card with
+  // install steps and no repository (it has no tracker entry). Output goes to
+  // the Logs view; the run shows as busy through 'engine-update-state'.
   const cardInstalls = new Map<string, AbortController>()
   const sendAll = (channel: string, payload: unknown) => BrowserWindow.getAllWindows().forEach(w => { if (!w.isDestroyed()) w.webContents.send(channel, payload) })
-  ipcMain.handle('install-card-engine', async (_e, cardId: string) => {
-    const card = engineCardOf(cardId)
-    if (!card) return { success: false, error: `The engine card "${cardId}" is not loaded.` }
-    if (cardInstalls.has(cardId)) return { success: false, error: 'Already running' }
-    if (card.source && !(await gitAvailable())) return { success: false, error: 'git was not found. Install git and make sure it is on PATH.' }
+  async function runCardInstall(
+    key: string, name: string, card: EngineCard,
+    where: { folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string } } = {}
+  ): Promise<{ success: boolean; path?: string; error?: string }> {
+    if (cardInstalls.has(key)) return { success: false, error: 'Already running' }
+    if (!cardSupportsPlatform(card, process.platform)) return { success: false, error: cardUnsupportedMessage(card) }
+    if ((where.source ?? card.source) && !(await gitAvailable())) return { success: false, error: 'git was not found. Install git and make sure it is on PATH.' }
     const ac = new AbortController()
-    cardInstalls.set(cardId, ac)
-    sendAll('card-install-state', { id: cardId, busy: true })
+    cardInstalls.set(key, ac)
+    sendAll('engine-update-state', { trackedId: key, busy: true })
+    const log = (line: string, app?: boolean) => sendAll('server-log', { id: buildLogId(key, 'install'), name: `Install: ${name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     try {
-      const r = await installCardEngine(card, await resolveMainBackendFolder(), {
-        log: (line, app) => sendAll('card-install-log', { id: cardId, line, app: !!app }),
-        killTree: (proc) => killProcessTree(proc),
-        signal: ac.signal
-      })
-      if (r.ok) sendAll('engine-cards-changed', null)
+      const r = await installCardEngine(card, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, where)
+      if (!r.ok) log(r.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${r.error}`, true)
+      if (r.ok) {
+        sendAll('engine-cards-changed', null)
+        sendAll('backends-changed', { deleted: [] })
+      }
       return r.ok ? { success: true, path: r.path } : { success: false, error: r.error }
     } finally {
-      cardInstalls.delete(cardId)
-      sendAll('card-install-state', { id: cardId, busy: false })
+      cardInstalls.delete(key)
+      sendAll('engine-update-state', { trackedId: key, busy: false })
     }
+  }
+  const isCardGit = (t: TrackedBackend): boolean => t.kind === 'git' && !isBuiltinEngine(engineOf(t))
+  const isStrataGit = (t: TrackedBackend): boolean => t.kind === 'git' && engineOf(t) === 'strata'
+  function isCardEngineRunning(engine: EngineId): boolean {
+    for (const r of runningProcesses.values()) if (r.engine === engine) return true
+    return false
+  }
+  async function runCardEntryInstall(t: TrackedBackend, pull = true): Promise<{ success: boolean; path?: string; error?: string }> {
+    const card = engineCardOf(engineOf(t))
+    if (!card) return { success: false, error: `The engine card "${engineOf(t)}" is not loaded.` }
+    return runCardInstall(t.id, t.name, card, { folder: t.folderName, source: { repo: t.repo, branch: t.branch }, pull, instance: await cardInstallInstance(t, card) })
+  }
+  ipcMain.handle('install-card-engine', async (_e, cardId: string) => {
+    const card = engineCardOf(cardId)
+    if (!card) return { success: false, error: `The engine card \"${cardId}\" is not loaded.` }
+    return runCardInstall(`card:${card.id}`, card.label, card)
   })
-  ipcMain.handle('cancel-card-install', (_e, cardId: string) => { cardInstalls.get(cardId)?.abort(); return { success: true } })
+  ipcMain.handle('cancel-card-install', (_e, key: string) => { cardInstalls.get(key)?.abort(); return { success: true } })
 
   // ----- Git-installed engines (Strata) -----
   // The clone of a git engine for this OS: a folder under <root>/<folderName>/ that
   // has the engine's marker files and was made on this system (an engines folder
   // can be shared with another OS, which has an instance of its own).
+  // The clones of a card engine in a folder of the engines folder, each with the OS that made it.
+  const cardCloneInstances = (forkDir: string) => gitEngineInstances(forkDir, dir => existsSync(join(dir, '.git')))
+
+  // Where a card engine is installed: its clone, which for a per-OS engine is the one of this
+  // OS, made from the clone another OS left when there is one.
+  async function cardInstallInstance(t: TrackedBackend, card: EngineCard): Promise<{ dest: string; copyFrom?: string } | undefined> {
+    if (!card.source?.perOs) return undefined
+    const repoName = t.repo.split('/')[1]
+    for (const root of await backendRoots()) {
+      const forkDir = join(root.dir, t.folderName)
+      const instances = cardCloneInstances(forkDir)
+      const own = instanceForOs(instances)
+      if (own) return { dest: own.path }
+      const source = instanceToCopy(instances)
+      if (source) return { dest: join(forkDir, instanceNameFor(forkDir, repoName)), copyFrom: source.path }
+    }
+    return { dest: join(await resolveMainBackendFolder(), t.folderName, repoName) }
+  }
+
   async function findGitEngineClone(tracked: TrackedBackend): Promise<string | null> {
+    if (isCardGit(tracked)) {
+      const perOs = !!engineCardOf(engineOf(tracked))?.source?.perOs
+      for (const root of await backendRoots()) {
+        const instances = cardCloneInstances(join(root.dir, tracked.folderName))
+        // A per-OS engine has a clone for each system; this one's is the one in use.
+        const found = perOs ? instanceForOs(instances) : instances[0]
+        if (found) return found.path
+      }
+      return null
+    }
     for (const root of await backendRoots()) {
       const found = instanceForOs(gitEngineInstances(join(root.dir, tracked.folderName)))
       if (found) return found.path
@@ -4607,9 +4717,32 @@ export function registerIpcHandlers(): void {
     return false
   }
 
+  // A card engine's update state is its branch tip against the clone's commit.
+  async function cardGitStatus(tracked: TrackedBackend): Promise<GitEngineStatus> {
+    const clone = await findGitEngineClone(tracked)
+    const card = engineCardOf(engineOf(tracked))
+    const fsApi = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
+    // A clone whose launcher is not there yet (the build failed or was cancelled) is not an install.
+    const built = !!(clone && card && findLauncher(clone, cardLauncherCandidates(card, process.platform), fsApi))
+    const status: GitEngineStatus = {
+      trackedId: tracked.id, folderName: tracked.folderName, installed: built,
+      localVersion: null, latestTag: null, updateAvailable: false
+    }
+    const remote = await remoteBranchCommit(tracked.repo, tracked.branch)
+    if (remote.error && !remote.commit) status.error = remote.error
+    status.latestCommit = remote.commit
+    if (clone && built) {
+      status.localVersion = await gitEngineVersionLabel(clone)
+      const head = readHeadCommit(clone)
+      status.updateAvailable = !!(remote.commit && head && remote.commit !== head)
+    }
+    return status
+  }
+
   // Update state by release tag: an update exists when the newest tag on the
   // remote is newer than the tag the clone is based on.
   async function gitEngineStatus(tracked: TrackedBackend): Promise<GitEngineStatus> {
+    if (isCardGit(tracked)) return cardGitStatus(tracked)
     const clone = await findGitEngineClone(tracked)
     const status: GitEngineStatus = {
       trackedId: tracked.id, folderName: tracked.folderName, installed: !!clone,
@@ -4655,12 +4788,121 @@ export function registerIpcHandlers(): void {
     }
   }
 
+  // Whether a tracker entry is a card engine this system is not supported for.
+  function isUnsupportedHere(t: TrackedBackend): boolean {
+    if (!isCardGit(t)) return false
+    const card = engineCardOf(engineOf(t))
+    return !!card && !cardSupportsPlatform(card, process.platform)
+  }
+
+  // Installs of a card engine that cannot run here, for the tracker to show: clones made by
+  // another OS (a per-OS engine) and, where the engine is not supported at all, every install.
+  async function cardOtherInstalls(t: TrackedBackend, card: EngineCard): Promise<{ os: string | null; version: string }[]> {
+    const unsupported = !cardSupportsPlatform(card, process.platform)
+    if (!unsupported && !card.source?.perOs) return []
+    const found: { os: string | null; version: string }[] = []
+    for (const root of await backendRoots()) {
+      const forkDir = join(root.dir, t.folderName)
+      for (const clone of cardCloneInstances(forkDir)) {
+        if (unsupported || (clone.os && clone.os !== NATIVE_PLATFORM)) found.push({ os: clone.os, version: await gitEngineVersionLabel(clone.path) })
+      }
+      if (unsupported) {
+        try {
+          for (const v of readdirSync(join(forkDir, CARD_RELEASE_TYPE), { withFileTypes: true })) {
+            if (v.isDirectory() && !v.name.startsWith('.')) found.push({ os: null, version: v.name })
+          }
+        } catch { /* no downloaded releases */ }
+      }
+    }
+    return found
+  }
+
+  // What of a card engine is installed here: a downloaded release (<folder>/release/<tag>/)
+  // and/or a clone that has been built.
+  async function cardInstalledKinds(t: TrackedBackend): Promise<InstalledBuildKinds> {
+    const card = engineCardOf(engineOf(t))
+    const kinds: InstalledBuildKinds = { binary: false, source: false }
+    if (!card) return kinds
+    const candidates = cardLauncherCandidates(card, process.platform)
+    const fsApi = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
+    for (const root of await backendRoots()) {
+      const forkDir = join(root.dir, t.folderName)
+      let entries: import('fs').Dirent[]
+      try { entries = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
+      for (const d of entries) {
+        if (!d.isDirectory() || d.name.startsWith('.')) continue
+        const dir = join(forkDir, d.name)
+        if (existsSync(join(dir, BACKEND_TYPE_MARKER))) {
+          for (const v of readdirSync(dir, { withFileTypes: true })) {
+            if (v.isDirectory() && !v.name.startsWith('.') && findLauncher(join(dir, v.name), candidates, fsApi)) kinds.binary = true
+          }
+        } else if (existsSync(join(dir, '.git')) && findLauncher(dir, candidates, fsApi)) {
+          const owner = card.source?.perOs ? cloneOsOf(dir) : null
+          if (!owner || owner === NATIVE_PLATFORM) kinds.source = true
+        }
+      }
+    }
+    return kinds
+  }
+
+  // The latest release with a download for this machine, by the patterns of the card.
+  async function fetchCardRelease(tracked: TrackedBackend, card: EngineCard, base: TrackedBackendRelease): Promise<TrackedBackendRelease> {
+    try {
+      const releases = await fetchJson(`https://api.github.com/repos/${tracked.repo}/releases?per_page=20`) as any
+      if (!Array.isArray(releases)) return { ...base, error: 'Invalid response from GitHub' }
+      const assetOf = (rel: any) => pickCardAsset<any>(card, process.platform, rel.assets || [])
+      if (releases.filter((r: any) => !r.draft).length === 0) return { ...base, needsSource: 'no-releases' }
+      const release = selectLatestRelease<any>(releases, rel => !!assetOf(rel))
+      const asset = release ? assetOf(release) : null
+      if (!release || !asset) return { ...base, needsSource: 'no-asset' }
+      // Downloads are laid out like llama.cpp's: <folder>/<type>/<tag>/, with one type.
+      const installed: string[] = []
+      for (const root of await backendRoots()) {
+        const typeDir = join(root.dir, tracked.folderName, CARD_RELEASE_TYPE)
+        try {
+          for (const v of readdirSync(typeDir, { withFileTypes: true })) {
+            if (v.isDirectory() && !v.name.startsWith('.')) installed.push(v.name)
+          }
+        } catch { /* nothing downloaded */ }
+      }
+      let status: 'not-installed' | 'installed' | 'outdated' = installed.length === 0 ? 'not-installed' : 'outdated'
+      for (const v of installed) {
+        const same = v === release.tag_name || (isComparableBackendVersion(v) && isComparableBackendVersion(release.tag_name) && compareBackendVersions(v, release.tag_name) >= 0)
+        if (same) { status = 'installed'; break }
+      }
+      return {
+        ...base,
+        tagName: release.tag_name,
+        name: release.name || release.tag_name,
+        url: release.html_url,
+        publishedAt: release.published_at,
+        isNewer: status === 'outdated' ? true : status === 'installed' ? false : undefined,
+        assets: [{ name: asset.name, downloadUrl: asset.browser_download_url, size: asset.size, type: CARD_RELEASE_TYPE, status }]
+      }
+    } catch (err) {
+      return { ...base, error: String(err) }
+    }
+  }
+
   async function fetchTrackedRelease(tracked: TrackedBackend): Promise<TrackedBackendRelease> {
     const base: TrackedBackendRelease = {
       trackedId: tracked.id,
       folderName: tracked.folderName,
       tagName: '', name: tracked.name, url: '', publishedAt: '',
       isNewer: undefined, assets: []
+    }
+    if (isCardGit(tracked)) {
+      const card = engineCardOf(engineOf(tracked))
+      if (card) {
+        const others = await cardOtherInstalls(tracked, card)
+        if (others.length > 0) base.otherInstalls = others
+        // Nothing to check or offer for an engine this system does not run.
+        if (!cardSupportsPlatform(card, process.platform)) return { ...base, unsupportedOs: cardPlatformsLabel(card) ?? '' }
+      }
+      if (card?.release) {
+        base.installedKinds = await cardInstalledKinds(tracked)
+        if (installModeOf(await loadSettings(), tracked) === 'binary') return fetchCardRelease(tracked, card, base)
+      }
     }
     if (tracked.kind === 'git') {
       const git = await gitEngineStatus(tracked)
@@ -4672,7 +4914,9 @@ export function registerIpcHandlers(): void {
         // Callers test `'error' in result`, so the key must be absent (not
         // undefined) on success.
         ...(git.error && !git.latestTag ? { error: git.error } : {}),
-        git
+        git,
+        ...(base.installedKinds ? { installedKinds: base.installedKinds } : {}),
+        ...(base.otherInstalls ? { otherInstalls: base.otherInstalls } : {})
       }
     }
     base.installedKinds = installedBuildKinds((await backendRoots()).map(r => r.dir), tracked.folderName)
@@ -4881,11 +5125,20 @@ export function registerIpcHandlers(): void {
     // Two lanes that run at the same time: every git engine is pulled in
     // parallel with the others, and none of them waits for the (one at a
     // time) binary downloads.
-    const gitLane = Promise.all(s.trackedBackends.filter(t => t.kind === 'git').map(async t => {
+    // A card engine that is downloaded (not built) is updated by the other lane, like a llama.cpp binary.
+    const downloaded = (t: TrackedBackend) => isCardGit(t) && installModeOf(s, t) === 'binary'
+    const gitLane = Promise.all(s.trackedBackends.filter(t => t.kind === 'git' && !downloaded(t) && !isUnsupportedHere(t)).map(async t => {
       const clone = await findGitEngineClone(t)
       if (!clone || isEngineRunningFrom(clone)) return
       const st = await gitEngineStatus(t)
       if (!st.updateAvailable) return
+      if (isCardGit(t)) {
+        if (isCardEngineRunning(engineOf(t))) return
+        const done = await runCardEntryInstall(t)
+        if (done.success) updated.push(t.name); else errors.push(`${t.name}: ${done.error}`)
+        await settled(t)
+        return
+      }
       const r = await updateGitEngineOnce(clone, t.id)
       if (r.error) errors.push(`${t.name}: ${r.error}`)
       else if (r.updated) { updated.push(t.name); void refreshStrataVerdicts() }
@@ -4893,7 +5146,7 @@ export function registerIpcHandlers(): void {
     }))
     const binaryLane = (async () => {
       if (!sender || sender.isDestroyed()) return
-      for (const t of s.trackedBackends.filter(x => x.kind !== 'git')) {
+      for (const t of s.trackedBackends.filter(x => (x.kind !== 'git' || downloaded(x)) && !isUnsupportedHere(x))) {
         const rel = await fetchTrackedRelease(t)
         // Build from Source mode: rebuild what is behind its branch, with the
         // arguments it was first built with.
@@ -4910,7 +5163,7 @@ export function registerIpcHandlers(): void {
             downloadQueue.push({
               opts: {
                 url: asset.downloadUrl,
-                version: rel.tagName || asset.name.replace(/\.(zip|tar\.gz)$/i, ''),
+                version: rel.tagName || asset.name.replace(/\.(zip|tar\.gz|tgz)$/i, ''),
                 assetName: asset.name, backendKey: t.folderName, trackedId: t.id
               },
               sender, resolve
@@ -4936,6 +5189,7 @@ export function registerIpcHandlers(): void {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     if (!t || t.kind !== 'git') return { success: false, error: 'Not a git-installed engine' }
+    if (isCardGit(t)) return runCardEntryInstall(t)
     const r = await createGitEngineInstance(t)
     BrowserWindow.getAllWindows().forEach(win => {
       if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] })
@@ -4944,10 +5198,15 @@ export function registerIpcHandlers(): void {
     return r.success ? { success: true, path: r.path } : { success: false, error: r.error }
   })
 
-  ipcMain.handle('update-git-engine', async (_e, trackedId: string) => {
+  ipcMain.handle('update-git-engine', async (_e, trackedId: string, opts?: { pull?: boolean }) => {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     if (!t || t.kind !== 'git') return { success: false, error: 'Not a git-installed engine' }
+    if (isCardGit(t)) {
+      if (isCardEngineRunning(engineOf(t))) return { success: false, error: 'A model is running on this engine. Stop it first.' }
+      const done = await runCardEntryInstall(t, opts?.pull !== false)
+      return done.success ? { success: true, updated: true } : done
+    }
     const clone = await findGitEngineClone(t)
     if (!clone) return { success: false, error: 'Not installed' }
     if (isEngineRunningFrom(clone)) return { success: false, error: 'A model is running from this install. Stop it first.' }
@@ -5832,7 +6091,7 @@ export function registerIpcHandlers(): void {
     const engines: StrataEngineData[] = []
     const s = await loadSettings()
     for (const t of s.trackedBackends) {
-      if (t.kind !== 'git') continue
+      if (!isStrataGit(t)) continue
       const clone = await findGitEngineClone(t)
       if (!clone) continue
       const own = join(strataSourceDir(clone), 'data', 'gguf_fingerprints.json')
@@ -5878,7 +6137,7 @@ export function registerIpcHandlers(): void {
     let clone: string | null = null
     let isDefault = false
     for (const t of s.trackedBackends) {
-      if (t.kind !== 'git' || t.folderName !== backendKey) continue
+      if (!isStrataGit(t) || t.folderName !== backendKey) continue
       clone = await findGitEngineClone(t)
       isDefault = t.id === 'strata'
     }
@@ -6359,7 +6618,8 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('set-engine-install-mode', async (_e, trackedId: string, mode: string) => {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
-    if (!t || t.kind === 'git') return { success: false }
+    // A git engine has no choice, except a card engine whose card offers releases.
+    if (!t || (t.kind === 'git' && !(isCardGit(t) && engineCardOf(engineOf(t))?.release))) return { success: false }
     s.engineInstallModes = { ...s.engineInstallModes, [trackedId]: mode === 'source' ? 'source' : 'binary' }
     await saveSettings(s)
     return { success: true }
@@ -6569,7 +6829,7 @@ export function registerIpcHandlers(): void {
         let seededAny = false
         for (const t of cur.trackedBackends) {
           const key = `${t.id}:${NATIVE_PLATFORM}`
-          if (t.kind !== 'git' || seeded.has(key)) continue
+          if (!isStrataGit(t) || seeded.has(key)) continue
           const hasOwn = (await findGitEngineClone(t)) !== null
           const hasOther = (await backendRoots()).some(r => instanceToCopy(gitEngineInstances(join(r.dir, t.folderName))))
           if (hasOwn || !hasOther) continue

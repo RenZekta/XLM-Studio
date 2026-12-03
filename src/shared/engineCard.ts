@@ -10,8 +10,8 @@ import { isBuiltinEngine } from './engines'
 import { exprRefs, parseExpr, type Ast } from './cardExpr'
 import { emptyCardContext, type CardContext } from './cardContext'
 import {
-  checkCardLogic, checkInstall, checkSource,
-  type CardBlock, type CardCheckpoints, type CardInstall, type CardMemory, type CardOverrides, type CardPreset, type CardRule, type CardSource
+  checkCardLogic, checkInstall, checkRelease, checkSource,
+  type CardBlock, type CardCheckpoints, type CardInstall, type CardMemory, type CardOverrides, type CardPreset, type CardRelease, type CardRule, type CardSource
 } from './cardLogic'
 import { cardParamTokens, resolveCard, type ResolvedCard } from './cardRules'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from './customArgs'
@@ -19,6 +19,8 @@ import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from './customArgs'
 export const CARD_VERSION = 1
 
 export type CardPlatform = 'windows' | 'macos' | 'linux' | 'default'
+export type CardOs = 'windows' | 'macos' | 'linux'
+export const CARD_OSES: CardOs[] = ['windows', 'macos', 'linux']
 
 export interface CardReady {
   // Regular expression tested against each line the engine prints.
@@ -62,11 +64,15 @@ export interface EngineCard {
   id: string
   label: string
   description?: string
-  engine: { folder: string }
+  // `platforms`: the systems the engine runs on; left out, all of them.
+  engine: { folder: string; platforms?: CardOs[] }
   // Where the engine's code comes from and how it is made ready. XLM Studio
   // clones the repository into the engine folder and runs the steps there.
   source?: CardSource
   install?: CardInstall
+  // Prebuilt downloads from the releases of `source`, as an alternative to
+  // building it. Without it the engine is only built.
+  release?: CardRelease
   launch: CardLaunch
   params?: CardParams
   overrides?: CardOverrides
@@ -331,7 +337,7 @@ export function validateEngineCard(raw: unknown): CardValidation {
   const warnings: string[] = []
   if (!isObj(raw)) return { card: null, errors: ['The file must hold one JSON object.'], warnings }
   if (raw.extends !== undefined) return validateForkCard(raw)
-  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'engine', 'source', 'install', 'launch', 'params', 'overrides', 'checkpoints', 'memory'], 'card', warnings)
+  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory'], 'card', warnings)
 
   checkIdentity(raw, errors)
 
@@ -339,9 +345,20 @@ export function validateEngineCard(raw: unknown): CardValidation {
   if (!isObj(raw.engine) || !isStr(raw.engine.folder)) errors.push('engine.folder: required, the engine\'s folder name inside the engines folder')
   else {
     folder = raw.engine.folder.trim()
-    unknownKeys(raw.engine, ['folder'], 'engine', warnings)
+    unknownKeys(raw.engine, ['folder', 'platforms'], 'engine', warnings)
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith('.')) errors.push('engine.folder: must be a plain folder name')
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`)
+  }
+
+  let platforms: CardOs[] | undefined
+  if (isObj(raw.engine) && raw.engine.platforms !== undefined) {
+    const p = raw.engine.platforms
+    if (!Array.isArray(p) || p.length === 0 || p.some(x => !CARD_OSES.includes(x as CardOs))) {
+      errors.push(`engine.platforms: must be a list of the systems the engine runs on (${CARD_OSES.join(', ')})`)
+    } else {
+      platforms = CARD_OSES.filter(os => p.includes(os))
+      if (platforms.length !== p.length) warnings.push('engine.platforms: a system is listed twice')
+    }
   }
 
   let launch: CardLaunch | null = null
@@ -401,8 +418,24 @@ export function validateEngineCard(raw: unknown): CardValidation {
   if (checked) checkParamRefs(declared, checked.pending, errors)
   const categoryNames = checked?.params.categories.map(c => c.name) ?? []
   const logic = checkCardLogic({ raw, params: declared, categories: categoryNames, errors, warnings })
-  const source = checkSource(raw.source, 'source', errors, warnings)
+  const source = checkSource(raw.source, 'source', errors, warnings, true)
   const install = checkInstall(raw.install, errors, warnings)
+  const release = checkRelease(raw.release, !!source, errors, warnings)
+  if (platforms && launch) {
+    const probe = { launch } as EngineCard
+    for (const os of platforms) {
+      if (cardLauncherCandidates(probe, OS_NODE[os]).length === 0) errors.push(`launch.file: no launcher for ${os}, which engine.platforms lists (name one, or a default)`)
+    }
+    if (isObj(launch.file) && !Array.isArray(launch.file)) {
+      for (const k of Object.keys(launch.file)) if (CARD_OSES.includes(k as CardOs) && !platforms.includes(k as CardOs)) warnings.push(`launch.file.${k} is never used: the engine does not run on ${k}`)
+    }
+  }
+  if (platforms && release) {
+    for (const os of platforms) {
+      if (cardReleasePatterns({ release } as EngineCard, OS_NODE[os]).length === 0) warnings.push(`release.assets: nothing to download for ${os}, so it can only be built there (add a pattern or a default)`)
+    }
+    for (const k of Object.keys(release.assets)) if (CARD_OSES.includes(k as CardOs) && !platforms.includes(k as CardOs)) warnings.push(`release.assets.${k} is never used: the engine does not run on ${k}`)
+  }
   if (logic.rules || logic.blocks || logic.presets) {
     if (!checked) errors.push('params.rules, blocks and presets need params.categories')
   }
@@ -414,9 +447,10 @@ export function validateEngineCard(raw: unknown): CardValidation {
       id: raw.id as string,
       label: (raw.label as string).trim(),
       description: typeof raw.description === 'string' ? raw.description : undefined,
-      engine: { folder },
+      engine: { folder, ...(platforms ? { platforms } : {}) },
       ...(source ? { source } : {}),
       ...(install ? { install } : {}),
+      ...(release ? { release } : {}),
       launch,
       params,
       ...(logic.overrides ? { overrides: logic.overrides } : {}),
@@ -446,6 +480,38 @@ export function cardToEngineDef(card: EngineCard): EngineDef {
 
 const PLATFORM_KEY: Record<string, CardPlatform> = { win32: 'windows', darwin: 'macos', linux: 'linux' }
 
+const OS_NODE: Record<CardOs, string> = { windows: 'win32', macos: 'darwin', linux: 'linux' }
+const OS_NAME: Record<CardOs, string> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
+
+// The systems a card's engine runs on (all of them when the card does not say).
+export function cardPlatforms(card: EngineCard): CardOs[] {
+  return card.engine.platforms ?? CARD_OSES
+}
+
+// Whether the engine runs on a system, given as Node names it (win32, darwin, linux).
+export function cardSupportsPlatform(card: EngineCard, platform: string): boolean {
+  const os = PLATFORM_KEY[platform]
+  return !!os && os !== 'default' && cardPlatforms(card).includes(os)
+}
+
+// "Linux only", "Windows and macOS"; null for an engine that runs everywhere.
+export function cardPlatformsLabel(card: EngineCard): string | null {
+  const list = cardPlatforms(card)
+  if (list.length === CARD_OSES.length) return null
+  const names = list.map(os => OS_NAME[os])
+  return names.length === 1 ? `${names[0]} only` : names.join(' and ')
+}
+
+// What to tell someone on a system the engine does not run on.
+export function cardUnsupportedMessage(card: EngineCard): string {
+  return `${card.label} runs on ${cardPlatformsLabel(card)?.replace(/ only$/, '') ?? 'other systems'} only, so it cannot be installed or run on this system.`
+}
+
+// A system to show command lines for: the host's when the engine runs there, else its first.
+export function cardSamplePlatform(card: EngineCard, host: string): string {
+  return cardSupportsPlatform(card, host) ? host : OS_NODE[cardPlatforms(card)[0]]
+}
+
 // Launcher candidates for a platform, in the order they are tried.
 export function cardLauncherCandidates(card: EngineCard, platform: string): string[] {
   const f = card.launch.file
@@ -453,6 +519,39 @@ export function cardLauncherCandidates(card: EngineCard, platform: string): stri
   if (typeof f === 'string' || Array.isArray(f)) return list(f)
   const own = f[PLATFORM_KEY[platform] ?? 'default']
   return own !== undefined ? list(own) : list(f.default)
+}
+
+// The type folder a card engine's downloaded releases go in: <folder>/release/<tag>/.
+export const CARD_RELEASE_TYPE = 'release'
+
+// How a card engine's tracker entry is installed: downloaded when the card offers
+// releases (and the entry is not a branch added by hand, which has no releases of
+// its own), unless Build from Source was chosen. A card without releases only builds.
+export function cardInstallMode(
+  card: EngineCard | null | undefined,
+  entry: { branch?: string; fromCard?: string },
+  chosen?: 'source' | 'binary'
+): 'source' | 'binary' {
+  if (!card?.release) return 'source'
+  if (entry.branch && !entry.fromCard) return 'source'
+  return chosen === 'source' ? 'source' : 'binary'
+}
+
+// The patterns that pick this platform's prebuilt download, in the order they are tried.
+export function cardReleasePatterns(card: EngineCard, platform: string): string[] {
+  const a = card.release?.assets
+  if (!a) return []
+  return a[PLATFORM_KEY[platform] ?? 'default'] ?? a.default ?? []
+}
+
+// The first asset (by pattern order, then listing order) that matches this platform's patterns.
+export function pickCardAsset<T extends { name: string }>(card: EngineCard, platform: string, assets: T[]): T | null {
+  for (const pattern of cardReleasePatterns(card, platform)) {
+    const re = new RegExp(pattern, 'i')
+    const hit = assets.find(a => re.test(a.name))
+    if (hit) return hit
+  }
+  return null
 }
 
 // The first launcher candidate, for showing in the interface.

@@ -53,13 +53,14 @@ export function strataLauncherName(): string {
 export interface GitEngineInstance { path: string; os: BuildPlatform | null }
 
 // Every clone of a git engine in a repo folder, with the OS that made it.
-export function gitEngineInstances(forkDir: string): GitEngineInstance[] {
+// `isClone` tells what counts as a clone of the engine (Strata's files by default).
+export function gitEngineInstances(forkDir: string, isClone: (dir: string) => boolean = looksLikeStrataClone): GitEngineInstance[] {
   let subs: import('fs').Dirent[]
   try { subs = readdirSync(forkDir, { withFileTypes: true }) } catch { return [] }
   return subs
     .filter(d => d.isDirectory() && !d.name.startsWith('.'))
     .map(d => join(forkDir, d.name))
-    .filter(looksLikeStrataClone)
+    .filter(isClone)
     .map(path => ({ path, os: cloneOsOf(path) }))
 }
 

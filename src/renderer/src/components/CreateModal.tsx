@@ -3,6 +3,9 @@ import { useStore } from '../store/useStore'
 import { FolderOpen, ChevronDown, Terminal } from 'lucide-react'
 import type { Template, CommandsSchema, BackendVersion, EngineValues } from '../../../shared/types'
 import { ENGINES, ENGINE_IDS, engineDef, engineOf, engineAcceptsModel, modelSpecificEngines, type EngineId } from '../../../shared/engines'
+import { cardPlatformsLabel, cardSupportsPlatform } from '../../../shared/engineCard'
+import { hostPlatform } from './SourceBuildPanel'
+
 import { modelEntryHasPath } from '../../../shared/ggufShards'
 import { buildStrataQuickBaseline } from '../../../shared/strata'
 import { backendTypeGroupLabel } from '../../../shared/backendType'
@@ -17,6 +20,12 @@ import { normalizeImportedArgs, parseServerCommand, parseStrataCommand } from '.
 import { CUSTOM_ARGS_KEY, appendCustomArgs, partitionImportedArgs } from '../../../shared/customArgs'
 import { activeServerOverrides, findPortConflict } from '../utils/templatePort'
 import { strataInfoFor } from '../../../shared/strata'
+
+// Whether an engine's card says it does not run on this system.
+const notHere = (id: EngineId): boolean => {
+  const card = engineDef(id).card
+  return !!card && !cardSupportsPlatform(card, hostPlatform())
+}
 // Starting values of a new Template for an engine: llama.cpp gets the starred
 // sampling preset plus the Quick baseline, Strata the Quick baseline of the
 // few settings it shares (context, KV precision).
@@ -421,10 +430,13 @@ export default function CreateModal() {
                   variant="field"
                   value={engine}
                   onChange={id => switchEngine(id as EngineId)}
-                  options={(ENGINES[engine] ? ENGINE_IDS : [...ENGINE_IDS, engine]).map(id => ({
-                    value: id,
-                    label: `${engineDef(id).label}${engineDef(id).kind === 'model-specific' ? ' (model-specific)' : ''}${engineDef(id).missing ? '' : backendsOfEngine(backends, id).length === 0 ? ' - not installed' : ''}`
-                  }))}
+                  options={(ENGINES[engine] ? ENGINE_IDS : [...ENGINE_IDS, engine])
+                    // An engine that does not run on this system is only offered to a Template that already has it.
+                    .filter(id => id === engine || !notHere(id))
+                    .map(id => ({
+                      value: id,
+                      label: `${engineDef(id).label}${engineDef(id).kind === 'model-specific' ? ' (model-specific)' : ''}${notHere(id) ? ` - ${cardPlatformsLabel(engineDef(id).card!)}, not available here` : engineDef(id).missing ? '' : backendsOfEngine(backends, id).length === 0 ? ' - not installed' : ''}`
+                    }))}
                 />
               </div>
               <div className="form-group">

@@ -39,7 +39,7 @@ export function buildCardSkillMd(source: string, machine: CardSkillMachine, skil
     '',
     `- System: ${os}. Run the checker with Node: \`node "${join(skillDir, 'check-card.cjs')}" <card.json>\`.`,
     `- Save finished cards in: \`${machine.cardsDir}\` (as \`<id>.json\`).`,
-    `- Engines live in: \`${machine.enginesDir}\` (\`<engine.folder>/\`). A card with \`source\`/\`install\` lets XLM Studio create the engine's folder itself (Settings > Engine Cards > Install).`,
+    `- Engines live in: \`${machine.enginesDir}\` (\`<engine.folder>/\`). A card with \`source\`/\`install\` lets XLM Studio create the engine's folder itself (Settings > Engine Tracker > Install).`,
     `- Cards already there are the best examples of what works: list that folder before writing yours, and do not reuse an id.`,
     ''
   ].join('\n')

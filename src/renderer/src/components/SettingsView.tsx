@@ -16,6 +16,8 @@ import { formatBytes } from '../utils/format'
 import SegmentedToggle from './SegmentedToggle'
 import SourceBuildPanel from './SourceBuildPanel'
 import { ENGINES, engineDef, engineOf, type EngineId } from '../../../shared/engines'
+import { hostPlatform } from './SourceBuildPanel'
+import { cardInstallMode, cardSupportsPlatform, cardUnsupportedMessage } from '../../../shared/engineCard'
 import type { StrataSettings, EngineInstallMode } from '../../../shared/types'
 import { pickDefaultAsset, setLastAssetType } from '../utils/backendAssetPref'
 import type { ThemePref, TrackedBackend, TrackedBackendRelease, RedundantCheckpoint } from '../../../shared/types'
@@ -37,7 +39,7 @@ export default function SettingsView() {
     trackedBackends, trackerResults, checkingAllBackends,
     setExternalModelFolders, setExternalBackendFolders,
     setMainModelFolder, setMainBackendFolder, setTrackedBackends,
-    setTrackerResult, setCheckingAllBackends, engineUpdating,
+    setTrackerResult, setCheckingAllBackends, engineUpdating, setView, setLogsSource,
     kvCacheCheckpoints, setKvCacheCheckpoints,
     modelDefaults, setModelDefaults, engineGlobals, setEngineGlobals
   } = useStore()
@@ -194,11 +196,11 @@ export default function SettingsView() {
 
   // Git engines (Strata) are cloned and updated with git; the state shown in
   // the tracker is the clone, not release assets.
-  async function runGitAction(t: TrackedBackend, kind: 'install' | 'update') {
+  async function runGitAction(t: TrackedBackend, kind: 'install' | 'update' | 'rebuild') {
     setGitBusy(b => ({ ...b, [t.id]: kind }))
     setGitError(e => ({ ...e, [t.id]: '' }))
     try {
-      const res = kind === 'install' ? await window.api.installGitEngine(t.id) : await window.api.updateGitEngine(t.id)
+      const res = kind === 'install' ? await window.api.installGitEngine(t.id) : await window.api.updateGitEngine(t.id, { pull: kind === 'update' })
       if (!res.success) setGitError(e => ({ ...e, [t.id]: res.error || 'Failed' }))
       setBackends(await window.api.listBackends())
       const updated = await window.api.checkTrackedBackend(t.id)
@@ -295,8 +297,27 @@ export default function SettingsView() {
     await changeTheme(t)
   }
 
+  // A card engine is only built, unless its card offers releases (and the entry is not a hand-added branch).
+  const isCardEntry = (t: TrackedBackend) => t.kind === 'git' && engineOf(t) !== 'strata'
+  const cardOffersReleases = (t: TrackedBackend) => isCardEntry(t) && !!ENGINES[engineOf(t)]?.card?.release && !(t.branch && !t.fromCard)
+
+  // A card engine whose card says it does not run on this system: shown, but nothing is offered for it.
+  const unsupportedCard = (t: TrackedBackend) => {
+    const card = isCardEntry(t) ? ENGINES[engineOf(t)]?.card : undefined
+    return card && !cardSupportsPlatform(card, hostPlatform()) ? card : null
+  }
+  const OS_NAMES: Record<string, string> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
+  // Installs this system cannot run (another OS's clone, or any install of an engine it is not supported on): seen, not used.
+  const otherInstallsLine = (r: TrackedBackendRelease | undefined) => r?.otherInstalls && r.otherInstalls.length > 0 ? (
+    <div className="text-sm" style={{ color: 'var(--text-muted)' }} title="Made on another system, so it cannot run here. Delete its folder in the engines folder to remove it.">
+      Installed for another system: {r.otherInstalls.map(o => `${o.os ? OS_NAMES[o.os] ?? o.os : 'download'} ${o.version}`).join(', ')}
+    </div>
+  ) : null
+
   function installModeOf(t: TrackedBackend): EngineInstallMode {
-    return engineSettings?.engineInstallModes?.[t.id] === 'source' ? 'source' : 'binary'
+    const chosen = engineSettings?.engineInstallModes?.[t.id] === 'source' ? 'source' : 'binary'
+    if (isCardEntry(t)) return cardInstallMode(ENGINES[engineOf(t)]?.card, t, chosen)
+    return chosen
   }
 
   const anySourceMode = trackedBackends.some(t => t.kind !== 'git' && installModeOf(t) === 'source')
@@ -331,7 +352,7 @@ export default function SettingsView() {
     const otherHasBuild = !!release?.installedKinds?.[otherMode]
     return (
       <>
-        {t.kind !== 'git' && (
+        {(t.kind !== 'git' || cardOffersReleases(t)) && !unsupportedCard(t) && (
           <button
             className={`btn btn-ghost btn-icon${otherHasBuild ? ' install-mode-has-build' : ''}`}
             onClick={() => handleSetInstallMode(t, otherMode)}
@@ -382,13 +403,21 @@ export default function SettingsView() {
     const busyAssets = release?.assets.filter(a => downloadProgress[`${t.id}::${a.name}`]) || []
     const otherBusyAssets = busyAssets.filter(a => a.name !== selectedAsset?.name)
     const gitBusyNow = !!gitBusy[t.id] || !!engineUpdating[t.id]
+    // A card engine is built after the clone (the card's install steps), and says so in the Logs tab.
+    const cardEngine = isCardEntry(t)
     const installMode = installModeOf(t)
     // A result from before the install method was switched is not shown as
     // if it described the current one.
-    const wrongMode = !!release && !release.error && !release.needsSource && t.kind !== 'git' && (installMode === 'source') !== !!release.source
+    // (A card engine reports its source status as `git`.)
+    const wrongMode = !!release && !release.error && !release.needsSource && (t.kind !== 'git' ? (installMode === 'source') !== !!release.source : cardOffersReleases(t) && (installMode === 'source') !== !!release.git)
     return (
       <>
-      {loadingThis || wrongMode ? (
+      {unsupportedCard(t) ? (
+        <div className="tracker-release" style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
+          <span><AlertCircle size={13} style={{ display: 'inline', marginRight: 6 }} />{cardUnsupportedMessage(unsupportedCard(t)!)}</span>
+          {otherInstallsLine(release)}
+        </div>
+      ) : loadingThis || wrongMode ? (
         <div className="tracker-release" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Loader2 size={13} className="spin" /> {installMode === 'source' ? 'Checking GitHub for the latest commit...' : 'Checking GitHub for releases...'}
         </div>
@@ -398,7 +427,9 @@ export default function SettingsView() {
             <AlertCircle size={13} style={{ display: 'inline', marginRight: 6 }} />
             {release.needsSource === 'branch'
               ? `Binaries are published per release, not per branch, so "${t.branch}" can only be built from source.`
-              : 'This repository has no releases, so there is no binary to download. Build it from source instead?'}
+              : release.needsSource === 'no-asset'
+                ? 'No release of this repository has a download for this machine. Build it from source instead?'
+                : 'This repository has no releases, so there is no binary to download. Build it from source instead?'}
           </span>
           <button className="btn btn-secondary btn-sm" onClick={() => handleSetInstallMode(t, 'source')}>
             <Hammer size={13} /> Switch to Build from Source
@@ -431,7 +462,7 @@ export default function SettingsView() {
               onDeleteType={type => handleDeleteBackendType(t, { name: type, type })}
             />
           )}
-          {t.kind === 'git' && release.git && (
+          {t.kind === 'git' && !cardEngine && release.git && (
             <div className="tracker-assets-row" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               {release.git.installed ? (
                 <>
@@ -453,6 +484,43 @@ export default function SettingsView() {
               ) : (
                 <button className="btn btn-primary btn-sm" disabled={gitBusyNow} onClick={() => runGitAction(t, 'install')}>
                   {gitBusy[t.id] === 'install' ? <Loader2 size={13} className="spin" /> : <Download size={13} />} {gitBusy[t.id] === 'install' ? 'Cloning...' : 'Install (git clone)'}
+                </button>
+              )}
+              {engineSettings && !engineSettings.gitAvailable && (
+                <span style={{ fontSize: 12, color: 'var(--warning)' }}>git was not found on PATH.</span>
+              )}
+              {gitError[t.id] && <span style={{ fontSize: 12, color: 'var(--danger)' }}>{gitError[t.id]}</span>}
+            </div>
+          )}
+          {cardEngine && otherInstallsLine(release)}
+          {cardEngine && release.git && (
+            // The same buttons as a llama.cpp entry built from source: Build from source,
+            // Update & Rebuild (only when the branch is ahead), Rebuild (as it is).
+            <div className="tracker-assets-row" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              {gitBusyNow ? (
+                <div className="text-sm flex items-center gap-3" style={{ color: 'var(--text-muted)' }}>
+                  <Loader2 size={14} className="spin" />
+                  {release.git.installed ? 'Building...' : 'Cloning and building...'}
+                  <button className="btn btn-ghost btn-sm text-danger" style={{ padding: '0 8px' }} onClick={() => window.api.cancelCardInstall(t.id)}>Cancel</button>
+                  <button className="btn btn-ghost btn-sm" style={{ padding: '0 8px' }} onClick={() => { setLogsSource(`build:${t.id}:install`); setView('logs') }} title="Show this build's output in the Logs tab">
+                    <Terminal size={13} /> Logs
+                  </button>
+                </div>
+              ) : release.git.installed ? (
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <span style={{ fontSize: 12 }}>Installed: <strong>{release.git.localVersion}</strong></span>
+                  {release.git.updateAvailable && (
+                    <button className="btn btn-primary btn-sm" onClick={() => runGitAction(t, 'update')} title="Pull the branch, then run the install steps again">
+                      <RefreshCw size={13} /> Update &amp; Rebuild
+                    </button>
+                  )}
+                  <button className="btn btn-secondary btn-sm" onClick={() => runGitAction(t, 'rebuild')} title="Run the install steps again on the source as it is now, without pulling the branch">
+                    <Hammer size={13} /> Rebuild
+                  </button>
+                </div>
+              ) : (
+                <button className="btn btn-primary btn-sm" onClick={() => runGitAction(t, 'install')} title="Clone the repository and run the card's install steps">
+                  <Hammer size={13} /> Build from source
                 </button>
               )}
               {engineSettings && !engineSettings.gitAvailable && (
@@ -740,7 +808,7 @@ export default function SettingsView() {
       </div>
 
       {/* Strata */}
-      {trackedBackends.some(t => t.kind === 'git') && engineSettings && (
+      {trackedBackends.some(t => engineOf(t) === 'strata') && engineSettings && (
         <div className="settings-section">
           <div className="settings-section-title"><Database /> Strata</div>
           <div className="settings-row">

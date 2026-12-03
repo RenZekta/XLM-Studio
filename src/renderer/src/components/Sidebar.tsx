@@ -6,7 +6,7 @@ import type { BackendVersion } from '../../../shared/types'
 import { backendTypeGroupLabel } from '../../../shared/backendType'
 import DownloadsMenu from './DownloadsMenu'
 import SelectMenu from './SelectMenu'
-import { engineOf, ENGINES, modelSpecificEngines, type EngineId } from '../../../shared/engines'
+import { engineOf, ENGINES, ENGINE_IDS, type EngineId } from '../../../shared/engines'
 import { backendsOfEngine, globalBackendOf } from '../utils/engineBackends'
 
 export default function Sidebar() {
@@ -338,9 +338,10 @@ export default function Sidebar() {
         </>
       )}
 
-      {/* One section per model-specific engine that has an install. */}
-      {modelSpecificEngines().map(e => {
-        const list = backendsOfEngine(allBackends, e.id)
+      {/* One section per engine other than llama.cpp that has an install. */}
+      {ENGINE_IDS.filter(id => id !== 'llama.cpp').map(id => ENGINES[id]).map(e => {
+        // A repo with several builds is one choice.
+        const list = backendsOfEngine(allBackends, e.id).filter((b, i, all) => all.findIndex(x => x.backendKey === b.backendKey) === i)
         if (list.length === 0) return null
         const selected = globalBackendOf(e.id, allBackends, activeBackend, engineGlobals)
         return (

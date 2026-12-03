@@ -126,6 +126,17 @@ export interface CardInstall {
 export interface CardSource {
   repo: string
   branch?: string
+  // Each operating system keeps a clone of its own in the engines folder, for an
+  // engine whose build output belongs to one OS and the engines folder is shared
+  // between systems (dual boot). Engine cards only.
+  perOs?: boolean
+}
+
+// Prebuilt downloads: for each platform, patterns (regular expressions, case
+// insensitive) tested against the asset names of the latest release of the
+// source repository. The first pattern with a match picks the asset.
+export interface CardRelease {
+  assets: Partial<Record<'windows' | 'macos' | 'linux' | 'default', string[]>>
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -448,15 +459,40 @@ export function checkCardLogic(input: LogicInput): CardLogic {
 }
 
 // engine.source and engine.install: where an engine comes from and how it is made ready.
-export function checkSource(raw: unknown, where: string, errors: string[], warnings: string[]): CardSource | undefined {
+export function checkSource(raw: unknown, where: string, errors: string[], warnings: string[], allowPerOs = false): CardSource | undefined {
   if (raw === undefined) return undefined
   if (!isObj(raw) || !isStr(raw.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo.trim())) {
     errors.push(`${where}.repo: required, the GitHub repository as "owner/repo"`)
     return undefined
   }
-  for (const k of Object.keys(raw)) if (!['repo', 'branch'].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`)
+  for (const k of Object.keys(raw)) if (!['repo', 'branch', ...(allowPerOs ? ['perOs'] : [])].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`)
   if (raw.branch !== undefined && !(isStr(raw.branch) && !/\s/.test(raw.branch))) { errors.push(`${where}.branch: must be a branch name`); return undefined }
-  return { repo: raw.repo.trim(), ...(isStr(raw.branch) ? { branch: raw.branch.trim() } : {}) }
+  if (allowPerOs && raw.perOs !== undefined && typeof raw.perOs !== 'boolean') { errors.push(`${where}.perOs: must be true or false`); return undefined }
+  return { repo: raw.repo.trim(), ...(isStr(raw.branch) ? { branch: raw.branch.trim() } : {}), ...(allowPerOs && raw.perOs === true ? { perOs: true } : {}) }
+}
+
+const RELEASE_PLATFORMS = ['windows', 'macos', 'linux', 'default']
+
+export function checkRelease(raw: unknown, hasSource: boolean, errors: string[], warnings: string[]): CardRelease | undefined {
+  if (raw === undefined) return undefined
+  if (!isObj(raw) || !isObj(raw.assets) || Object.keys(raw.assets).length === 0) {
+    errors.push('release.assets: must map a platform (windows, macos, linux, default) to a pattern for the asset name')
+    return undefined
+  }
+  if (!hasSource) errors.push('release: needs "source", the repository whose releases are read')
+  for (const k of Object.keys(raw)) if (k !== 'assets') warnings.push(`release: unknown key "${k}" is ignored`)
+  const assets: CardRelease['assets'] = {}
+  for (const [platform, value] of Object.entries(raw.assets)) {
+    const where = `release.assets.${platform}`
+    if (!RELEASE_PLATFORMS.includes(platform)) { errors.push(`${where}: unknown platform (use ${RELEASE_PLATFORMS.join(', ')})`); continue }
+    const list = Array.isArray(value) ? value : [value]
+    if (list.length === 0 || list.some(x => !isStr(x))) { errors.push(`${where}: must be a pattern, or a list of patterns, for the asset name`); continue }
+    for (const pattern of list as string[]) {
+      try { new RegExp(pattern, 'i') } catch { errors.push(`${where}: "${pattern}" is not a valid regular expression`) }
+    }
+    assets[platform as keyof CardRelease['assets']] = list as string[]
+  }
+  return Object.keys(assets).length > 0 ? { assets } : undefined
 }
 
 export function checkInstall(raw: unknown, errors: string[], warnings: string[]): CardInstall | undefined {

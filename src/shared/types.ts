@@ -403,6 +403,8 @@ export interface GitEngineStatus {
   installed: boolean
   localVersion: string | null
   latestTag: string | null
+  // Card engines are not versioned by tag: the tip of the followed branch.
+  latestCommit?: string | null
   updateAvailable: boolean
   error?: string
 }
@@ -418,9 +420,15 @@ export interface TrackedBackendRelease extends ReleaseInfo {
   // What is installed for this machine, whichever install method the engine is
   // currently set to.
   installedKinds?: InstalledBuildKinds
+  // Set for a card engine that does not run on this system (the card's own wording,
+  // e.g. "Linux only"); nothing is checked or offered for it.
+  unsupportedOs?: string
+  // Installs of a card engine that this system cannot run (made by another OS, or of an
+  // engine this OS is not supported for), listed so they can be seen.
+  otherInstalls?: { os: string | null; version: string }[]
   // Set when there is nothing to download for this engine: the repository has
   // no releases, or the entry follows a branch (binaries are not per branch).
-  needsSource?: 'no-releases' | 'branch'
+  needsSource?: 'no-releases' | 'branch' | 'no-asset'
   // Builds installed here that were made for another operating system (a
   // shared engines folder on a dual-boot PC). They are not counted as
   // installed for this machine's assets, but can still be listed and removed.

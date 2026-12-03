@@ -5,6 +5,7 @@ import { cardLauncherCandidates, cardToEngineDef, findLauncher, validateEngineCa
 import { registerCardEngines } from '../shared/engines'
 import { cardWarnings, formatCardReport } from '../shared/cardReport'
 import type { BackendVersion } from '../shared/types'
+import { BACKEND_TYPE_MARKER } from './buildPlatform'
 
 // Built-in cards ship with the app (read-only). Custom cards live in the data
 // folder next to the Templates; a custom card with a built-in card's id
@@ -142,23 +143,45 @@ export function activeForkCards(): ForkCard[] {
   return Array.from(activeForks.values())
 }
 
-export function cardForFolder(folder: string): EngineCard | null {
-  for (const card of active.values()) if (card.engine.folder.toLowerCase() === folder.toLowerCase()) return card
+// Tracker entries of card engines, by folder. A branch or fork of a card's
+// engine added by hand has a folder of its own, which is not the card's.
+let trackedFolders = new Map<string, { card: string; name: string }>()
+
+export function setCardTrackedFolders(tracked: { folderName: string; name: string; engine?: string }[]): void {
+  trackedFolders = new Map()
+  for (const t of tracked) if (t.engine && active.has(t.engine)) trackedFolders.set(t.folderName.toLowerCase(), { card: t.engine, name: t.name })
+}
+
+// The card an engines-folder entry belongs to, and the name its tracker entry
+// gives it (the card's label when there is no entry).
+// The engine cards in effect.
+export function activeEngineCards(): EngineCard[] {
+  return Array.from(active.values())
+}
+
+export function cardForFolder(folder: string): { card: EngineCard; name: string } | null {
+  const key = folder.toLowerCase()
+  const tracked = trackedFolders.get(key)
+  const own = tracked ? active.get(tracked.card) : undefined
+  if (own) return { card: own, name: tracked!.name }
+  for (const card of active.values()) if (card.engine.folder.toLowerCase() === key) return { card, name: card.label }
   return null
 }
 
 // Installs of a card's engine: each folder of <engines>/<folder>/ that holds
 // the launcher is one version, or the folder itself when it holds the launcher.
-export function scanCardEngine(card: EngineCard, forkDir: string, folderName: string, rootDir: string, rootIndex: number, external: boolean): BackendVersion[] {
+// Downloaded releases are <folder>/<type>/<tag>/, in a type folder that says so
+// with a marker file, the way a llama.cpp download is laid out.
+export function scanCardEngine(card: EngineCard, label: string, forkDir: string, folderName: string, rootDir: string, rootIndex: number, external: boolean): BackendVersion[] {
   const candidates = cardLauncherCandidates(card, process.platform)
   if (candidates.length === 0) return []
   const fs = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
-  const make = (name: string, path: string, launcher: string): BackendVersion => ({
-    id: `${rootIndex}::${folderName}::${name}`,
+  const make = (name: string, path: string, launcher: string, type: string | null = null): BackendVersion => ({
+    id: type ? `${rootIndex}::${folderName}::${type}::${name}` : `${rootIndex}::${folderName}::${name}`,
     name,
-    displayName: name === 'local' ? card.label : `${card.label} (${name})`,
+    displayName: name === 'local' ? label : `${label} (${name})`,
     backendKey: folderName,
-    backendType: null,
+    backendType: type,
     version: name,
     path,
     exe: launcher,
@@ -172,6 +195,15 @@ export function scanCardEngine(card: EngineCard, forkDir: string, folderName: st
     for (const d of readdirSync(forkDir, { withFileTypes: true })) {
       if (!d.isDirectory() || d.name.startsWith('.')) continue
       const path = join(forkDir, d.name)
+      if (existsSync(join(path, BACKEND_TYPE_MARKER))) {
+        for (const v of readdirSync(path, { withFileTypes: true })) {
+          if (!v.isDirectory() || v.name.startsWith('.')) continue
+          const vPath = join(path, v.name)
+          const vLauncher = findLauncher(vPath, candidates, fs)
+          if (vLauncher) versions.push(make(v.name, vPath, vLauncher, d.name))
+        }
+        continue
+      }
       const launcher = findLauncher(path, candidates, fs)
       if (launcher) versions.push(make(d.name, path, launcher))
     }
