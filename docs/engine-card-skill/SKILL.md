@@ -43,8 +43,10 @@ Raw files: `https://raw.githubusercontent.com/RenZekta/XLM-Studio/main/docs/engi
    option lists exactly. Never take them from memory or the README. Skip flags
    that XLM Studio sets itself (model, port, host, API key). For a fork card list
    only what the fork adds to llama.cpp.
-5. **Write the card**: `source` and `install.steps` when XLM Studio should fetch
-   and set up the engine, `launch` (a launcher per platform when it runs on
+5. **Write the card**: `engine.platforms` when the engine does not run on every
+   system (check the project's README for the systems it supports), `source` and `install.steps` when XLM Studio should fetch
+   and set up the engine (add `release` only when the repository publishes
+   prebuilt archives you have seen on its Releases page), `launch` (a launcher per platform when it runs on
    several), then parameters. Use widgets, `rules`, `presets`, `overrides`,
    `checkpoints` and `memory` only where the engine really supports what they
    describe. A smaller correct card beats a large guessed one.

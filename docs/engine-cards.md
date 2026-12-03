@@ -85,6 +85,11 @@ produces.
   directly in that folder, or each subfolder holding the launcher is one
   version (`<engine.folder>/v1/`, `<engine.folder>/v2/`). A card with `source`
   or `install` (below) lets XLM Studio put the engine there itself.
+- A branch or a fork of a card's engine is added in Settings > Engine Tracker
+  with a link (`https://github.com/owner/repo/tree/branch`). A link to the
+  card's repository, or to a GitHub fork of it, is recognised as the card's
+  engine; for any other repository pick the engine in the Add dialog. Each
+  branch and fork is installed and updated on its own, in its own folder.
 - If a card is invalid or has warnings, `<id>.errors.txt` appears beside it
   (errors, warnings, the launcher candidates and the command lines the card
   produces for a sample model). Read it, fix the card, save; it is removed once
@@ -114,8 +119,10 @@ produces.
 | `label` | Name shown in the app. |
 | `description` | Optional. |
 | `engine.folder` | Folder name inside the engines folder. |
-| `source` | Optional. `{ "repo": "owner/repo", "branch": "main" }`. XLM Studio clones it into `<engines>/<engine.folder>/<repo>` (Settings > Engine Cards > Install) and updates it with `git pull`. |
+| `engine.platforms` | Optional. The systems the engine runs on, a list of `windows`, `macos`, `linux`; left out, all of them. State it for an engine that does not run everywhere (a Linux-only server, an Apple-only framework): on any other system the card stays listed and is marked ("Linux only"), but it cannot be installed, listed as runnable or launched there, and the tracker shows what is installed. Every listed system needs a launcher in `launch.file` (or a `default`), and the checker warns when a download or launcher names a system that is not listed. |
+| `source` | Optional. `{ "repo": "owner/repo", "branch": "main" }`. The engine gets an entry in Settings > Engine Tracker, where Install clones it into `<engines>/<engine.folder>/<repo>` and runs `install.steps`, and Update pulls and runs them again. Output goes to the Logs tab. `"perOs": true` gives each operating system a clone of its own (`<repo>`, `<repo>-windows`, ...) for an engine whose build output belongs to one OS while the engines folder is shared between systems (dual boot): the first install on another OS copies the existing clone locally, without fetching it, and the install steps build it again there. |
 | `install.steps` | Optional. A list of `{ "run": ["program", "arg", ...], "platform": ["windows", "linux", "macos"] }`, run in order inside the clone with no shell. `{engineDir}` is the clone. `platform` limits a step to those systems. A failing step stops the install. |
+| `release` | Optional, needs `source`. Prebuilt downloads from the releases of `source.repo`: `{ "assets": { "windows": "ares-.*-windows.*\\.zip", "linux": ["ares-.*-linux.*\\.tar\\.gz"] } }`. Each platform (`windows`, `macos`, `linux`, `default`) has a regular expression (case insensitive) or a list of them, tested against the asset names of the latest release; the first pattern that matches picks the asset (`.zip`, `.tar.gz` and `.tgz` are unpacked). With it the Engine Tracker offers Download and Build from Source, like a llama.cpp fork, and Download is the default; without it the engine is only built. A downloaded release goes to `<engines>/<engine.folder>/release/<tag>/` and must contain a launcher from `launch.file`, so list the path inside the release archive as well as the one a build makes (`["target/release/ares", "ares"]`). Releases are not per branch: a branch added by hand can only be built. |
 | `launch.file` | The launcher, relative to the engine folder. A string; a list of candidates, of which the first that exists is used (`*` matches within one name: `.venv/*/python.exe`); or an object keyed by `windows`, `macos`, `linux`, `default` whose values are either of those. |
 | `launch.argv` | Arguments in order. A string is one argument. An array is a group that is left out when any placeholder in it is empty. |
 | `launch.env` | Optional environment variables; values may use placeholders. |

@@ -920,9 +920,11 @@ export async function toolApplyParametersPreset(args: { preset: string | number;
   if (engineOf(t) !== 'llama.cpp') {
     // Other engines have their own, much smaller presets (see
     // EngineParamsEditor): Full Auto sends nothing and Quick is the shared
-    // baseline. They have no Manual preset, so "manual" means Full Auto.
+    // baseline. They have no Manual preset, and Full Auto would wipe the
+    // Template's arguments, so asking for one is an error rather than a guess.
+    if (preset === 'clear') throw new ToolError(`${engineDef(engineOf(t)).label} has no Manual (Clean) preset - use "Quick"/1 or "FULL AUTO"/2.`)
     let engineArgs: Record<string, any>
-    if (preset === 'full-auto' || preset === 'clear') engineArgs = { __lastPreset: 'fullauto' }
+    if (preset === 'full-auto') engineArgs = { __lastPreset: 'fullauto' }
     else {
       let contextLength: number | undefined
       try { contextLength = (await D().getGgufMetadata(t.modelPath || ''))?.contextLength } catch {}
@@ -1716,7 +1718,7 @@ export const TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'apply-parameters-preset', handler: toolApplyParametersPreset,
-    description: 'Apply a parameter preset to a Template: Clean (0), Quick (1) or FULL AUTO (2) for llama.cpp and Strata, or a preset of the Template\'s engine card by name or id (see list-engine-parameters).',
+    description: 'Apply a parameter preset to a Template: Clean (0), Quick (1) or FULL AUTO (2) for llama.cpp, Quick (1) or FULL AUTO (2) for Strata (it has no Clean), or a preset of the Template\'s engine card by name or id (see list-engine-parameters).',
     params: [
       { name: 'preset', type: '"Clean"|"Quick"|"FULL AUTO"|0|1|2|string', required: true, description: 'Which preset to apply' },
       { name: 'template', type: 'string', required: true, description: 'Target template name' }

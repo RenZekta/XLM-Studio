@@ -1,5 +1,5 @@
 import type { TrackedBackend } from './types'
-import type { ForkCard } from './engineCard'
+import type { EngineCard, ForkCard } from './engineCard'
 
 // Brings the saved tracker entries and the built-in ones together. Built-in
 // entries always exist and always carry their current schema overrides (stored
@@ -35,26 +35,32 @@ export function mergeDefaultTracked(saved: TrackedBackend[], defaults: TrackedBa
   return tracked
 }
 
-// Brings the tracker entries that fork cards define into the saved list. An
-// entry made from a card follows the card (name, branch, parameters) and goes
-// away with it. A hand-made entry for the same repo and branch is taken over in
+// Brings the tracker entries that cards define into the saved list. An entry
+// made from a card follows the card (name, branch, parameters) and goes away
+// with it. A hand-made entry for the same repo and branch is taken over in
 // place, keeping its folder so installed builds and pinned Templates still
 // resolve. A built-in entry for the same repo and branch has parameters of its
 // own, so a card for it is left out.
-export function mergeCardForks(
+//
+// A fork card defines a llama.cpp fork. An engine card with a `source` defines
+// a git-installed engine in the folder the card names; branches and forks of it
+// that were added by hand keep their own entries and folders.
+export function mergeCardEntries(
   saved: TrackedBackend[],
-  forks: ForkCard[],
+  cards: { forks: ForkCard[]; engines: EngineCard[] },
   folderFor: (repo: string, taken: Set<string>, branch?: string) => string
 ): TrackedBackend[] {
-  const ids = new Set(forks.map(f => f.id))
+  const ids = new Set([...cards.forks.map(f => f.id), ...cards.engines.map(e => e.id)])
   const tracked = saved.filter(t => !t.fromCard || ids.has(t.fromCard))
-  for (const fork of forks) {
+  const sameAs = (t: TrackedBackend, repo: string, branch?: string) =>
+    t.repo.toLowerCase() === repo.toLowerCase() && (t.branch ?? '') === (branch ?? '')
+
+  for (const fork of cards.forks) {
     const repo = fork.source.repo
     const branch = fork.source.branch || undefined
-    const same = (t: TrackedBackend) => t.repo.toLowerCase() === repo.toLowerCase() && (t.branch ?? '') === (branch ?? '')
     const own = tracked.findIndex(t => t.fromCard === fork.id)
-    const at = own !== -1 ? own : tracked.findIndex(t => !t.isDefault && !t.fromCard && same(t))
-    if (at === -1 && tracked.some(t => t.isDefault && same(t))) continue
+    const at = own !== -1 ? own : tracked.findIndex(t => !t.isDefault && !t.fromCard && sameAs(t, repo, branch))
+    if (at === -1 && tracked.some(t => t.isDefault && sameAs(t, repo, branch))) continue
     const base = at !== -1 ? tracked[at] : null
     const taken = new Set(tracked.map(t => t.folderName.toLowerCase()))
     const entry: TrackedBackend = {
@@ -69,6 +75,36 @@ export function mergeCardForks(
     if (branch) entry.branch = branch; else delete entry.branch
     if (fork.params) entry.extraCommands = fork.params.categories; else delete entry.extraCommands
     if (fork.defaultOptions) entry.defaultOptions = fork.defaultOptions; else delete entry.defaultOptions
+    if (at !== -1) tracked[at] = entry; else tracked.push(entry)
+  }
+
+  for (const card of cards.engines) {
+    if (!card.source) continue
+    const repo = card.source.repo
+    const branch = card.source.branch || undefined
+    const own = tracked.findIndex(t => t.fromCard === card.id)
+    // An entry added by hand that already names this engine (picked in the Add
+    // dialog before the card had a source) is taken over in place. One with no
+    // branch follows the default branch, which is the one a card names.
+    const handMade = (t: TrackedBackend) =>
+      !t.isDefault && !t.fromCard && t.engine === card.id && t.repo.toLowerCase() === repo.toLowerCase() &&
+      (!t.branch || t.branch === branch)
+    const at = own !== -1 ? own : tracked.findIndex(handMade)
+    const base = at !== -1 ? tracked[at] : null
+    const keepFolder = !!base && (base.fromCard === card.id || base.engine === card.id)
+    const taken = new Set(tracked.filter((_, i) => i !== at).map(t => t.folderName.toLowerCase()))
+    const folder = keepFolder ? base!.folderName : card.engine.folder
+    const entry: TrackedBackend = {
+      id: base?.id ?? `card-${card.id}`,
+      repo,
+      name: card.label,
+      folderName: taken.has(folder.toLowerCase()) ? folderFor(repo, taken, branch) : folder,
+      isDefault: false,
+      engine: card.id,
+      kind: 'git',
+      fromCard: card.id
+    }
+    if (branch) entry.branch = branch
     if (at !== -1) tracked[at] = entry; else tracked.push(entry)
   }
   return tracked

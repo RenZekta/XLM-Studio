@@ -4,7 +4,7 @@
 // the app and by the standalone checker an agent runs while writing one.
 
 import type { CardValidation, EngineCard } from './engineCard'
-import { buildCardArgv, cardLauncherCandidates } from './engineCard'
+import { buildCardArgv, cardLauncherCandidates, cardPlatforms, cardReleasePatterns } from './engineCard'
 import { applyPreset, cardParams } from './cardRules'
 import type { CommandParam } from './types'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from './cardContext'
@@ -29,8 +29,12 @@ export function lintCard(v: CardValidation): string[] {
   const all = typeof platformFiles === 'string' ? [platformFiles] : Array.isArray(platformFiles) ? platformFiles : Object.values(platformFiles).flat()
   if (typeof platformFiles === 'string' || Array.isArray(platformFiles)) {
     const list = ([] as string[]).concat(platformFiles)
-    if (list.length > 0 && list.every(f => WINDOWS_ONLY.test(f))) out.push(`The launcher (${list.join(', ')}) only exists on Windows. Give a launcher per platform ("launch.file": { "windows": ..., "default": ... }) or a candidate list if the engine also runs elsewhere.`)
-    else if (list.length > 0 && list.every(f => UNIX_ONLY.test(f))) out.push(`The launcher (${list.join(', ')}) is a shell script, so the engine cannot start on Windows. Add a "windows" launcher if it runs there.`)
+    const declared = card.engine.platforms
+    if (list.length > 0 && list.every(f => WINDOWS_ONLY.test(f))) {
+      if (!(declared && declared.every(os => os === 'windows'))) out.push(`The launcher (${list.join(', ')}) only exists on Windows. If the engine only runs there, say so with "engine.platforms": ["windows"]; otherwise give a launcher per platform ("launch.file": { "windows": ..., "default": ... }) or a candidate list.`)
+    } else if (list.length > 0 && list.every(f => UNIX_ONLY.test(f))) {
+      if (!(declared && !declared.includes('windows'))) out.push(`The launcher (${list.join(', ')}) is a shell script, so the engine cannot start on Windows. If it does not run there, leave windows out of "engine.platforms"; otherwise add a "windows" launcher.`)
+    }
   }
   if (all.length === 0) out.push('The card names no launcher.')
   for (const p of params) {
@@ -76,10 +80,20 @@ export function sampleCommands(card: EngineCard, platform: string): SampleComman
 }
 
 export function launcherLines(card: EngineCard): string[] {
-  return (['windows', 'macos', 'linux'] as const).map(p => {
+  return cardPlatforms(card).map(p => {
     const os = p === 'windows' ? 'win32' : p === 'macos' ? 'darwin' : 'linux'
     const list = cardLauncherCandidates(card, os)
     return `${p}: ${list.length > 0 ? list.join(' | ') : '(none)'}`
+  })
+}
+
+// What the card downloads on each platform, when it offers prebuilt releases.
+export function releaseLines(card: EngineCard): string[] {
+  if (!card.release) return []
+  return cardPlatforms(card).map(p => {
+    const os = p === 'windows' ? 'win32' : p === 'macos' ? 'darwin' : 'linux'
+    const list = cardReleasePatterns(card, os)
+    return `${p}: ${list.length > 0 ? list.join(' | ') : '(no download; build from source)'}`
   })
 }
 
@@ -92,6 +106,7 @@ export function formatCardReport(v: Pick<CardValidation, 'card' | 'errors' | 'wa
   if (warnings.length > 0) parts.push(`Warnings:\n${warnings.map(w => `- ${w}`).join('\n')}`)
   if (v.card) {
     parts.push(`Launcher candidates (first that exists is used):\n${launcherLines(v.card).map(l => `- ${l}`).join('\n')}`)
+    if (v.card.release) parts.push(`Release asset patterns (first that matches an asset of the latest release is downloaded):\n${releaseLines(v.card).map(l => `- ${l}`).join('\n')}`)
     parts.push(`Command lines for a sample model (/models/example.gguf, port 8080, 24 GB GPU):\n${sampleCommands(v.card, platform).map(s => `- ${s.name}: ${s.line}`).join('\n')}`)
   }
   return `${parts.join('\n\n')}\n`

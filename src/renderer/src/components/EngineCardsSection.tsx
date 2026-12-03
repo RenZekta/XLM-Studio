@@ -1,35 +1,29 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Download, FolderOpen, Puzzle, RefreshCw, ScanSearch, X } from 'lucide-react'
+import React, { useCallback, useEffect, useState } from 'react'
+import { AlertCircle, Download, FolderOpen, Puzzle, RefreshCw, ScanSearch, Terminal, X } from 'lucide-react'
 import { useStore } from '../store/useStore'
-import type { EngineCardInfo } from '../../../shared/engineCard'
+import { cardPlatformsLabel, cardSupportsPlatform, type EngineCardInfo } from '../../../shared/engineCard'
+import { hostPlatform } from './SourceBuildPanel'
 
 // Engines described by a card file. Cards are plain JSON in the cards folder;
 // a card that fails validation lists what to fix here and in a .errors.txt
 // file beside it.
 export default function EngineCardsSection() {
   const backends = useStore(s => s.backends)
+  const engineUpdating = useStore(s => s.engineUpdating)
+  const setView = useStore(s => s.setView)
+  const setLogsSource = useStore(s => s.setLogsSource)
   const [cards, setCards] = useState<EngineCardInfo[]>([])
   // The skill that teaches an agent to write a card, added and removed like the control skill under MCP.
   const [skill, setSkill] = useState<{ installed: boolean; dir: string } | null>(null)
   const [skillBusy, setSkillBusy] = useState(false)
   const [skillMsg, setSkillMsg] = useState<string | null>(null)
-  // Installs in progress and their log, by card id.
-  const [busy, setBusy] = useState<Record<string, boolean>>({})
-  const [logs, setLogs] = useState<Record<string, string[]>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
-  const logRef = useRef<HTMLPreElement | null>(null)
 
   const load = useCallback(() => {
     window.api.getEngineCards().then(setCards).catch(() => setCards([]))
   }, [])
   useEffect(() => { load() }, [load, backends])
   useEffect(() => { window.api.getCardSkillState().then(setSkill).catch(() => setSkill(null)) }, [])
-  useEffect(() => {
-    const offLog = window.api.onCardInstallLog(e => setLogs(l => ({ ...l, [e.id]: [...(l[e.id] ?? []).slice(-300), e.line] })))
-    const offState = window.api.onCardInstallState(e => setBusy(b => ({ ...b, [e.id]: e.busy })))
-    return () => { offLog(); offState() }
-  }, [])
-  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight }, [logs])
 
   async function skillAction(add: boolean) {
     setSkillBusy(true); setSkillMsg(null)
@@ -45,8 +39,10 @@ export default function EngineCardsSection() {
     } finally { setSkillBusy(false) }
   }
 
+  // Only a card with install steps and no repository is installed from here;
+  // one with a repository is installed in the Engine Tracker. Output goes to the Logs tab.
   async function install(id: string) {
-    setLogs(l => ({ ...l, [id]: [] })); setNotes(n => ({ ...n, [id]: '' }))
+    setNotes(n => ({ ...n, [id]: '' }))
     const r = await window.api.installCardEngine(id)
     setNotes(n => ({ ...n, [id]: r.success ? 'Installed.' : (r.error || 'Install failed.') }))
   }
@@ -94,7 +90,12 @@ export default function EngineCardsSection() {
         <div className="flex flex-col gap-2" style={{ width: '100%' }}>
           {cards.map(c => {
             const installed = c.valid && c.kind === 'engine' ? backends.filter(b => b.engine === c.id).length : 0
-            const installable = c.valid && c.kind === 'engine' && !!(c.card?.source || c.card?.install)
+            const fromTracker = c.valid && c.kind === 'engine' && !!c.card?.source
+            // An engine that does not run on this system stays listed, marked, with nothing to install.
+            const platformLabel = c.valid && c.kind === 'engine' && c.card ? cardPlatformsLabel(c.card) : null
+            const unsupported = !!(c.valid && c.kind === 'engine' && c.card && !cardSupportsPlatform(c.card, hostPlatform()))
+            const installable = c.valid && c.kind === 'engine' && !unsupported && !c.card?.source && !!c.card?.install
+            const key = `card:${c.id}`
             return (
               <div key={c.file} className="ext-folder-row" style={{ flexWrap: 'wrap' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -102,6 +103,7 @@ export default function EngineCardsSection() {
                     {c.label}
                     <span className="version-badge" style={{ marginLeft: 8 }}>{c.source}</span>
                     {c.replaces && <span className="version-badge" style={{ marginLeft: 6 }}>replaces built-in</span>}
+                    {platformLabel && <span className="version-badge" style={{ marginLeft: 6 }} title="The systems this engine runs on">{platformLabel}</span>}
                   </div>
                   {c.valid && c.kind === 'fork' ? (
                     <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
@@ -109,11 +111,15 @@ export default function EngineCardsSection() {
                     </div>
                   ) : c.valid ? (
                     <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                      {installed > 0
+                      {unsupported
+                        ? `Not available on this system: it runs on ${platformLabel?.replace(/ only$/, '')} only.`
+                        : installed > 0
                         ? `${installed} installed`
-                        : installable
-                          ? `Not installed${c.card?.source ? `: Install clones ${c.card.source.repo}` : ''}${c.card?.install ? ' and runs its install steps' : ''}.`
-                          : `Not installed: put the engine in engines/${c.folder}`}
+                        : fromTracker
+                          ? 'Not installed. Install it in the Engine Tracker.'
+                          : installable
+                            ? 'Not installed: Install runs its install steps.'
+                            : `Not installed: put the engine in engines/${c.folder}`}
                     </div>
                   ) : (
                     <div className="text-sm" style={{ color: 'var(--danger)' }}>
@@ -128,9 +134,14 @@ export default function EngineCardsSection() {
                   {notes[c.id] && <div className="text-sm" style={{ marginTop: 4, color: 'var(--text-muted)' }}>{notes[c.id]}</div>}
                 </div>
                 <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
-                  {installable && (busy[c.id]
-                    ? <button type="button" className="btn btn-ghost" onClick={() => window.api.cancelCardInstall(c.id)}><X size={14} /> Cancel</button>
+                  {installable && (engineUpdating[key]
+                    ? <button type="button" className="btn btn-ghost" onClick={() => window.api.cancelCardInstall(key)}><X size={14} /> Cancel</button>
                     : <button type="button" className="btn btn-ghost" onClick={() => install(c.id)}><Download size={14} /> {installed > 0 ? 'Update' : 'Install'}</button>)}
+                  {installable && (engineUpdating[key] || notes[c.id]) && (
+                    <button type="button" className="btn btn-ghost" onClick={() => { setLogsSource(`build:${key}:install`); setView('logs') }}>
+                      <Terminal size={14} /> Logs
+                    </button>
+                  )}
                   {c.valid && c.kind === 'fork' && (
                     <button type="button" className="btn btn-ghost" onClick={() => checkFork(c.id)} title="Runs the installed build with --help and lists card parameters it does not mention">
                       <ScanSearch size={14} /> Check parameters
@@ -142,11 +153,6 @@ export default function EngineCardsSection() {
                     </button>
                   )}
                 </div>
-                {(busy[c.id] || (logs[c.id]?.length ?? 0) > 0) && (
-                  <pre ref={logRef} className="mono" style={{ width: '100%', maxHeight: 160, overflow: 'auto', fontSize: 11, margin: '8px 0 0', padding: 8, background: 'var(--bg-tertiary, rgba(0,0,0,0.2))', borderRadius: 'var(--radius-sm)', whiteSpace: 'pre-wrap' }}>
-                    {(logs[c.id] ?? []).join('\n')}
-                  </pre>
-                )}
               </div>
             )
           })}

@@ -9,8 +9,8 @@
 
 import { existsSync, readdirSync, readFileSync } from 'fs'
 import { execFileSync } from 'child_process'
-import { validateEngineCard, findLauncher, cardLauncherCandidates } from '../shared/engineCard'
-import { cardWarnings, launcherLines, missingFromHelp, sampleCommands } from '../shared/cardReport'
+import { validateEngineCard, findLauncher, cardLauncherCandidates, cardPlatformsLabel, cardSamplePlatform } from '../shared/engineCard'
+import { cardWarnings, launcherLines, missingFromHelp, releaseLines, sampleCommands } from '../shared/cardReport'
 import { cardParams } from '../shared/cardRules'
 
 const USAGE = `Usage: node check-card.cjs <card.json> [options]
@@ -84,14 +84,17 @@ function run(argv: string[]): number {
   const lines: string[] = []
   const say = (t = '') => lines.push(t)
 
+  // An engine that does not run on this system is checked as it would be on one it does run on.
+  const platform = v.card ? cardSamplePlatform(v.card, o.platform) : o.platform
   if (v.card) {
+    result.platforms = cardPlatformsLabel(v.card) ?? 'all'
     result.launcher = launcherLines(v.card)
-    result.samples = sampleCommands(v.card, o.platform)
+    result.samples = sampleCommands(v.card, platform)
     if (o.engineDir) {
       const fs = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
-      const found = findLauncher(o.engineDir, cardLauncherCandidates(v.card, o.platform), fs)
+      const found = findLauncher(o.engineDir, cardLauncherCandidates(v.card, platform), fs)
       result.launcherInDir = found
-      if (!found) warnings.push(`No launcher of this card exists in ${o.engineDir} (tried: ${cardLauncherCandidates(v.card, o.platform).join(', ')}).`)
+      if (!found) warnings.push(`No launcher of this card exists in ${o.engineDir} (tried: ${cardLauncherCandidates(v.card, platform).join(', ')}).`)
     }
   }
   const params = v.card ? cardParams(v.card) : (v.fork?.params?.categories ?? []).flatMap(c => c.commands)
@@ -111,9 +114,12 @@ function run(argv: string[]): number {
   if (v.errors.length > 0) { say(); say('Errors:'); v.errors.forEach(e => say(`  - ${e}`)) }
   if (warnings.length > 0) { say(); say('Warnings:'); warnings.forEach(w => say(`  - ${w}`)) }
   if (v.card) {
+    const label = cardPlatformsLabel(v.card)
+    if (label) { say(); say(`Platforms: ${label}${platform !== o.platform ? ` (this system is not one of them, so the checks below are for ${platform})` : ''}`) }
     say(); say('Launcher candidates (the first that exists is used):'); launcherLines(v.card).forEach(l => say(`  ${l}`))
-    say(); say(`Command lines for a sample model (/models/example.gguf, port 8080, 24 GB GPU), ${o.platform}:`)
-    sampleCommands(v.card, o.platform).forEach(s => say(`  ${s.name}: ${s.line}`))
+    if (v.card.release) { say(); say('Release asset patterns (first that matches an asset of the latest release is downloaded):'); releaseLines(v.card).forEach(l => say(`  ${l}`)) }
+    say(); say(`Command lines for a sample model (/models/example.gguf, port 8080, 24 GB GPU), ${platform}:`)
+    sampleCommands(v.card, platform).forEach(s => say(`  ${s.name}: ${s.line}`))
   }
   if (v.fork) { say(); say(`Fork of llama.cpp: ${v.fork.source.repo}${v.fork.source.branch ? `@${v.fork.source.branch}` : ''}, ${params.length} extra parameter(s).`) }
   if (help.text !== null) { say(); say(`Checked ${params.length} parameter(s) against ${help.note}: ${(result.notInHelp as string[]).length === 0 ? 'all found.' : `${(result.notInHelp as string[]).length} not found.`}`) }

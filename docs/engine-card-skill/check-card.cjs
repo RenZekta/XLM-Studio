@@ -916,18 +916,54 @@ function checkCardLogic(input) {
     memory
   };
 }
-function checkSource(raw, where, errors, warnings) {
+function checkSource(raw, where, errors, warnings, allowPerOs = false) {
   if (raw === void 0) return void 0;
   if (!isObj(raw) || !isStr(raw.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo.trim())) {
     errors.push(`${where}.repo: required, the GitHub repository as "owner/repo"`);
     return void 0;
   }
-  for (const k of Object.keys(raw)) if (!["repo", "branch"].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`);
+  for (const k of Object.keys(raw)) if (!["repo", "branch", ...allowPerOs ? ["perOs"] : []].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`);
   if (raw.branch !== void 0 && !(isStr(raw.branch) && !/\s/.test(raw.branch))) {
     errors.push(`${where}.branch: must be a branch name`);
     return void 0;
   }
-  return { repo: raw.repo.trim(), ...isStr(raw.branch) ? { branch: raw.branch.trim() } : {} };
+  if (allowPerOs && raw.perOs !== void 0 && typeof raw.perOs !== "boolean") {
+    errors.push(`${where}.perOs: must be true or false`);
+    return void 0;
+  }
+  return { repo: raw.repo.trim(), ...isStr(raw.branch) ? { branch: raw.branch.trim() } : {}, ...allowPerOs && raw.perOs === true ? { perOs: true } : {} };
+}
+var RELEASE_PLATFORMS = ["windows", "macos", "linux", "default"];
+function checkRelease(raw, hasSource, errors, warnings) {
+  if (raw === void 0) return void 0;
+  if (!isObj(raw) || !isObj(raw.assets) || Object.keys(raw.assets).length === 0) {
+    errors.push("release.assets: must map a platform (windows, macos, linux, default) to a pattern for the asset name");
+    return void 0;
+  }
+  if (!hasSource) errors.push('release: needs "source", the repository whose releases are read');
+  for (const k of Object.keys(raw)) if (k !== "assets") warnings.push(`release: unknown key "${k}" is ignored`);
+  const assets = {};
+  for (const [platform, value] of Object.entries(raw.assets)) {
+    const where = `release.assets.${platform}`;
+    if (!RELEASE_PLATFORMS.includes(platform)) {
+      errors.push(`${where}: unknown platform (use ${RELEASE_PLATFORMS.join(", ")})`);
+      continue;
+    }
+    const list = Array.isArray(value) ? value : [value];
+    if (list.length === 0 || list.some((x) => !isStr(x))) {
+      errors.push(`${where}: must be a pattern, or a list of patterns, for the asset name`);
+      continue;
+    }
+    for (const pattern of list) {
+      try {
+        new RegExp(pattern, "i");
+      } catch {
+        errors.push(`${where}: "${pattern}" is not a valid regular expression`);
+      }
+    }
+    assets[platform] = list;
+  }
+  return Object.keys(assets).length > 0 ? { assets } : void 0;
 }
 function checkInstall(raw, errors, warnings) {
   if (raw === void 0) return void 0;
@@ -1186,6 +1222,7 @@ function customArgsLaunchTokens(text) {
 
 // src/shared/engineCard.ts
 var CARD_VERSION = 1;
+var CARD_OSES = ["windows", "macos", "linux"];
 var CARD_PLACEHOLDERS = ["model", "modelDir", "port", "host", "apiKey", "engineDir", "name", "params"];
 var PLACEHOLDER_RE = /\{([A-Za-z]+)\}/g;
 var PARAM_TYPES = ["boolean", "number", "string", "select", "text"];
@@ -1434,15 +1471,25 @@ function validateEngineCard(raw) {
   const warnings = [];
   if (!isObj3(raw)) return { card: null, errors: ["The file must hold one JSON object."], warnings };
   if (raw.extends !== void 0) return validateForkCard(raw);
-  unknownKeys(raw, ["cardVersion", "id", "label", "description", "engine", "source", "install", "launch", "params", "overrides", "checkpoints", "memory"], "card", warnings);
+  unknownKeys(raw, ["cardVersion", "id", "label", "description", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory"], "card", warnings);
   checkIdentity(raw, errors);
   let folder = "";
   if (!isObj3(raw.engine) || !isStr2(raw.engine.folder)) errors.push("engine.folder: required, the engine's folder name inside the engines folder");
   else {
     folder = raw.engine.folder.trim();
-    unknownKeys(raw.engine, ["folder"], "engine", warnings);
+    unknownKeys(raw.engine, ["folder", "platforms"], "engine", warnings);
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith(".")) errors.push("engine.folder: must be a plain folder name");
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`);
+  }
+  let platforms;
+  if (isObj3(raw.engine) && raw.engine.platforms !== void 0) {
+    const p = raw.engine.platforms;
+    if (!Array.isArray(p) || p.length === 0 || p.some((x) => !CARD_OSES.includes(x))) {
+      errors.push(`engine.platforms: must be a list of the systems the engine runs on (${CARD_OSES.join(", ")})`);
+    } else {
+      platforms = CARD_OSES.filter((os) => p.includes(os));
+      if (platforms.length !== p.length) warnings.push("engine.platforms: a system is listed twice");
+    }
   }
   let launch = null;
   if (!isObj3(raw.launch)) errors.push("launch: required");
@@ -1505,8 +1552,24 @@ function validateEngineCard(raw) {
   if (checked) checkParamRefs(declared, checked.pending, errors);
   const categoryNames = checked?.params.categories.map((c) => c.name) ?? [];
   const logic = checkCardLogic({ raw, params: declared, categories: categoryNames, errors, warnings });
-  const source = checkSource(raw.source, "source", errors, warnings);
+  const source = checkSource(raw.source, "source", errors, warnings, true);
   const install = checkInstall(raw.install, errors, warnings);
+  const release = checkRelease(raw.release, !!source, errors, warnings);
+  if (platforms && launch) {
+    const probe = { launch };
+    for (const os of platforms) {
+      if (cardLauncherCandidates(probe, OS_NODE[os]).length === 0) errors.push(`launch.file: no launcher for ${os}, which engine.platforms lists (name one, or a default)`);
+    }
+    if (isObj3(launch.file) && !Array.isArray(launch.file)) {
+      for (const k of Object.keys(launch.file)) if (CARD_OSES.includes(k) && !platforms.includes(k)) warnings.push(`launch.file.${k} is never used: the engine does not run on ${k}`);
+    }
+  }
+  if (platforms && release) {
+    for (const os of platforms) {
+      if (cardReleasePatterns({ release }, OS_NODE[os]).length === 0) warnings.push(`release.assets: nothing to download for ${os}, so it can only be built there (add a pattern or a default)`);
+    }
+    for (const k of Object.keys(release.assets)) if (CARD_OSES.includes(k) && !platforms.includes(k)) warnings.push(`release.assets.${k} is never used: the engine does not run on ${k}`);
+  }
   if (logic.rules || logic.blocks || logic.presets) {
     if (!checked) errors.push("params.rules, blocks and presets need params.categories");
   }
@@ -1518,9 +1581,10 @@ function validateEngineCard(raw) {
       id: raw.id,
       label: raw.label.trim(),
       description: typeof raw.description === "string" ? raw.description : void 0,
-      engine: { folder },
+      engine: { folder, ...platforms ? { platforms } : {} },
       ...source ? { source } : {},
       ...install ? { install } : {},
+      ...release ? { release } : {},
       launch,
       params,
       ...logic.overrides ? { overrides: logic.overrides } : {},
@@ -1532,12 +1596,35 @@ function validateEngineCard(raw) {
   };
 }
 var PLATFORM_KEY = { win32: "windows", darwin: "macos", linux: "linux" };
+var OS_NODE = { windows: "win32", macos: "darwin", linux: "linux" };
+var OS_NAME = { windows: "Windows", macos: "macOS", linux: "Linux" };
+function cardPlatforms(card) {
+  return card.engine.platforms ?? CARD_OSES;
+}
+function cardSupportsPlatform(card, platform) {
+  const os = PLATFORM_KEY[platform];
+  return !!os && os !== "default" && cardPlatforms(card).includes(os);
+}
+function cardPlatformsLabel(card) {
+  const list = cardPlatforms(card);
+  if (list.length === CARD_OSES.length) return null;
+  const names = list.map((os) => OS_NAME[os]);
+  return names.length === 1 ? `${names[0]} only` : names.join(" and ");
+}
+function cardSamplePlatform(card, host) {
+  return cardSupportsPlatform(card, host) ? host : OS_NODE[cardPlatforms(card)[0]];
+}
 function cardLauncherCandidates(card, platform) {
   const f = card.launch.file;
   const list = (v) => v === void 0 ? [] : Array.isArray(v) ? v : [v];
   if (typeof f === "string" || Array.isArray(f)) return list(f);
   const own = f[PLATFORM_KEY[platform] ?? "default"];
   return own !== void 0 ? list(own) : list(f.default);
+}
+function cardReleasePatterns(card, platform) {
+  const a = card.release?.assets;
+  if (!a) return [];
+  return a[PLATFORM_KEY[platform] ?? "default"] ?? a.default ?? [];
 }
 function segmentPattern(seg) {
   return new RegExp("^" + seg.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + "$", "i");
@@ -1640,8 +1727,12 @@ function lintCard(v) {
   const all = typeof platformFiles === "string" ? [platformFiles] : Array.isArray(platformFiles) ? platformFiles : Object.values(platformFiles).flat();
   if (typeof platformFiles === "string" || Array.isArray(platformFiles)) {
     const list = [].concat(platformFiles);
-    if (list.length > 0 && list.every((f) => WINDOWS_ONLY.test(f))) out.push(`The launcher (${list.join(", ")}) only exists on Windows. Give a launcher per platform ("launch.file": { "windows": ..., "default": ... }) or a candidate list if the engine also runs elsewhere.`);
-    else if (list.length > 0 && list.every((f) => UNIX_ONLY.test(f))) out.push(`The launcher (${list.join(", ")}) is a shell script, so the engine cannot start on Windows. Add a "windows" launcher if it runs there.`);
+    const declared = card.engine.platforms;
+    if (list.length > 0 && list.every((f) => WINDOWS_ONLY.test(f))) {
+      if (!(declared && declared.every((os) => os === "windows"))) out.push(`The launcher (${list.join(", ")}) only exists on Windows. If the engine only runs there, say so with "engine.platforms": ["windows"]; otherwise give a launcher per platform ("launch.file": { "windows": ..., "default": ... }) or a candidate list.`);
+    } else if (list.length > 0 && list.every((f) => UNIX_ONLY.test(f))) {
+      if (!(declared && !declared.includes("windows"))) out.push(`The launcher (${list.join(", ")}) is a shell script, so the engine cannot start on Windows. If it does not run there, leave windows out of "engine.platforms"; otherwise add a "windows" launcher.`);
+    }
   }
   if (all.length === 0) out.push("The card names no launcher.");
   for (const p of params) {
@@ -1689,10 +1780,18 @@ function sampleCommands(card, platform) {
   return out;
 }
 function launcherLines(card) {
-  return ["windows", "macos", "linux"].map((p) => {
+  return cardPlatforms(card).map((p) => {
     const os = p === "windows" ? "win32" : p === "macos" ? "darwin" : "linux";
     const list = cardLauncherCandidates(card, os);
     return `${p}: ${list.length > 0 ? list.join(" | ") : "(none)"}`;
+  });
+}
+function releaseLines(card) {
+  if (!card.release) return [];
+  return cardPlatforms(card).map((p) => {
+    const os = p === "windows" ? "win32" : p === "macos" ? "darwin" : "linux";
+    const list = cardReleasePatterns(card, os);
+    return `${p}: ${list.length > 0 ? list.join(" | ") : "(no download; build from source)"}`;
   });
 }
 function cardWarnings(v) {
@@ -1792,9 +1891,11 @@ function run(argv) {
   };
   const lines = [];
   const say = (t = "") => lines.push(t);
+  const platform = v.card ? cardSamplePlatform(v.card, o.platform) : o.platform;
   if (v.card) {
+    result.platforms = cardPlatformsLabel(v.card) ?? "all";
     result.launcher = launcherLines(v.card);
-    result.samples = sampleCommands(v.card, o.platform);
+    result.samples = sampleCommands(v.card, platform);
     if (o.engineDir) {
       const fs = { exists: (p) => (0, import_fs.existsSync)(p), list: (p) => {
         try {
@@ -1803,9 +1904,9 @@ function run(argv) {
           return [];
         }
       } };
-      const found = findLauncher(o.engineDir, cardLauncherCandidates(v.card, o.platform), fs);
+      const found = findLauncher(o.engineDir, cardLauncherCandidates(v.card, platform), fs);
       result.launcherInDir = found;
-      if (!found) warnings.push(`No launcher of this card exists in ${o.engineDir} (tried: ${cardLauncherCandidates(v.card, o.platform).join(", ")}).`);
+      if (!found) warnings.push(`No launcher of this card exists in ${o.engineDir} (tried: ${cardLauncherCandidates(v.card, platform).join(", ")}).`);
     }
   }
   const params = v.card ? cardParams(v.card) : (v.fork?.params?.categories ?? []).flatMap((c) => c.commands);
@@ -1834,12 +1935,22 @@ function run(argv) {
     warnings.forEach((w) => say(`  - ${w}`));
   }
   if (v.card) {
+    const label = cardPlatformsLabel(v.card);
+    if (label) {
+      say();
+      say(`Platforms: ${label}${platform !== o.platform ? ` (this system is not one of them, so the checks below are for ${platform})` : ""}`);
+    }
     say();
     say("Launcher candidates (the first that exists is used):");
     launcherLines(v.card).forEach((l) => say(`  ${l}`));
+    if (v.card.release) {
+      say();
+      say("Release asset patterns (first that matches an asset of the latest release is downloaded):");
+      releaseLines(v.card).forEach((l) => say(`  ${l}`));
+    }
     say();
-    say(`Command lines for a sample model (/models/example.gguf, port 8080, 24 GB GPU), ${o.platform}:`);
-    sampleCommands(v.card, o.platform).forEach((s) => say(`  ${s.name}: ${s.line}`));
+    say(`Command lines for a sample model (/models/example.gguf, port 8080, 24 GB GPU), ${platform}:`);
+    sampleCommands(v.card, platform).forEach((s) => say(`  ${s.name}: ${s.line}`));
   }
   if (v.fork) {
     say();

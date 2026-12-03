@@ -99,9 +99,10 @@ function LlamaUpdateBanner() {
   )
 }
 
-// Git-installed engines (Strata) are updated by pulling the clone, so they
-// have no assets to list: the notice names the new release tag and offers the
-// same update the Engine Tracker has. Dismissal is per release tag.
+// Git-installed engines (Strata, card engines) are updated by pulling the
+// clone, so they have no assets to list: the notice names the new release tag
+// (or commit) and offers the same update the Engine Tracker has. Dismissal is
+// per release tag or commit.
 function GitEngineBanner() {
   const { trackedBackends, trackerResults, setBackends, setTrackerResult, engineUpdating } = useStore()
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({})
@@ -112,7 +113,7 @@ function GitEngineBanner() {
   if (notifPref === 'manual') return null
   const pending = trackedBackends.filter(t => {
     const g = trackerResults[t.id]?.git
-    return t.kind === 'git' && g?.updateAvailable && !dismissed[`${t.id}@${g.latestTag}`]
+    return t.kind === 'git' && g?.updateAvailable && !dismissed[`${t.id}@${g.latestTag ?? g.latestCommit}`]
   })
   if (pending.length === 0) return null
 
@@ -134,18 +135,18 @@ function GitEngineBanner() {
           <div className="update-banner" key={t.id}>
             {busy[t.id] || engineUpdating[t.id] ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
             <span>
-              <strong>{t.name} {g.latestTag}</strong> is available (installed {g.localVersion}) |{' '}
+              <strong>{t.name} {g.latestTag ?? g.latestCommit?.slice(0, 7)}</strong> is available (installed {g.localVersion}) |{' '}
               <button onClick={() => window.api.openExternal(trackerResults[t.id]!.url)}>View release</button>
               {' '}|{' '}
               {busy[t.id] || engineUpdating[t.id] ? <span style={{ opacity: 0.8 }}>Updating...</span> : (
-                <button onClick={() => update(t.id)} title="git fetch and fast-forward to the upstream branch">
+                <button onClick={() => update(t.id)} title="Pull the upstream branch (and rebuild, for an engine with install steps)">
                   <RefreshCw size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
                   Update
                 </button>
               )}
               {error[t.id] && <span style={{ color: 'var(--danger)', marginLeft: 8 }}>{error[t.id]}</span>}
             </span>
-            <button className="dismiss" onClick={() => setDismissed(d => ({ ...d, [`${t.id}@${g.latestTag}`]: true }))} title="Dismiss">
+            <button className="dismiss" onClick={() => setDismissed(d => ({ ...d, [`${t.id}@${g.latestTag ?? g.latestCommit}`]: true }))} title="Dismiss">
               <X size={14} />
             </button>
           </div>

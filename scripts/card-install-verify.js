@@ -99,6 +99,30 @@ async function main() {
   r = await Inst.installCardEngine(card, rootDir, hooks, { cloneUrl: repo, platform: 'linux' })
   check('a second run updates the clone', r.ok && /two/.test(fs.readFileSync(path.join(dest, 'run.sh'), 'utf-8')), r.error)
 
+  // ----- source.perOs: a clone for each OS -----
+  check('source.perOs is accepted', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine', perOs: true } }).card?.source?.perOs === true)
+  check('source.perOs must be true or false', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine', perOs: 'yes' } }).errors.some(e => /perOs/.test(e)))
+  check('without perOs the key is absent from the card', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine' } }).card?.source?.perOs === undefined)
+  const dual = Card.validateEngineCard({ ...base, id: 'dual', engine: { folder: 'Dual' }, source: { repo: 'owner/engine', branch: 'main', perOs: true },
+    install: { steps: [{ run: [node, '-e', "require('fs').writeFileSync('built.txt', 'ok')"] }] } }).card
+  const forkDir = path.join(rootDir, 'Dual')
+  const first = path.join(forkDir, 'engine')
+  r = await Inst.installCardEngine(dual, rootDir, hooks, { cloneUrl: repo, platform: 'linux', instance: { dest: first } })
+  check('per OS: the first install is a plain clone where the caller says', r.ok && fs.existsSync(path.join(first, 'built.txt')) && r.path === first, r.error)
+  const second = path.join(forkDir, 'engine-windows')
+  lines.length = 0
+  r = await Inst.installCardEngine(dual, rootDir, hooks, { platform: 'linux', pull: false, instance: { dest: second, copyFrom: first } })
+  check('per OS: another OS\'s clone is made from the first, without fetching', r.ok && fs.existsSync(path.join(second, 'run.sh')) && lines.some(l => /Copying the clone/.test(l)), r.error)
+  check('per OS: what the first one built does not come over, the steps build it again', fs.existsSync(path.join(second, 'built.txt')) && fs.readFileSync(path.join(second, 'built.txt'), 'utf-8') === 'ok')
+  fs.rmSync(path.join(first, 'built.txt'))
+  fs.writeFileSync(path.join(first, 'untracked-leftover.txt'), 'x')
+  const third = path.join(forkDir, 'engine-macos')
+  r = await Inst.installCardEngine(dual, rootDir, hooks, { platform: 'linux', pull: false, instance: { dest: third, copyFrom: first } })
+  check('per OS: files git does not track are not copied', r.ok && !fs.existsSync(path.join(third, 'untracked-leftover.txt')), r.error)
+  check('per OS: the first clone is left alone', fs.existsSync(path.join(first, 'untracked-leftover.txt')))
+  r = await Inst.installCardEngine(dual, rootDir, hooks, { platform: 'linux', pull: false, instance: { dest: path.join(forkDir, 'broken'), copyFrom: path.join(tmp, 'nowhere') } })
+  check('per OS: a copy that fails is an error and leaves no folder', !r.ok && /copy/i.test(r.error) && !fs.existsSync(path.join(forkDir, 'broken')), r.error)
+
   const failing = Card.validateEngineCard({ ...base, id: 'bad', engine: { folder: 'Bad' }, install: { steps: [{ run: [node, '-e', 'process.exit(3)'] }, { run: [node, '-e', "require('fs').writeFileSync('after.txt','x')"] }] } }).card
   r = await Inst.installCardEngine(failing, rootDir, hooks, { platform: 'linux' })
   check('a failing step stops the install and names the step', !r.ok && /Step 1/.test(r.error) && !fs.existsSync(path.join(rootDir, 'Bad', 'local', 'after.txt')), r.error)
