@@ -102,6 +102,7 @@ export default function EngineCardsSection() {
                   <div style={{ fontWeight: 600, fontSize: 13 }}>
                     {c.label}
                     <span className="version-badge" style={{ marginLeft: 8 }}>{c.source}</span>
+                    {c.native && <span className="version-badge" style={{ marginLeft: 6 }} title={c.native}>native</span>}
                     {c.replaces && <span className="version-badge" style={{ marginLeft: 6 }}>replaces built-in</span>}
                     {platformLabel && <span className="version-badge" style={{ marginLeft: 6 }} title="The systems this engine runs on">{platformLabel}</span>}
                   </div>
@@ -111,7 +112,9 @@ export default function EngineCardsSection() {
                     </div>
                   ) : c.valid ? (
                     <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                      {unsupported
+                      {c.native
+                        ? `Built into XLM Studio${installed > 0 ? `, ${installed} installed` : ''}. ${c.paramCount} parameters are read from this card.`
+                        : unsupported
                         ? `Not available on this system: it runs on ${platformLabel?.replace(/ only$/, '')} only.`
                         : installed > 0
                         ? `${installed} installed`
@@ -147,7 +150,7 @@ export default function EngineCardsSection() {
                       <ScanSearch size={14} /> Check parameters
                     </button>
                   )}
-                  {c.valid && c.kind === 'engine' && (
+                  {c.valid && c.kind === 'engine' && !c.native && (
                     <button type="button" className="btn btn-ghost" onClick={() => window.api.openEngineFolder(c.id)}>
                       <FolderOpen size={14} /> Open engine folder
                     </button>

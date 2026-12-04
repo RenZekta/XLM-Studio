@@ -67,6 +67,23 @@ produces.
 - A tracker entry that comes from a card follows the card and cannot be removed
   by hand: remove the card instead. Builds already installed stay on disk.
 
+## The cards of the built-in engines
+
+llama.cpp and Strata are built into XLM Studio, and each has a card too, in
+`resources/engine-cards/` (`llama.cpp.json`, `strata.json`; copied into this
+skill's `examples/` as `native-*.json`). They are the same format as yours, with
+one extra key, `native`, which says what the app does itself for that engine
+(installing, updating, picking a build, starting it, VRAM estimates, presets)
+because no card can describe it. The app reads the engine's **parameter list**
+from its card. A fork card extends the llama.cpp card: it adds parameters to that
+list, and one the list already has is ignored. Only the cards shipped with the
+app may use `native` or a built-in id; a card of yours with either is refused.
+
+Use them as the reference for how a good card reads: groups with icons, short
+labels, descriptions that say what the value does and which values are valid,
+placeholders for text fields, `aliases` and `env` where the engine has them.
+They are large; read one group, not the file.
+
 ## Engine cards
 
 ### What an engine must be

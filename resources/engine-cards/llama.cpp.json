@@ -1,0 +1,2068 @@
+{
+  "cardVersion": 1,
+  "id": "llama.cpp",
+  "label": "llama.cpp",
+  "description": "Runs GGUF models with llama-server from llama.cpp or one of its forks.",
+  "native": "Built into XLM Studio, so this is not a card engine and nothing here installs or starts it: the app downloads releases per GPU backend or builds from source, updates them, picks the build, starts llama-server, estimates VRAM and handles GPU layers, auto-fit, the Quick and FULL AUTO presets, slot checkpoints and the sampling parameters itself. What the app reads from this card is the parameter list. A fork card (\"extends\": \"llama.cpp\") adds parameters to it. Read it as a reference for writing a card: the groups, labels, descriptions and placeholders are the style to match, and \"launch\" shows what the app does as a card would say it.",
+  "engine": {
+    "folder": "llama.cpp"
+  },
+  "launch": {
+    "file": {
+      "windows": "llama-server.exe",
+      "default": "llama-server"
+    },
+    "argv": [
+      "--model",
+      "{model}",
+      "--port",
+      "{port}",
+      [
+        "--host",
+        "{host}"
+      ],
+      [
+        "--api-key",
+        "{apiKey}"
+      ],
+      "{params}"
+    ],
+    "ready": {
+      "http": "/health"
+    }
+  },
+  "params": {
+    "categories": [
+      {
+        "name": "Model",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--model",
+            "short": "-m",
+            "label": "Model Path",
+            "description": "Model path to load",
+            "type": "string",
+            "placeholder": "/path/to/model.gguf",
+            "env": "LLAMA_ARG_MODEL"
+          },
+          {
+            "arg": "--model-url",
+            "short": "-mu",
+            "label": "Model URL",
+            "description": "Model download URL",
+            "type": "string",
+            "placeholder": "https://...",
+            "env": "LLAMA_ARG_MODEL_URL"
+          },
+          {
+            "arg": "--hf-repo",
+            "aliases": [
+              "-hfr"
+            ],
+            "short": "-hf",
+            "label": "HuggingFace Repo",
+            "description": "HuggingFace model repo (user/model[:quant])",
+            "type": "string",
+            "placeholder": "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
+            "env": "LLAMA_ARG_HF_REPO"
+          },
+          {
+            "arg": "--hf-file",
+            "short": "-hff",
+            "label": "HuggingFace File",
+            "description": "HuggingFace model file override",
+            "type": "string",
+            "placeholder": "model.gguf",
+            "env": "LLAMA_ARG_HF_FILE"
+          },
+          {
+            "arg": "--hf-token",
+            "short": "-hft",
+            "label": "HuggingFace Token",
+            "description": "HuggingFace access token",
+            "type": "string",
+            "placeholder": "hf_...",
+            "env": "HF_TOKEN"
+          },
+          {
+            "arg": "--ctx-size",
+            "short": "-c",
+            "label": "Context Size",
+            "description": "Size of the prompt context (0 = from model)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 131072,
+            "env": "LLAMA_ARG_CTX_SIZE"
+          },
+          {
+            "arg": "--n-predict",
+            "aliases": [
+              "--predict"
+            ],
+            "short": "-n",
+            "label": "Max Tokens to Predict",
+            "description": "Number of tokens to predict (-1 = infinity)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 65536,
+            "env": "LLAMA_ARG_N_PREDICT"
+          },
+          {
+            "arg": "--lora",
+            "label": "LoRA Adapter",
+            "description": "Path to LoRA adapter",
+            "type": "string",
+            "placeholder": "/path/to/lora.gguf"
+          },
+          {
+            "arg": "--mmproj",
+            "short": "-mm",
+            "label": "Multimodal Projector",
+            "description": "Path to multimodal projector file",
+            "type": "string",
+            "placeholder": "/path/to/mmproj.gguf",
+            "env": "LLAMA_ARG_MMPROJ"
+          },
+          {
+            "arg": "--mmproj-device",
+            "aliases": [
+              "-mmdev"
+            ],
+            "label": "Projector Device",
+            "description": "Device that runs the multimodal projector, as a name from --list-devices (needs the projector on the GPU, not in RAM)",
+            "type": "string",
+            "placeholder": "CUDA1"
+          },
+          {
+            "arg": "--chat-template-file",
+            "label": "Chat Template File",
+            "description": "Path to a Jinja chat template file, read when the model starts (an alternative to typing the template)",
+            "type": "string",
+            "placeholder": "/path/to/template.jinja",
+            "env": "LLAMA_ARG_CHAT_TEMPLATE_FILE"
+          },
+          {
+            "arg": "--lora-scaled",
+            "label": "LoRA Adapter (scaled)",
+            "description": "LoRA adapters with their own scale, as FNAME:SCALE pairs separated by commas",
+            "type": "string",
+            "placeholder": "/path/a.gguf:0.5,/path/b.gguf:1.0"
+          },
+          {
+            "arg": "--lora-init-without-apply",
+            "label": "Load LoRA Without Applying",
+            "description": "Load the LoRA adapters but leave them off until they are applied through POST /lora-adapters",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--control-vector",
+            "label": "Control Vector",
+            "description": "Control vector file to add; separate several with commas",
+            "type": "string",
+            "placeholder": "/path/to/vector.gguf"
+          },
+          {
+            "arg": "--control-vector-scaled",
+            "label": "Control Vector (scaled)",
+            "description": "Control vectors with their own scale, as FNAME:SCALE pairs separated by commas",
+            "type": "string",
+            "placeholder": "/path/vector.gguf:0.8"
+          },
+          {
+            "arg": "--image-min-tokens",
+            "label": "Image Min Tokens",
+            "description": "Minimum tokens each image can take. Only for vision models with dynamic resolution (-1 = from the model)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 65536,
+            "env": "LLAMA_ARG_IMAGE_MIN_TOKENS"
+          },
+          {
+            "arg": "--image-max-tokens",
+            "label": "Image Max Tokens",
+            "description": "Maximum tokens each image can take. Only for vision models with dynamic resolution (-1 = from the model)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 65536,
+            "env": "LLAMA_ARG_IMAGE_MAX_TOKENS"
+          },
+          {
+            "arg": "--mtmd-batch-max-tokens",
+            "label": "Image Tokens Per Batch",
+            "description": "Maximum image tokens per batch when encoding images",
+            "type": "number",
+            "default": 1024,
+            "min": 1,
+            "max": 65536,
+            "env": "LLAMA_ARG_MTMD_BATCH_MAX_TOKENS"
+          },
+          {
+            "arg": "--video-fps",
+            "label": "Video Frame Rate",
+            "description": "Frames per second sampled from videos",
+            "type": "number",
+            "default": 4,
+            "min": 0.1,
+            "max": 60,
+            "env": "LLAMA_ARG_VIDEO_FPS"
+          },
+          {
+            "arg": "--video-timestamp-interval",
+            "label": "Video Timestamp Interval (ms)",
+            "description": "Interval in milliseconds between the text timestamps added to video frames",
+            "type": "number",
+            "default": 5000,
+            "min": 1,
+            "max": 600000,
+            "env": "LLAMA_ARG_VIDEO_TIMESTAMP_INTERVAL"
+          },
+          {
+            "arg": "--video-ffmpeg-dir",
+            "label": "FFmpeg Folder",
+            "description": "Folder holding ffmpeg and ffprobe for video input (default: search the PATH)",
+            "type": "string",
+            "placeholder": "/path/to/ffmpeg/bin",
+            "env": "LLAMA_ARG_VIDEO_FFMPEG_DIR"
+          },
+          {
+            "arg": "--spm-infill",
+            "label": "SPM Infill Pattern",
+            "description": "Use the Suffix/Prefix/Middle pattern for infill instead of Prefix/Suffix/Middle, which some models prefer.",
+            "type": "boolean",
+            "default": false
+          }
+        ]
+      },
+      {
+        "name": "Performance",
+        "icon": "Cpu",
+        "commands": [
+          {
+            "arg": "--threads",
+            "short": "-t",
+            "label": "CPU Threads",
+            "description": "Number of CPU threads for generation (-1 = auto)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 256,
+            "env": "LLAMA_ARG_THREADS"
+          },
+          {
+            "arg": "--threads-batch",
+            "short": "-tb",
+            "label": "Batch Threads",
+            "description": "Threads for batch/prompt processing (default: same as --threads)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 256
+          },
+          {
+            "arg": "--batch-size",
+            "short": "-b",
+            "label": "Batch Size",
+            "description": "Logical maximum batch size",
+            "type": "number",
+            "default": 2048,
+            "min": 1,
+            "max": 65536,
+            "env": "LLAMA_ARG_BATCH"
+          },
+          {
+            "arg": "--ubatch-size",
+            "short": "-ub",
+            "label": "Micro-Batch Size",
+            "description": "Physical maximum batch size",
+            "type": "number",
+            "default": 512,
+            "min": 1,
+            "max": 65536,
+            "env": "LLAMA_ARG_UBATCH"
+          },
+          {
+            "arg": "--parallel",
+            "short": "-np",
+            "label": "Parallel Sequences",
+            "description": "Number of parallel sequences to decode",
+            "type": "number",
+            "default": 1,
+            "min": 1,
+            "max": 64,
+            "env": "LLAMA_ARG_N_PARALLEL"
+          },
+          {
+            "arg": "--keep",
+            "label": "Keep Tokens",
+            "description": "Tokens to keep from initial prompt (-1 = all)",
+            "type": "number",
+            "default": 0,
+            "min": -1,
+            "max": 65536
+          },
+          {
+            "arg": "--load-mode",
+            "short": "-lm",
+            "label": "Model Load Mode",
+            "description": "How the model file is loaded into memory. 'auto' (default): mmap, unless the device doesn't support it. 'none': no special loading mode. 'mmap': memory-map the file (if disabled, slower load but may reduce page-outs when not also using mlock). 'mlock': force the system to keep the model in RAM rather than swapping or compressing it. 'mmap+mlock': memory-map AND lock the mapped pages in RAM. 'dio': use DirectIO if available.",
+            "type": "select",
+            "options": [
+              "auto",
+              "none",
+              "mmap",
+              "mlock",
+              "mmap+mlock",
+              "dio"
+            ],
+            "default": "auto",
+            "requireValue": true,
+            "env": "LLAMA_ARG_LOAD_MODE"
+          },
+          {
+            "arg": "--lazy-mode",
+            "short": "-lzm",
+            "label": "Lazy Mode",
+            "description": "On-demand reading of certain tensors, for example per-layer embeddings. 'on': read the rows of such tensors from disk on demand instead of keeping them resident (requires mmap). 'auto': on, but only for tensors larger than 4 GiB. 'off': always keep them resident. Not supported by every backend version, so it's left unset (the flag isn't passed at all) unless explicitly chosen here.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "default": "",
+            "emptyLabel": "Don't emit",
+            "env": "LLAMA_ARG_LAZY_MODE"
+          },
+          {
+            "arg": "--kv-unified",
+            "short": "-kvu",
+            "label": "Unified KV Cache",
+            "description": "Use a single unified KV cache buffer shared across parallel sequences, instead of splitting the context window evenly between them",
+            "type": "boolean",
+            "default": true,
+            "env": "LLAMA_ARG_KV_UNIFIED"
+          },
+          {
+            "arg": "--flash-attn",
+            "short": "-fa",
+            "label": "Flash Attention",
+            "description": "Flash Attention mode",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "default": "auto",
+            "env": "LLAMA_ARG_FLASH_ATTN"
+          },
+          {
+            "arg": "--swa-full",
+            "label": "Full SWA Cache",
+            "description": "Use full-size SWA cache",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_SWA_FULL"
+          },
+          {
+            "arg": "--check-tensors",
+            "label": "Check Tensors",
+            "description": "Check model tensor data for invalid values",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--prio",
+            "label": "Process Priority",
+            "description": "Process/thread priority: low(-1), normal(0), medium(1), high(2), realtime(3)",
+            "type": "select",
+            "options": [
+              "-1",
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "default": "0"
+          },
+          {
+            "arg": "--poll",
+            "label": "Poll Level",
+            "description": "Polling level to wait for work (0-100, 0 = no polling)",
+            "type": "number",
+            "default": 50,
+            "min": 0,
+            "max": 100
+          },
+          {
+            "arg": "--numa",
+            "label": "NUMA Mode",
+            "description": "NUMA optimization type",
+            "type": "select",
+            "options": [
+              "",
+              "distribute",
+              "isolate",
+              "numactl"
+            ],
+            "default": "",
+            "env": "LLAMA_ARG_NUMA"
+          },
+          {
+            "arg": "--cpu-mask",
+            "short": "-C",
+            "label": "CPU Affinity Mask",
+            "description": "CPU affinity mask as a hex number of any length. Complements the matching CPU range. Pins generation threads to those CPUs.",
+            "type": "string",
+            "placeholder": "0xFF"
+          },
+          {
+            "arg": "--cpu-range",
+            "short": "-Cr",
+            "label": "CPU Affinity Range",
+            "description": "Range of CPUs for the generation threads, as lo-hi. Complements the CPU mask",
+            "type": "string",
+            "placeholder": "0-7"
+          },
+          {
+            "arg": "--cpu-strict",
+            "label": "Strict CPU Placement",
+            "description": "Use strict CPU placement for the generation threads",
+            "type": "select",
+            "options": [
+              "0",
+              "1"
+            ]
+          },
+          {
+            "arg": "--cpu-mask-batch",
+            "short": "-Cb",
+            "label": "CPU Affinity Mask (Batch)",
+            "description": "CPU affinity mask as a hex number of any length. Complements the matching CPU range. For batch and prompt processing (default: same as the generation mask).",
+            "type": "string",
+            "placeholder": "0xFF"
+          },
+          {
+            "arg": "--cpu-range-batch",
+            "short": "-Crb",
+            "label": "CPU Affinity Range (Batch)",
+            "description": "Range of CPUs for batch and prompt processing, as lo-hi",
+            "type": "string",
+            "placeholder": "0-7"
+          },
+          {
+            "arg": "--cpu-strict-batch",
+            "label": "Strict CPU Placement (Batch)",
+            "description": "Use strict CPU placement for batch and prompt processing (default: same as generation)",
+            "type": "select",
+            "options": [
+              "0",
+              "1"
+            ]
+          },
+          {
+            "arg": "--prio-batch",
+            "label": "Process Priority (Batch)",
+            "description": "Priority of the batch threads: low(-1), normal(0), medium(1), high(2), realtime(3)",
+            "type": "select",
+            "options": [
+              "-1",
+              "0",
+              "1",
+              "2",
+              "3"
+            ]
+          },
+          {
+            "arg": "--poll-batch",
+            "label": "Poll Level (Batch)",
+            "description": "Polling level for batch threads (0-100, 0 = no polling; default: same as --poll)",
+            "type": "number",
+            "min": 0,
+            "max": 100
+          },
+          {
+            "arg": "--no-host",
+            "label": "Bypass Host Buffer",
+            "description": "Bypass the host buffer so extra device buffers can be used",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_NO_HOST"
+          },
+          {
+            "arg": "--no-warmup",
+            "label": "Skip Warmup",
+            "description": "Skip the warmup run with an empty prompt at start.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--override-tensor",
+            "short": "-ot",
+            "label": "Override Tensor Buffers",
+            "description": "Override where tensors live: tensor name pattern = buffer type, comma separated.",
+            "type": "string",
+            "placeholder": "blk\\.\\d+\\.ffn_.*_exps\\.=CPU",
+            "env": "LLAMA_ARG_OVERRIDE_TENSOR"
+          },
+          {
+            "arg": "--override-kv",
+            "label": "Override Model Metadata",
+            "description": "Advanced: override model metadata by key as KEY=TYPE:VALUE, comma separated. Types: int, float, bool, str.",
+            "type": "string",
+            "placeholder": "tokenizer.ggml.add_bos_token=bool:false"
+          },
+          {
+            "arg": "--fit-target",
+            "short": "-fitt",
+            "label": "Fit Target Margin (MiB)",
+            "description": "Memory margin per device that --fit leaves free, in MiB, comma separated for several devices.",
+            "type": "string",
+            "placeholder": "1024"
+          },
+          {
+            "arg": "--fit-ctx",
+            "short": "-fitc",
+            "label": "Fit Minimum Context",
+            "description": "Smallest context size --fit may choose.",
+            "type": "number",
+            "min": 0,
+            "env": "LLAMA_ARG_FIT_CTX"
+          }
+        ]
+      },
+      {
+        "name": "GPU",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--gpu-layers",
+            "aliases": [
+              "--n-gpu-layers"
+            ],
+            "short": "-ngl",
+            "label": "GPU Layers",
+            "description": "Max layers to store in VRAM ('auto', 'all', or number)",
+            "type": "string",
+            "default": "auto",
+            "placeholder": "auto",
+            "env": "LLAMA_ARG_N_GPU_LAYERS"
+          },
+          {
+            "arg": "--split-mode",
+            "short": "-sm",
+            "label": "Split Mode",
+            "description": "How to split model across multiple GPUs",
+            "type": "select",
+            "options": [
+              "layer",
+              "none",
+              "row",
+              "tensor"
+            ],
+            "default": "layer",
+            "env": "LLAMA_ARG_SPLIT_MODE"
+          },
+          {
+            "arg": "--main-gpu",
+            "short": "-mg",
+            "label": "Main GPU",
+            "description": "Primary GPU index for the model",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 16,
+            "env": "LLAMA_ARG_MAIN_GPU"
+          },
+          {
+            "arg": "--device",
+            "short": "-dev",
+            "label": "Devices",
+            "description": "Comma-separated list of devices for offloading",
+            "type": "string",
+            "placeholder": "CUDA0,CUDA1",
+            "env": "LLAMA_ARG_DEVICE"
+          },
+          {
+            "arg": "--tensor-split",
+            "short": "-ts",
+            "label": "Tensor Split",
+            "description": "Fraction to offload to each GPU (e.g. 3,1)",
+            "type": "string",
+            "placeholder": "3,1",
+            "env": "LLAMA_ARG_TENSOR_SPLIT"
+          },
+          {
+            "arg": "--kv-offload",
+            "short": "-kvo",
+            "label": "KV Cache Offload",
+            "description": "Enable KV cache offloading to GPU",
+            "type": "boolean",
+            "default": true,
+            "env": "LLAMA_ARG_KV_OFFLOAD"
+          },
+          {
+            "arg": "--op-offload",
+            "label": "Op Offload",
+            "description": "Offload host tensor operations to device",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "arg": "--fit",
+            "short": "-fit",
+            "label": "Auto Fit Memory",
+            "description": "Adjust arguments to fit in device memory",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "default": "on",
+            "env": "LLAMA_ARG_FIT"
+          },
+          {
+            "arg": "--cpu-moe",
+            "short": "-cmoe",
+            "label": "CPU MoE",
+            "description": "Keep all MoE weights in CPU",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_CPU_MOE"
+          },
+          {
+            "arg": "--n-cpu-moe",
+            "short": "-ncmoe",
+            "label": "Force MoE Weights onto CPU Layers",
+            "description": "Keep the MoE weights of the first N layers in CPU",
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 256,
+            "env": "LLAMA_ARG_N_CPU_MOE"
+          }
+        ]
+      },
+      {
+        "name": "KV Cache",
+        "icon": "Database",
+        "commands": [
+          {
+            "arg": "--cache-type-k",
+            "short": "-ctk",
+            "label": "KV Cache Type (K)",
+            "description": "KV cache data type for Keys",
+            "type": "select",
+            "options": [
+              "f16",
+              "f32",
+              "bf16",
+              "f8_e4m3",
+              "q8_0",
+              "q4_0",
+              "q4_1",
+              "iq4_nl",
+              "q5_0",
+              "q5_1"
+            ],
+            "default": "f16",
+            "requireValue": true,
+            "env": "LLAMA_ARG_CACHE_TYPE_K"
+          },
+          {
+            "arg": "--cache-type-v",
+            "short": "-ctv",
+            "label": "KV Cache Type (V)",
+            "description": "KV cache data type for Values",
+            "type": "select",
+            "options": [
+              "f16",
+              "f32",
+              "bf16",
+              "f8_e4m3",
+              "q8_0",
+              "q4_0",
+              "q4_1",
+              "iq4_nl",
+              "q5_0",
+              "q5_1"
+            ],
+            "default": "f16",
+            "requireValue": true,
+            "env": "LLAMA_ARG_CACHE_TYPE_V"
+          },
+          {
+            "arg": "--repack",
+            "label": "Weight Repacking",
+            "description": "Enable weight repacking for performance",
+            "type": "boolean",
+            "default": true,
+            "env": "LLAMA_ARG_REPACK"
+          },
+          {
+            "arg": "--kv-unified-per-slot",
+            "label": "Context per Slot (unified KV)",
+            "description": "Context limit per parallel slot. When set without --ctx-size the shared KV pool is sized to parallel slots times this value.",
+            "type": "number",
+            "min": 0,
+            "env": "LLAMA_ARG_KV_UNIFIED_PER_SLOT"
+          }
+        ]
+      },
+      {
+        "name": "Sampling",
+        "icon": "Sliders",
+        "commands": [
+          {
+            "arg": "--temperature",
+            "aliases": [
+              "--temp"
+            ],
+            "label": "Temperature",
+            "description": "Sampling temperature (higher = more creative)",
+            "type": "number",
+            "default": 0.8,
+            "min": 0,
+            "max": 2,
+            "env": ""
+          },
+          {
+            "arg": "--top-k",
+            "label": "Top-K",
+            "description": "Top-K sampling (0 = disabled)",
+            "type": "number",
+            "default": 40,
+            "min": 0,
+            "max": 1000,
+            "env": "LLAMA_ARG_TOP_K"
+          },
+          {
+            "arg": "--top-p",
+            "label": "Top-P",
+            "description": "Top-P nucleus sampling (1.0 = disabled)",
+            "type": "number",
+            "default": 0.95,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--min-p",
+            "label": "Min-P",
+            "description": "Min-P sampling (0.0 = disabled)",
+            "type": "number",
+            "default": 0.05,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--seed",
+            "short": "-s",
+            "label": "Seed",
+            "description": "RNG seed (-1 = random)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 2147483647
+          },
+          {
+            "arg": "--repeat-penalty",
+            "label": "Repeat Penalty",
+            "description": "Penalize repetition (1.0 = disabled)",
+            "type": "number",
+            "default": 1.0,
+            "min": 0,
+            "max": 2
+          },
+          {
+            "arg": "--repeat-last-n",
+            "label": "Repeat Last N",
+            "description": "Tokens to consider for repeat penalty (-1 = ctx)",
+            "type": "number",
+            "default": 64,
+            "min": -1,
+            "max": 65536
+          },
+          {
+            "arg": "--presence-penalty",
+            "label": "Presence Penalty",
+            "description": "Presence penalty (0.0 = disabled)",
+            "type": "number",
+            "default": 0.0,
+            "min": 0,
+            "max": 2
+          },
+          {
+            "arg": "--frequency-penalty",
+            "label": "Frequency Penalty",
+            "description": "Frequency penalty (0.0 = disabled)",
+            "type": "number",
+            "default": 0.0,
+            "min": 0,
+            "max": 2
+          },
+          {
+            "arg": "--dynatemp-range",
+            "label": "Dynamic Temp Range",
+            "description": "Dynamic temperature range (0.0 = disabled)",
+            "type": "number",
+            "default": 0.0,
+            "min": 0,
+            "max": 2
+          },
+          {
+            "arg": "--dynatemp-exp",
+            "label": "Dynamic Temp Exponent",
+            "description": "Dynamic temperature exponent",
+            "type": "number",
+            "default": 1.0,
+            "min": 0,
+            "max": 4
+          },
+          {
+            "arg": "--mirostat",
+            "label": "Mirostat",
+            "description": "Mirostat sampling mode (0=off, 1=v1, 2=v2)",
+            "type": "select",
+            "options": [
+              "0",
+              "1",
+              "2"
+            ],
+            "default": "0"
+          },
+          {
+            "arg": "--mirostat-lr",
+            "label": "Mirostat LR (eta)",
+            "description": "Mirostat learning rate",
+            "type": "number",
+            "default": 0.1,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--mirostat-ent",
+            "label": "Mirostat Entropy (tau)",
+            "description": "Mirostat target entropy",
+            "type": "number",
+            "default": 5.0,
+            "min": 0,
+            "max": 10
+          },
+          {
+            "arg": "--xtc-probability",
+            "label": "XTC Probability",
+            "description": "XTC sampling probability (0.0 = disabled)",
+            "type": "number",
+            "default": 0.0,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--xtc-threshold",
+            "label": "XTC Threshold",
+            "description": "XTC sampling threshold",
+            "type": "number",
+            "default": 0.1,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--dry-multiplier",
+            "label": "DRY Multiplier",
+            "description": "DRY sampling multiplier (0.0 = disabled)",
+            "type": "number",
+            "default": 0.0,
+            "min": 0,
+            "max": 4
+          },
+          {
+            "arg": "--dry-base",
+            "label": "DRY Base",
+            "description": "DRY sampling base value",
+            "type": "number",
+            "default": 1.75,
+            "min": 1,
+            "max": 4
+          },
+          {
+            "arg": "--ignore-eos",
+            "label": "Ignore EOS",
+            "description": "Ignore end-of-stream token and keep generating",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--samplers",
+            "label": "Sampler Pipeline",
+            "description": "Sampler order separated by ';'",
+            "type": "text",
+            "default": "penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature",
+            "placeholder": "penalties;dry;top_k;top_p;temperature"
+          },
+          {
+            "arg": "--grammar",
+            "label": "Grammar (BNF)",
+            "description": "BNF-like grammar to constrain output",
+            "type": "text",
+            "placeholder": "root ::= ..."
+          },
+          {
+            "arg": "--json-schema",
+            "short": "-j",
+            "label": "JSON Schema",
+            "description": "JSON schema to constrain output",
+            "type": "text",
+            "placeholder": "{}"
+          },
+          {
+            "arg": "--top-nsigma",
+            "aliases": [
+              "--top-n-sigma"
+            ],
+            "label": "Top-n-sigma",
+            "description": "Top-n-sigma sampling: keep tokens within n standard deviations of the top logit (-1 = disabled)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 10
+          },
+          {
+            "arg": "--typical",
+            "aliases": [
+              "--typical-p"
+            ],
+            "label": "Typical P",
+            "description": "Locally typical sampling, parameter p (1.0 = disabled)",
+            "type": "number",
+            "default": 1,
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--dry-allowed-length",
+            "label": "DRY Allowed Length",
+            "description": "Repetitions up to this length are not penalized by DRY sampling",
+            "type": "number",
+            "default": 2,
+            "min": 0,
+            "max": 64
+          },
+          {
+            "arg": "--dry-penalty-last-n",
+            "label": "DRY Penalty Last N",
+            "description": "How many recent tokens DRY scans for repetitions (-1 = the context size, 0 = disabled)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 131072
+          },
+          {
+            "arg": "--dry-sequence-breaker",
+            "label": "DRY Sequence Breaker",
+            "description": "Sequence breaker for DRY sampling; the first one replaces the default breakers. Use none for no breakers",
+            "type": "string",
+            "placeholder": "none"
+          },
+          {
+            "arg": "--adaptive-target",
+            "label": "Adaptive-P Target",
+            "description": "Adaptive-p sampling: select tokens near this probability (0.0-1.0; negative = disabled)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 1
+          },
+          {
+            "arg": "--adaptive-decay",
+            "label": "Adaptive-P Decay",
+            "description": "Adaptive-p decay for target adaptation. Lower is more reactive, higher is more stable (0.0-0.99)",
+            "type": "number",
+            "default": 0.9,
+            "min": 0,
+            "max": 0.99
+          },
+          {
+            "arg": "--logit-bias",
+            "short": "-l",
+            "label": "Logit Bias",
+            "description": "Change how likely a token is, as TOKEN_ID+BIAS or TOKEN_ID-BIAS, e.g. 15043+1",
+            "type": "string",
+            "placeholder": "15043+1"
+          },
+          {
+            "arg": "--grammar-file",
+            "label": "Grammar File",
+            "description": "File with a GBNF grammar that constrains generation",
+            "type": "string",
+            "placeholder": "/path/to/grammar.gbnf"
+          },
+          {
+            "arg": "--json-schema-file",
+            "short": "-jf",
+            "label": "JSON Schema File",
+            "description": "File with a JSON schema that constrains generation",
+            "type": "string",
+            "placeholder": "/path/to/schema.json"
+          },
+          {
+            "arg": "--backend-sampling",
+            "short": "-bs",
+            "label": "Backend Sampling",
+            "description": "Run sampling on the backend (experimental)",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_BACKEND_SAMPLING"
+          }
+        ]
+      },
+      {
+        "name": "RoPE / YaRN",
+        "icon": "Wind",
+        "commands": [
+          {
+            "arg": "--rope-scaling",
+            "label": "RoPE Scaling",
+            "description": "RoPE frequency scaling method",
+            "type": "select",
+            "options": [
+              "",
+              "none",
+              "linear",
+              "yarn"
+            ],
+            "default": "",
+            "env": "LLAMA_ARG_ROPE_SCALING_TYPE"
+          },
+          {
+            "arg": "--rope-scale",
+            "label": "RoPE Scale",
+            "description": "RoPE context scaling factor",
+            "type": "number",
+            "default": 1.0,
+            "min": 0.1,
+            "max": 32,
+            "env": "LLAMA_ARG_ROPE_SCALE"
+          },
+          {
+            "arg": "--rope-freq-base",
+            "label": "RoPE Freq Base",
+            "description": "RoPE base frequency for NTK-aware scaling",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 10000000,
+            "env": "LLAMA_ARG_ROPE_FREQ_BASE"
+          },
+          {
+            "arg": "--rope-freq-scale",
+            "label": "RoPE Freq Scale",
+            "description": "RoPE frequency scaling factor (1/N)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "env": "LLAMA_ARG_ROPE_FREQ_SCALE"
+          },
+          {
+            "arg": "--yarn-orig-ctx",
+            "label": "YaRN Original Context",
+            "description": "YaRN original context size (0 = model default)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 131072,
+            "env": "LLAMA_ARG_YARN_ORIG_CTX"
+          },
+          {
+            "arg": "--yarn-ext-factor",
+            "label": "YaRN Ext Factor",
+            "description": "YaRN extrapolation mix factor (0.0 = full interpolation)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 2,
+            "env": "LLAMA_ARG_YARN_EXT_FACTOR"
+          },
+          {
+            "arg": "--yarn-attn-factor",
+            "label": "YaRN Attn Factor",
+            "description": "YaRN attention magnitude scale",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 4,
+            "env": "LLAMA_ARG_YARN_ATTN_FACTOR"
+          },
+          {
+            "arg": "--yarn-beta-slow",
+            "label": "YaRN Beta Slow",
+            "description": "YaRN high correction dim (alpha)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 128,
+            "env": "LLAMA_ARG_YARN_BETA_SLOW"
+          },
+          {
+            "arg": "--yarn-beta-fast",
+            "label": "YaRN Beta Fast",
+            "description": "YaRN low correction dim (beta)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 128,
+            "env": "LLAMA_ARG_YARN_BETA_FAST"
+          }
+        ]
+      },
+      {
+        "name": "Server",
+        "icon": "Server",
+        "commands": [
+          {
+            "arg": "--port",
+            "label": "Server Port",
+            "description": "Port the server listens on",
+            "type": "number",
+            "default": 8080,
+            "min": 1024,
+            "max": 65535,
+            "env": "LLAMA_ARG_PORT"
+          },
+          {
+            "arg": "--host",
+            "label": "Server Host",
+            "description": "Host address to bind",
+            "type": "string",
+            "default": "127.0.0.1",
+            "placeholder": "127.0.0.1",
+            "env": "LLAMA_ARG_HOST"
+          },
+          {
+            "arg": "--api-key",
+            "label": "API Key",
+            "description": "API key required for all requests (set to enable authentication)",
+            "type": "string",
+            "placeholder": "sk-...",
+            "env": "LLAMA_API_KEY"
+          },
+          {
+            "arg": "--chat-template",
+            "label": "Chat Template",
+            "description": "Custom Jinja chat template name or path",
+            "type": "string",
+            "placeholder": "llama3",
+            "env": "LLAMA_ARG_CHAT_TEMPLATE"
+          },
+          {
+            "arg": "--system-prompt",
+            "short": "-sys",
+            "label": "System Prompt",
+            "description": "System prompt to use with model",
+            "type": "text",
+            "placeholder": "You are a helpful assistant."
+          },
+          {
+            "arg": "--jinja",
+            "label": "Use Jinja Templating",
+            "description": "Enable Jinja template engine for chat",
+            "type": "boolean",
+            "default": true,
+            "env": "LLAMA_ARG_JINJA"
+          },
+          {
+            "arg": "--reasoning-preserve",
+            "label": "Preserve Reasoning",
+            "description": "Preserve previous turns' reasoning/thinking content across multi-turn chat, when the chat template supports re-injecting it",
+            "type": "boolean",
+            "default": true,
+            "env": "LLAMA_ARG_REASONING_PRESERVE"
+          },
+          {
+            "arg": "--reasoning-format",
+            "label": "Reasoning Format",
+            "description": "Format for model reasoning output",
+            "type": "select",
+            "options": [
+              "auto",
+              "none",
+              "deepseek",
+              "deepseek-legacy"
+            ],
+            "default": "auto",
+            "env": "LLAMA_ARG_THINK"
+          },
+          {
+            "arg": "--reasoning",
+            "short": "-rea",
+            "label": "Reasoning Mode",
+            "description": "Enable reasoning/thinking in chat",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "default": "auto",
+            "env": "LLAMA_ARG_REASONING"
+          },
+          {
+            "arg": "--reasoning-budget",
+            "label": "Reasoning Budget (tokens)",
+            "description": "Token budget for thinking (-1 = unlimited)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 65536,
+            "env": "LLAMA_ARG_THINK_BUDGET"
+          },
+          {
+            "arg": "--timeout",
+            "short": "-to",
+            "label": "Server Timeout (s)",
+            "description": "Server read and write timeout in seconds",
+            "type": "number",
+            "default": 3600,
+            "min": 1,
+            "max": 86400,
+            "env": "LLAMA_ARG_TIMEOUT"
+          },
+          {
+            "arg": "--sse-ping-interval",
+            "label": "SSE Ping Interval (s)",
+            "description": "Interval between server-sent-event pings in seconds (-1 = disabled)",
+            "type": "number",
+            "default": 30,
+            "min": -1,
+            "max": 3600,
+            "env": "LLAMA_ARG_SSE_PING_INTERVAL"
+          },
+          {
+            "arg": "--threads-http",
+            "label": "HTTP Threads",
+            "description": "Threads that handle HTTP requests (-1 = auto)",
+            "type": "number",
+            "default": -1,
+            "min": -1,
+            "max": 256,
+            "env": "LLAMA_ARG_THREADS_HTTP"
+          },
+          {
+            "arg": "--reuse-port",
+            "label": "Reuse Port",
+            "description": "Let several sockets bind to the same port",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_REUSE_PORT"
+          },
+          {
+            "arg": "--path",
+            "label": "Static Files Path",
+            "description": "Folder to serve static files from, in place of the built-in web UI",
+            "type": "string",
+            "placeholder": "/path/to/public",
+            "env": "LLAMA_ARG_STATIC_PATH"
+          },
+          {
+            "arg": "--cors-origins",
+            "label": "CORS Origins",
+            "description": "Comma-separated list of allowed origins. The value localhost allows only same-origin and loopback requests",
+            "type": "string",
+            "placeholder": "*",
+            "env": "LLAMA_ARG_CORS_ORIGINS"
+          },
+          {
+            "arg": "--cors-methods",
+            "label": "CORS Methods",
+            "description": "Comma-separated list of allowed CORS methods",
+            "type": "string",
+            "placeholder": "GET, POST, DELETE, OPTIONS",
+            "env": "LLAMA_ARG_CORS_METHODS"
+          },
+          {
+            "arg": "--cors-headers",
+            "label": "CORS Headers",
+            "description": "Comma-separated list of allowed CORS headers",
+            "type": "string",
+            "placeholder": "*",
+            "env": "LLAMA_ARG_CORS_HEADERS"
+          },
+          {
+            "arg": "--ui-config",
+            "aliases": [
+              "--webui-config"
+            ],
+            "label": "Web UI Settings (JSON)",
+            "description": "JSON object with default settings for the web UI, overriding its defaults",
+            "type": "text",
+            "placeholder": "{\"showThoughtInProgress\": true}",
+            "env": "LLAMA_ARG_UI_CONFIG"
+          },
+          {
+            "arg": "--ui-config-file",
+            "aliases": [
+              "--webui-config-file"
+            ],
+            "label": "Web UI Settings File",
+            "description": "JSON file with default settings for the web UI",
+            "type": "string",
+            "placeholder": "/path/to/ui-config.json",
+            "env": "LLAMA_ARG_UI_CONFIG_FILE"
+          },
+          {
+            "arg": "--ui-mcp-proxy",
+            "aliases": [
+              "--webui-mcp-proxy"
+            ],
+            "label": "Web UI MCP Proxy",
+            "description": "Experimental: let the web UI reach public MCP servers that send no CORS headers",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_UI_MCP_PROXY"
+          },
+          {
+            "arg": "--props",
+            "label": "Writable Props Endpoint",
+            "description": "Allow changing global properties with POST /props",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_ENDPOINT_PROPS"
+          },
+          {
+            "arg": "--tags",
+            "label": "Model Tags",
+            "description": "Comma-separated model tags, informational only",
+            "type": "string",
+            "env": "LLAMA_ARG_TAGS"
+          },
+          {
+            "arg": "--tools",
+            "label": "Built-in Tools",
+            "description": "Experimental: comma-separated built-in tools for AI agents. Do not enable in untrusted environments",
+            "type": "string",
+            "placeholder": "all",
+            "env": "LLAMA_ARG_TOOLS"
+          },
+          {
+            "arg": "--tools-runtime",
+            "label": "Tools Runtime",
+            "description": "Experimental: run the tools in a separate runtime instead of on the host",
+            "type": "string",
+            "env": "LLAMA_ARG_TOOLS_RUNTIME"
+          },
+          {
+            "arg": "--mcp-servers-config",
+            "label": "MCP Servers File",
+            "description": "Experimental: JSON file with MCP server definitions (Cursor format). Do not enable in untrusted environments",
+            "type": "string",
+            "placeholder": "/path/to/mcp.json",
+            "env": "LLAMA_ARG_MCP_SERVERS_CONFIG"
+          },
+          {
+            "arg": "--mcp-servers-json",
+            "label": "MCP Servers (JSON)",
+            "description": "Experimental: MCP server definitions as JSON (Cursor format). Do not enable in untrusted environments",
+            "type": "text",
+            "env": "LLAMA_ARG_MCP_SERVERS_JSON"
+          },
+          {
+            "arg": "--agent",
+            "short": "-ag",
+            "label": "Agent Mode",
+            "description": "Enable the CORS proxy and all built-in tools. Do not enable in untrusted environments",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_AGENT"
+          },
+          {
+            "arg": "--cache-reuse",
+            "label": "Prompt Cache Reuse (min chunk)",
+            "description": "Minimum chunk size, in tokens, to try to reuse from the prompt cache by KV shifting. Needs prompt caching on. 0 disables.",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "env": "LLAMA_ARG_CACHE_REUSE"
+          },
+          {
+            "arg": "--cache-ram",
+            "short": "-cram",
+            "label": "Prompt Cache RAM (MiB)",
+            "description": "Maximum size of the host-RAM prompt cache in MiB. -1 means no limit, 0 disables it.",
+            "type": "number",
+            "min": -1,
+            "env": "LLAMA_ARG_CACHE_RAM"
+          },
+          {
+            "arg": "--no-cache-idle-slots",
+            "label": "Do Not Cache Idle Slots",
+            "description": "By default idle slots are saved to the prompt cache when a new task arrives (needs the RAM cache). Turn on to keep them out.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--no-cache-prompt",
+            "label": "Disable Prompt Caching",
+            "description": "Turn prompt caching off. It is on by default.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--ctx-checkpoints",
+            "aliases": [
+              "--swa-checkpoints"
+            ],
+            "short": "-ctxcp",
+            "label": "Context Checkpoints per Slot",
+            "description": "Maximum number of context checkpoints created per slot.",
+            "type": "number",
+            "min": 0,
+            "env": "LLAMA_ARG_CTX_CHECKPOINTS"
+          },
+          {
+            "arg": "--checkpoint-min-step",
+            "short": "-cms",
+            "label": "Checkpoint Minimum Spacing",
+            "description": "Minimum spacing between context checkpoints, in tokens. 0 means no minimum.",
+            "type": "number",
+            "min": 0,
+            "env": "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT"
+          },
+          {
+            "arg": "--slot-prompt-similarity",
+            "short": "-sps",
+            "label": "Slot Prompt Similarity",
+            "description": "How closely a request prompt must match the prompt of a slot for that slot to be reused. 0 disables.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--sleep-idle-seconds",
+            "label": "Sleep After Idle (seconds)",
+            "description": "Seconds of idleness after which the server sleeps. -1 disables. 0 is not allowed.",
+            "type": "number",
+            "min": -1
+          },
+          {
+            "arg": "--context-shift",
+            "label": "Context Shift",
+            "description": "Use context shift on infinite text generation.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_CONTEXT_SHIFT"
+          },
+          {
+            "arg": "--no-cont-batching",
+            "short": "-nocb",
+            "label": "Disable Continuous Batching",
+            "description": "Turn continuous (dynamic) batching off. It is on by default.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--no-slots",
+            "label": "Hide Slots Endpoint",
+            "description": "Do not expose the slots monitoring endpoint.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--embedding",
+            "aliases": [
+              "--embeddings"
+            ],
+            "label": "Embedding Only",
+            "description": "Only support the embedding use case. For dedicated embedding models.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_EMBEDDINGS"
+          },
+          {
+            "arg": "--rerank",
+            "aliases": [
+              "--reranking"
+            ],
+            "label": "Reranking Endpoint",
+            "description": "Enable the reranking endpoint (sets embedding mode with rank pooling).",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_RERANKING"
+          },
+          {
+            "arg": "--pooling",
+            "label": "Pooling Type",
+            "description": "Pooling type for embeddings. Left unset, the model default is used.",
+            "type": "select",
+            "default": "",
+            "options": [
+              "none",
+              "mean",
+              "cls",
+              "last",
+              "rank"
+            ],
+            "emptyLabel": "Model default"
+          },
+          {
+            "arg": "--api-prefix",
+            "label": "API Prefix",
+            "description": "Path prefix the server serves from, without a trailing slash.",
+            "type": "string",
+            "placeholder": "/llama",
+            "env": "LLAMA_ARG_API_PREFIX"
+          },
+          {
+            "arg": "--api-key-file",
+            "label": "API Key File",
+            "description": "File with API keys, one per line. Lines starting with # are comments.",
+            "type": "string",
+            "placeholder": "/path/to/keys.txt"
+          },
+          {
+            "arg": "--ssl-key-file",
+            "label": "SSL Private Key File",
+            "description": "PEM-encoded SSL private key.",
+            "type": "string",
+            "placeholder": "/path/to/key.pem",
+            "env": "LLAMA_ARG_SSL_KEY_FILE"
+          },
+          {
+            "arg": "--ssl-cert-file",
+            "label": "SSL Certificate File",
+            "description": "PEM-encoded SSL certificate.",
+            "type": "string",
+            "placeholder": "/path/to/cert.pem",
+            "env": "LLAMA_ARG_SSL_CERT_FILE"
+          },
+          {
+            "arg": "--media-path",
+            "label": "Local Media Directory",
+            "description": "Directory for loading local media files; they are reached through file:// URLs with relative paths.",
+            "type": "string",
+            "placeholder": "/path/to/media"
+          },
+          {
+            "arg": "--cors-credentials",
+            "label": "Allow CORS Credentials",
+            "description": "Allow credentials for CORS requests. With the default origin * the Origin header is echoed back.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--chat-template-kwargs",
+            "label": "Chat Template Arguments",
+            "description": "Extra parameters for the chat template parser, as a JSON object string.",
+            "type": "string",
+            "placeholder": "{\"key\":\"value\"}"
+          },
+          {
+            "arg": "--reasoning-effort",
+            "label": "Reasoning Effort",
+            "description": "Reasoning effort level given to the chat template: default to keep the template default, or a level such as minimal, low, medium, high, xhigh or max.",
+            "type": "string",
+            "placeholder": "default"
+          },
+          {
+            "arg": "--reasoning-budget-message",
+            "label": "Reasoning Budget Message",
+            "description": "Message injected before the end-of-thinking tag when the reasoning budget is used up.",
+            "type": "string",
+            "env": "LLAMA_ARG_THINK_BUDGET_MESSAGE"
+          },
+          {
+            "arg": "--skip-chat-parsing",
+            "label": "Skip Chat Parsing",
+            "description": "Force a pure content parser even when a Jinja template is set: the model output, including reasoning and tool calls, goes to the content.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--no-prefill-assistant",
+            "label": "Do Not Prefill Assistant",
+            "description": "Treat a last assistant message as a full message instead of prefilling the response with it.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--no-ui",
+            "label": "Disable Built-in Chat UI",
+            "description": "Turn the built-in Llama Chat web app off.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_UI"
+          }
+        ]
+      },
+      {
+        "name": "Logging",
+        "icon": "FileText",
+        "commands": [
+          {
+            "arg": "--log-disable",
+            "label": "Disable Logging",
+            "description": "Disable log output entirely",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--log-file",
+            "label": "Log File",
+            "description": "Save log output to file",
+            "type": "string",
+            "placeholder": "/path/to/llama.log",
+            "env": "LLAMA_LOG_FILE"
+          },
+          {
+            "arg": "--log-colors",
+            "label": "Log Colors",
+            "description": "Colorize log output",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "default": "auto",
+            "env": "LLAMA_LOG_COLORS"
+          },
+          {
+            "arg": "--verbose",
+            "aliases": [
+              "--log-verbose"
+            ],
+            "short": "-v",
+            "label": "Verbose Mode",
+            "description": "Log all messages (useful for debugging)",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--log-verbosity",
+            "aliases": [
+              "--verbosity"
+            ],
+            "short": "-lv",
+            "label": "Verbosity Level",
+            "description": "0=generic, 1=error, 2=warning, 3=info, 4=debug",
+            "type": "select",
+            "options": [
+              "0",
+              "1",
+              "2",
+              "3",
+              "4"
+            ],
+            "default": "3",
+            "env": "LLAMA_LOG_VERBOSITY"
+          },
+          {
+            "arg": "--log-prefix",
+            "label": "Log Prefix",
+            "description": "Enable prefix in log messages",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_LOG_PREFIX"
+          },
+          {
+            "arg": "--log-timestamps",
+            "label": "Log Timestamps",
+            "description": "Enable timestamps in log messages",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_LOG_TIMESTAMPS"
+          },
+          {
+            "arg": "--offline",
+            "label": "Offline Mode",
+            "description": "Force cache usage, prevent network access",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_OFFLINE"
+          },
+          {
+            "arg": "--log-prompts-dir",
+            "label": "Log Prompts Folder",
+            "description": "Write every prompt to this folder, for debugging (created if missing)",
+            "type": "string",
+            "placeholder": "/path/to/prompt-logs"
+          }
+        ]
+      },
+      {
+        "name": "Speculative Decoding",
+        "icon": "GitBranch",
+        "commands": [
+          {
+            "arg": "--spec-type",
+            "label": "Speculative Type",
+            "description": "Comma-separated speculative decoding types",
+            "type": "string",
+            "placeholder": "draft-simple",
+            "env": "LLAMA_ARG_SPEC_TYPE"
+          },
+          {
+            "arg": "--spec-draft-model",
+            "aliases": [
+              "--model-draft"
+            ],
+            "short": "-md",
+            "label": "Draft Model",
+            "description": "Draft model path for speculative decoding",
+            "type": "string",
+            "placeholder": "/path/to/draft.gguf",
+            "env": "LLAMA_ARG_SPEC_DRAFT_MODEL"
+          },
+          {
+            "arg": "--spec-draft-ngl",
+            "aliases": [
+              "--gpu-layers-draft",
+              "--n-gpu-layers-draft"
+            ],
+            "short": "-ngld",
+            "label": "Draft GPU Layers",
+            "description": "Max draft model layers in VRAM",
+            "type": "string",
+            "default": "auto",
+            "placeholder": "auto",
+            "env": "LLAMA_ARG_N_GPU_LAYERS_DRAFT"
+          },
+          {
+            "arg": "--spec-draft-type-k",
+            "short": "-ctkd",
+            "aliases": [
+              "--cache-type-k-draft"
+            ],
+            "label": "Draft Model KV Cache Type (K)",
+            "description": "KV cache data type for Keys of the speculative-decoding draft model",
+            "type": "select",
+            "options": [
+              "f16",
+              "f32",
+              "bf16",
+              "f8_e4m3",
+              "q8_0",
+              "q4_0",
+              "q4_1",
+              "iq4_nl",
+              "q5_0",
+              "q5_1"
+            ],
+            "default": "f16",
+            "requireValue": true,
+            "env": "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"
+          },
+          {
+            "arg": "--spec-draft-type-v",
+            "short": "-ctvd",
+            "aliases": [
+              "--cache-type-v-draft"
+            ],
+            "label": "Draft Model KV Cache Type (V)",
+            "description": "KV cache data type for Values of the speculative-decoding draft model",
+            "type": "select",
+            "options": [
+              "f16",
+              "f32",
+              "bf16",
+              "f8_e4m3",
+              "q8_0",
+              "q4_0",
+              "q4_1",
+              "iq4_nl",
+              "q5_0",
+              "q5_1"
+            ],
+            "default": "f16",
+            "requireValue": true,
+            "env": "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"
+          },
+          {
+            "arg": "--spec-draft-n-max",
+            "label": "Draft Max Tokens",
+            "description": "Tokens to draft for speculative decoding",
+            "type": "number",
+            "default": 16,
+            "min": 1,
+            "max": 128,
+            "env": "LLAMA_ARG_SPEC_DRAFT_N_MAX"
+          },
+          {
+            "arg": "--spec-draft-n-min",
+            "label": "Draft Min Tokens",
+            "description": "Minimum draft tokens for speculative decoding",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 128,
+            "env": "LLAMA_ARG_SPEC_DRAFT_N_MIN"
+          },
+          {
+            "arg": "--spec-draft-p-min",
+            "aliases": [
+              "--draft-p-min"
+            ],
+            "label": "Draft P-Min",
+            "description": "Minimum speculative decoding probability (greedy)",
+            "type": "number",
+            "default": 0.75,
+            "min": 0,
+            "max": 1,
+            "env": "LLAMA_ARG_SPEC_DRAFT_P_MIN"
+          },
+          {
+            "arg": "--spec-draft-p-split",
+            "aliases": [
+              "--draft-p-split"
+            ],
+            "label": "Draft P-Split",
+            "description": "Speculative decoding split probability",
+            "type": "number",
+            "default": 0.1,
+            "min": 0,
+            "max": 1,
+            "env": "LLAMA_ARG_SPEC_DRAFT_P_SPLIT"
+          },
+          {
+            "arg": "--spec-ngram-map-k4v-size-n",
+            "label": "N-gram Map (K4V) Match Window Size",
+            "description": "N-gram map (k4v) match window size",
+            "type": "number",
+            "default": 12,
+            "min": 0,
+            "max": 256,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MAP_K4V_SIZE_N"
+          },
+          {
+            "arg": "--spec-ngram-map-k4v-size-m",
+            "label": "N-gram Map (K4V) Map Table Size",
+            "description": "N-gram map (k4v) map table size",
+            "type": "number",
+            "default": 48,
+            "min": 0,
+            "max": 512,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MAP_K4V_SIZE_M"
+          },
+          {
+            "arg": "--spec-ngram-map-k4v-min-hits",
+            "label": "N-gram Map (K4V) Minimum Hits",
+            "description": "N-gram map (k4v) minimum hits required",
+            "type": "number",
+            "default": 1,
+            "min": 0,
+            "max": 64,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MAP_K4V_MIN_HITS"
+          },
+          {
+            "arg": "--spec-ngram-mod-n-match",
+            "label": "N-gram Modifier Match Length",
+            "description": "N-gram modifier match length",
+            "type": "number",
+            "default": 24,
+            "min": 0,
+            "max": 256,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MOD_N_MATCH"
+          },
+          {
+            "arg": "--spec-ngram-mod-n-min",
+            "label": "N-gram Modifier Minimum Size",
+            "description": "N-gram modifier minimum n-gram size",
+            "type": "number",
+            "default": 48,
+            "min": 0,
+            "max": 512,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MOD_N_MIN"
+          },
+          {
+            "arg": "--spec-ngram-mod-n-max",
+            "label": "N-gram Modifier Maximum Size",
+            "description": "N-gram modifier maximum n-gram size",
+            "type": "number",
+            "default": 64,
+            "min": 0,
+            "max": 512,
+            "env": "LLAMA_ARG_SPEC_NGRAM_MOD_N_MAX"
+          },
+          {
+            "arg": "--spec-draft-threads",
+            "short": "-td",
+            "aliases": [
+              "--threads-draft"
+            ],
+            "label": "Draft Threads",
+            "description": "Threads the draft model uses for generation (default: same as --threads)",
+            "type": "number",
+            "min": -1,
+            "max": 256
+          },
+          {
+            "arg": "--spec-draft-threads-batch",
+            "short": "-tbd",
+            "aliases": [
+              "--threads-batch-draft"
+            ],
+            "label": "Draft Batch Threads",
+            "description": "Threads the draft model uses for batch and prompt processing (default: same as the draft threads)",
+            "type": "number",
+            "min": -1,
+            "max": 256
+          },
+          {
+            "arg": "--spec-draft-cpu-mask",
+            "short": "-Cd",
+            "aliases": [
+              "--cpu-mask-draft"
+            ],
+            "label": "Draft CPU Affinity Mask",
+            "description": "CPU affinity mask as a hex number of any length. Applies to the draft model.",
+            "type": "string",
+            "placeholder": "0xFF"
+          },
+          {
+            "arg": "--spec-draft-cpu-range",
+            "short": "-Crd",
+            "aliases": [
+              "--cpu-range-draft"
+            ],
+            "label": "Draft CPU Affinity Range",
+            "description": "Range of CPUs for the draft model, as lo-hi",
+            "type": "string",
+            "placeholder": "0-7"
+          },
+          {
+            "arg": "--spec-draft-cpu-strict",
+            "aliases": [
+              "--cpu-strict-draft"
+            ],
+            "label": "Draft Strict CPU Placement",
+            "description": "Use strict CPU placement for the draft model (default: same as --cpu-strict)",
+            "type": "select",
+            "options": [
+              "0",
+              "1"
+            ]
+          },
+          {
+            "arg": "--spec-draft-prio",
+            "aliases": [
+              "--prio-draft"
+            ],
+            "label": "Draft Process Priority",
+            "description": "Draft model priority: low(-1), normal(0), medium(1), high(2), realtime(3)",
+            "type": "select",
+            "options": [
+              "-1",
+              "0",
+              "1",
+              "2",
+              "3"
+            ]
+          },
+          {
+            "arg": "--spec-draft-poll",
+            "aliases": [
+              "--poll-draft"
+            ],
+            "label": "Draft Poll Level",
+            "description": "Polling level for the draft model threads (0-100, 0 = no polling)",
+            "type": "number",
+            "min": 0,
+            "max": 100
+          },
+          {
+            "arg": "--spec-draft-cpu-mask-batch",
+            "short": "-Cbd",
+            "aliases": [
+              "--cpu-mask-batch-draft"
+            ],
+            "label": "Draft CPU Affinity Mask (Batch)",
+            "description": "CPU affinity mask for the draft model's batch threads, as a hex number",
+            "type": "string",
+            "placeholder": "0xFF"
+          },
+          {
+            "arg": "--spec-draft-cpu-strict-batch",
+            "aliases": [
+              "--cpu-strict-batch-draft"
+            ],
+            "label": "Draft Strict CPU Placement (Batch)",
+            "description": "Use strict CPU placement for the draft model's batch threads",
+            "type": "select",
+            "options": [
+              "0",
+              "1"
+            ]
+          },
+          {
+            "arg": "--spec-draft-prio-batch",
+            "aliases": [
+              "--prio-batch-draft"
+            ],
+            "label": "Draft Process Priority (Batch)",
+            "description": "Priority of the draft model's batch threads: low(-1), normal(0), medium(1), high(2), realtime(3)",
+            "type": "select",
+            "options": [
+              "-1",
+              "0",
+              "1",
+              "2",
+              "3"
+            ]
+          },
+          {
+            "arg": "--spec-draft-poll-batch",
+            "aliases": [
+              "--poll-batch-draft"
+            ],
+            "label": "Draft Poll Level (Batch)",
+            "description": "Polling level for the draft model's batch threads (0-100, 0 = no polling)",
+            "type": "number",
+            "min": 0,
+            "max": 100
+          },
+          {
+            "arg": "--spec-draft-n-ubatch",
+            "label": "Draft Micro-batch Size",
+            "description": "Physical maximum batch size of the draft context. A smaller value spares VRAM (0 = same as --ubatch-size)",
+            "type": "number",
+            "min": 0,
+            "max": 8192,
+            "env": "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"
+          },
+          {
+            "arg": "--spec-draft-sampling",
+            "label": "Draft Sampling",
+            "description": "How the draft is sampled: greedy takes its top token; probabilistic samples it and the target verifies by rejection sampling",
+            "type": "select",
+            "options": [
+              "greedy",
+              "probabilistic"
+            ],
+            "env": "LLAMA_ARG_SPEC_DRAFT_SAMPLING"
+          },
+          {
+            "arg": "--lookup-cache-static",
+            "short": "-lcs",
+            "label": "Static Lookup Cache",
+            "description": "Static lookup cache file used for lookup decoding. Generation does not update it.",
+            "type": "string",
+            "placeholder": "/path/to/cache"
+          },
+          {
+            "arg": "--lookup-cache-dynamic",
+            "short": "-lcd",
+            "label": "Dynamic Lookup Cache",
+            "description": "Dynamic lookup cache file used for lookup decoding. Generation updates it.",
+            "type": "string",
+            "placeholder": "/path/to/cache"
+          }
+        ]
+      }
+    ]
+  }
+}

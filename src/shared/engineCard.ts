@@ -66,6 +66,9 @@ export interface EngineCard {
   description?: string
   // `platforms`: the systems the engine runs on; left out, all of them.
   engine: { folder: string; platforms?: CardOs[] }
+  // Only in the cards shipped for the app's own engines: what the app does itself
+  // for this engine, which no card can describe. Such a card feeds the parameter list.
+  native?: string
   // Where the engine's code comes from and how it is made ready. XLM Studio
   // clones the repository into the engine folder and runs the steps there.
   source?: CardSource
@@ -280,13 +283,13 @@ function checkParamRefs(declared: Map<string, CommandParam>, pending: PendingExp
   }
 }
 
-function checkIdentity(raw: Record<string, unknown>, errors: string[]): void {
+function checkIdentity(raw: Record<string, unknown>, errors: string[], native = false): void {
   if (typeof raw.cardVersion !== 'number') errors.push('cardVersion: required, a number (currently 1)')
   else if (raw.cardVersion > CARD_VERSION) errors.push(`cardVersion ${raw.cardVersion} was made for a newer XLM Studio`)
   else if (raw.cardVersion < 1) errors.push('cardVersion: must be 1 or higher')
 
   if (!isStr(raw.id) || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(raw.id)) errors.push('id: required, lowercase letters, digits, ".", "_" or "-", up to 40 characters')
-  else if (isBuiltinEngine(raw.id)) errors.push(`id: "${raw.id}" is a built-in engine`)
+  else if (isBuiltinEngine(raw.id) && !native) errors.push(`id: "${raw.id}" is a built-in engine`)
   if (!isStr(raw.label)) errors.push('label: required, the name shown in the app')
 }
 
@@ -332,14 +335,26 @@ function validateForkCard(raw: Record<string, unknown>): CardValidation {
   }
 }
 
-export function validateEngineCard(raw: unknown): CardValidation {
+export interface ValidateOptions {
+  // A card shipped with the app for one of its own engines (llama.cpp, Strata).
+  // Such an engine is installed, updated and started by the app's own code, so
+  // the card only has to describe it: its parameter list is read from the card,
+  // `launch` is optional and `native` says what the app does itself.
+  native?: boolean
+}
+
+export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): CardValidation {
   const errors: string[] = []
   const warnings: string[] = []
   if (!isObj(raw)) return { card: null, errors: ['The file must hold one JSON object.'], warnings }
   if (raw.extends !== undefined) return validateForkCard(raw)
-  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory'], 'card', warnings)
+  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory', ...(opts.native ? ['native'] : [])], 'card', warnings)
 
-  checkIdentity(raw, errors)
+  checkIdentity(raw, errors, !!opts.native)
+  if (opts.native) {
+    if (!isStr(raw.native)) errors.push('native: required in a card shipped for a built-in engine, saying what the app does itself')
+    if (isStr(raw.id) && !isBuiltinEngine(raw.id)) errors.push(`native: \"${raw.id}\" is not a built-in engine`)
+  }
 
   let folder = ''
   if (!isObj(raw.engine) || !isStr(raw.engine.folder)) errors.push('engine.folder: required, the engine\'s folder name inside the engines folder')
@@ -362,8 +377,10 @@ export function validateEngineCard(raw: unknown): CardValidation {
   }
 
   let launch: CardLaunch | null = null
-  if (!isObj(raw.launch)) errors.push('launch: required')
-  else {
+  if (!isObj(raw.launch)) {
+    if (opts.native) launch = { file: [], argv: [] }
+    else errors.push('launch: required')
+  } else {
     const l = raw.launch
     unknownKeys(l, ['file', 'argv', 'env', 'ready', 'stop', 'metrics'], 'launch', warnings)
     const files: string[] = []
@@ -448,6 +465,7 @@ export function validateEngineCard(raw: unknown): CardValidation {
       label: (raw.label as string).trim(),
       description: typeof raw.description === 'string' ? raw.description : undefined,
       engine: { folder, ...(platforms ? { platforms } : {}) },
+      ...(opts.native && isStr(raw.native) ? { native: raw.native } : {}),
       ...(source ? { source } : {}),
       ...(install ? { install } : {}),
       ...(release ? { release } : {}),
@@ -688,6 +706,8 @@ export interface EngineCardInfo {
   folder?: string
   file: string
   source: 'built-in' | 'custom'
+  // Set for the card of an engine the app itself runs (llama.cpp, Strata).
+  native?: string
   valid: boolean
   replaces: boolean
   errors: string[]

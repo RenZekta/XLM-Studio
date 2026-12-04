@@ -6,7 +6,8 @@ import { cardToEngineDef, type EngineCard, type EngineCardInfo } from '../../../
 export async function loadEngineCards(): Promise<EngineCardInfo[]> {
   const infos = await window.api.getEngineCards()
   const byId = new Map<string, EngineCard>()
-  for (const info of infos) if (info.card) byId.set(info.card.id, info.card)
+  // The card of an engine the app runs itself (llama.cpp, Strata) is no engine to register.
+  for (const info of infos) if (info.card && !info.native) byId.set(info.card.id, info.card)
   registerCardEngines(Array.from(byId.values(), cardToEngineDef))
   return infos
 }

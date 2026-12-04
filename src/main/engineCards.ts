@@ -30,6 +30,8 @@ export interface LoadedCard {
 let loaded: LoadedCard[] = []
 let active = new Map<string, EngineCard>()
 let activeForks = new Map<string, ForkCard>()
+// The cards of the app's own engines: they supply the parameter list and are not card engines.
+let nativeCards = new Map<string, EngineCard>()
 let dirs: { builtin: string; custom: string } = { builtin: '', custom: '' }
 // The args llama.cpp's own parameter list already has, to warn about copies.
 let baseArgs: () => string[] = () => []
@@ -49,7 +51,8 @@ function readCardFiles(dir: string, source: LoadedCard['source']): LoadedCard[] 
       out.push({ file, source, kind: 'engine', card: null, fork: null, id: stem, errors: [`Not valid JSON: ${(err as Error).message}`], warnings: [] })
       continue
     }
-    const v = validateEngineCard(raw)
+    // A card shipped for one of the app's own engines (llama.cpp, Strata) is read in native mode.
+    const v = validateEngineCard(raw, { native: source === 'built-in' && !!(raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as { native?: unknown }).native === 'string') })
     const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { id?: unknown; extends?: unknown }) : null
     const id = v.card?.id ?? v.fork?.id ?? (typeof obj?.id === 'string' ? obj.id : stem)
     out.push({ file, source, kind: obj?.extends !== undefined ? 'fork' : 'engine', card: v.card, fork: v.fork ?? null, id, errors: v.errors, warnings: cardWarnings(v) })
@@ -90,9 +93,12 @@ export function refreshEngineCards(): LoadedCard[] {
   loaded = [...builtin, ...custom]
   active = new Map()
   activeForks = new Map()
+  nativeCards = new Map()
   let base: Set<string> | null = null
+  // The parameter lists of the app's own engines come first: fork cards are checked against llama.cpp's.
+  for (const c of byId.values()) if (c.card?.native !== undefined) nativeCards.set(c.card.id, c.card)
   for (const c of byId.values()) {
-    if (c.card) active.set(c.card.id, c.card)
+    if (c.card && c.card.native === undefined) active.set(c.card.id, c.card)
     if (c.fork) {
       activeForks.set(c.fork.id, c.fork)
       // A parameter llama.cpp already has is shown once, from its own list.
@@ -136,6 +142,11 @@ export function customCardsDir(): string {
 // The card in effect for an engine id (a custom card wins over a built-in one).
 export function engineCardOf(id: string): EngineCard | null {
   return active.get(id) ?? null
+}
+
+// The card of one of the app's own engines (llama.cpp, Strata), where its parameter list is kept.
+export function nativeCardOf(id: string): EngineCard | null {
+  return nativeCards.get(id) ?? null
 }
 
 // The fork cards in effect, merged into the Engine Tracker's list.

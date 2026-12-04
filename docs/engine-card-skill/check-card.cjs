@@ -1417,12 +1417,12 @@ function checkParamRefs(declared, pending, errors) {
     else if (dep.type !== "select") errors.push(`${p.arg}.optionsBy: "${dep.arg}" is not a select`);
   }
 }
-function checkIdentity(raw, errors) {
+function checkIdentity(raw, errors, native = false) {
   if (typeof raw.cardVersion !== "number") errors.push("cardVersion: required, a number (currently 1)");
   else if (raw.cardVersion > CARD_VERSION) errors.push(`cardVersion ${raw.cardVersion} was made for a newer XLM Studio`);
   else if (raw.cardVersion < 1) errors.push("cardVersion: must be 1 or higher");
   if (!isStr2(raw.id) || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(raw.id)) errors.push('id: required, lowercase letters, digits, ".", "_" or "-", up to 40 characters');
-  else if (isBuiltinEngine(raw.id)) errors.push(`id: "${raw.id}" is a built-in engine`);
+  else if (isBuiltinEngine(raw.id) && !native) errors.push(`id: "${raw.id}" is a built-in engine`);
   if (!isStr2(raw.label)) errors.push("label: required, the name shown in the app");
 }
 function validateForkCard(raw) {
@@ -1466,13 +1466,17 @@ function validateForkCard(raw) {
     warnings
   };
 }
-function validateEngineCard(raw) {
+function validateEngineCard(raw, opts = {}) {
   const errors = [];
   const warnings = [];
   if (!isObj3(raw)) return { card: null, errors: ["The file must hold one JSON object."], warnings };
   if (raw.extends !== void 0) return validateForkCard(raw);
-  unknownKeys(raw, ["cardVersion", "id", "label", "description", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory"], "card", warnings);
-  checkIdentity(raw, errors);
+  unknownKeys(raw, ["cardVersion", "id", "label", "description", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory", ...opts.native ? ["native"] : []], "card", warnings);
+  checkIdentity(raw, errors, !!opts.native);
+  if (opts.native) {
+    if (!isStr2(raw.native)) errors.push("native: required in a card shipped for a built-in engine, saying what the app does itself");
+    if (isStr2(raw.id) && !isBuiltinEngine(raw.id)) errors.push(`native: "${raw.id}" is not a built-in engine`);
+  }
   let folder = "";
   if (!isObj3(raw.engine) || !isStr2(raw.engine.folder)) errors.push("engine.folder: required, the engine's folder name inside the engines folder");
   else {
@@ -1492,8 +1496,10 @@ function validateEngineCard(raw) {
     }
   }
   let launch = null;
-  if (!isObj3(raw.launch)) errors.push("launch: required");
-  else {
+  if (!isObj3(raw.launch)) {
+    if (opts.native) launch = { file: [], argv: [] };
+    else errors.push("launch: required");
+  } else {
     const l = raw.launch;
     unknownKeys(l, ["file", "argv", "env", "ready", "stop", "metrics"], "launch", warnings);
     const files = [];
@@ -1582,6 +1588,7 @@ function validateEngineCard(raw) {
       label: raw.label.trim(),
       description: typeof raw.description === "string" ? raw.description : void 0,
       engine: { folder, ...platforms ? { platforms } : {} },
+      ...opts.native && isStr2(raw.native) ? { native: raw.native } : {},
       ...source ? { source } : {},
       ...install ? { install } : {},
       ...release ? { release } : {},

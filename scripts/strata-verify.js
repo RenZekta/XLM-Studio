@@ -108,7 +108,7 @@ const M = bundle('src/main/strataMetrics.ts', 'metrics')
   check('image tokens default depends on where the encoder runs', S.strataDefaults({ vramTotalGb: 24, ramTotalGb: 64, vision: 'cpu' })['--vision-tokens'] === 300 && d['--vision-tokens'] === 1024)
   check('the resident budget default exists only for the Unsloth variants', S.strataDefaults({ variant: 'UD-IQ4_XS', vramTotalGb: 24, ramTotalGb: 64 })['--resident-budget-gib'] === 47 && d['--resident-budget-gib'] === undefined)
   {
-    const sch = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'commands.strata.json'), 'utf8'))
+    const sch = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf8')).params
     const spec = sch.categories.find(c => c.name === 'Speculative Decoding')
     const common = sch.categories.flatMap(c => c.commands.filter(p => S.strataIsCommon(p.arg, c.name)).map(p => p.arg))
     check('Speculative Decoding is in the Common view whole, as in llama.cpp mode', !!spec && spec.commands.length > 0 && spec.commands.every(p => common.includes(p.arg)) && common.includes('--drafter') && common.includes('--mtp'))
@@ -693,7 +693,7 @@ print(json.dumps(out))`)
     }
     check('Inkling GGUF experts are sized like bodies_gb_for on every backend', unknown === null && worst < 0.015, `worst ${worst.toFixed(4)} GB${unknown ? ' unknown type ' + unknown : ''}`)
   }
-  const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'commands.strata.json'), 'utf8'))
+  const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf8')).params
   // Every add_argument of setup.py, hidden flags included.
   const setupArgs = JSON.parse(execFileSync('python3', ['-c', `
 import ast, json

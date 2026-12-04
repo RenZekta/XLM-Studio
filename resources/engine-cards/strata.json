@@ -1,0 +1,521 @@
+{
+  "cardVersion": 1,
+  "id": "strata",
+  "label": "Strata",
+  "description": "Strata, the inference engine for the models it supports (Hy4-Flash, Inkling-2-Mini and others), run from a git clone.",
+  "native": "Built into XLM Studio, so this is not a card engine and nothing here installs or starts it: the app clones Strata and keeps one clone per operating system, updates it by release tag, runs it in its managed Python environment, checks the model against its fingerprints and handles its data directory, its settings section and its VRAM estimate itself. What the app reads from this card is the parameter list, which is why there is no \"launch\" here. Read it as a reference for writing a card.",
+  "engine": {
+    "folder": "Strata"
+  },
+  "params": {
+    "categories": [
+      {
+        "name": "Model",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--family",
+            "label": "Model Family",
+            "description": "Which file family this model file belongs to (the engine's --family). Detected from the file when the engine's table knows it; the list is what the engine this Template runs on offers.",
+            "type": "string",
+            "placeholder": "Pick one"
+          },
+          {
+            "arg": "--model",
+            "label": "Model Variant",
+            "description": "Which variant of the family this model file is (the engine's --model, e.g. its quantization). Detected from the file when the engine's table knows it; the list follows the family.",
+            "type": "string",
+            "placeholder": "Pick one"
+          },
+          {
+            "arg": "--custom-label",
+            "label": "Custom Build Name",
+            "description": "Runs the model file as your own build (a fine-tune, a merge, another maker's quantization or .strata pack of a model Strata runs) under this name, with its own settings file; the official install of that model is left alone. Left empty, XLM Studio names the build after its file when the file is not one the engine installs.",
+            "type": "string",
+            "placeholder": "Automatic"
+          },
+          {
+            "arg": "--vision",
+            "label": "Image Input",
+            "description": "Let the model read images. Automatic sends nothing, which is the engine's own default: images are on where the model can read them, the encoder runs on the CPU under 24 GB of VRAM and on the GPU from 24 GB. no is text only (no encoder download); gpu / cpu choose the reader.",
+            "type": "select",
+            "options": [
+              "yes",
+              "no",
+              "gpu",
+              "cpu"
+            ],
+            "optionLabels": {
+              "yes": "yes (best reader for this card)",
+              "no": "no (text only)",
+              "gpu": "gpu (encoder on the GPU, about 1.4 GB VRAM)",
+              "cpu": "cpu (encoder on the CPU, in RAM)"
+            },
+            "emptyLabel": "Automatic (enabled if supported, encoder on the CPU)"
+          },
+          {
+            "arg": "--vision-tokens",
+            "label": "Image Tokens",
+            "description": "The most image tokens one picture becomes. More reads small text and charts better but encodes slower.",
+            "type": "number",
+            "min": 64,
+            "placeholder": "1024 (GPU) / 300 (CPU)"
+          }
+        ]
+      },
+      {
+        "name": "Context",
+        "icon": "Database",
+        "commands": [
+          {
+            "arg": "--context",
+            "label": "Context Size",
+            "description": "Context window in tokens. Left empty, setup picks the recommended size for this GPU and RAM.",
+            "type": "number",
+            "min": 1024,
+            "placeholder": ""
+          },
+          {
+            "arg": "--kv",
+            "label": "KV Cache Precision",
+            "description": "KV cache precision above 8K context (up to 8K it is fp16). int8 is Strata's name for the 8-bit KV cache that llama.cpp calls q8_0: the same thing, so the web UI may show \"q8_0\" for it. q4_0 is 4-bit (Hadamard-rotated, half the memory); k8v4 stores K as 8-bit and V as 4-bit. fp16 is 16-bit, twice the memory of int8. Inkling-2-Mini takes only fp16, fp8, k8v8 (K and V 8-bit) and k8v4; on ROCm, Metal and SYCL it supports only fp16 and fp8 and uses fp8 in place of k8v8 and k8v4. Hy4-Flash does not use this setting.",
+            "type": "select",
+            "options": [
+              "int8",
+              "q4_0",
+              "k8v4",
+              "fp16",
+              "fp8",
+              "k8v8"
+            ],
+            "optionLabels": {
+              "int8": "int8 (8-bit, = q8_0)",
+              "q4_0": "q4_0 (4-bit)",
+              "k8v4": "k8v4 (K 8-bit, V 4-bit)",
+              "fp16": "fp16 (16-bit, twice the memory)",
+              "fp8": "fp8 (Inkling-2-Mini)",
+              "k8v8": "k8v8 (K and V 8-bit, Inkling-2-Mini, CUDA)"
+            }
+          },
+          {
+            "arg": "--kv-streaming",
+            "label": "KV Streaming",
+            "description": "From a 64K context, keep the KV cache in RAM and only the attention window in VRAM, so more experts fit on the GPU.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "RoPE / YaRN",
+        "icon": "Wind",
+        "commands": [
+          {
+            "arg": "--rope-scaling",
+            "label": "RoPE Scaling",
+            "description": "Context extension used past the trained 262144 tokens. Left empty, setup picks yarn for such a context.",
+            "type": "select",
+            "options": [
+              "none",
+              "linear",
+              "yarn"
+            ]
+          },
+          {
+            "arg": "--rope-scale",
+            "label": "RoPE Scale Factor",
+            "description": "Extension factor. Default: the final context over 262144, at least 1.",
+            "type": "number",
+            "min": 1,
+            "placeholder": "Auto"
+          }
+        ]
+      },
+      {
+        "name": "GPU",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--backend",
+            "label": "GPU Backend",
+            "description": "cuda = NVIDIA, hip = AMD, sycl = Intel Arc (experimental, Linux). Left empty, setup chooses by itself.",
+            "type": "select",
+            "options": [
+              "cuda",
+              "hip",
+              "sycl"
+            ]
+          },
+          {
+            "arg": "--cuda",
+            "label": "CUDA Toolkit",
+            "description": "NVIDIA only. Auto uses CUDA 13, or CUDA 12 for cards CUDA 13 does not support. CUDA 12 also runs on older drivers.",
+            "type": "select",
+            "options": [
+              "auto",
+              "12",
+              "13"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "12": "CUDA 12 (experimental)",
+              "13": "CUDA 13"
+            }
+          },
+          {
+            "arg": "--gpus",
+            "label": "GPUs",
+            "description": "Several GPUs sharing one model, as nvidia-smi numbers them: \"0,2\" or \"all\". The first is the main one.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--gpu",
+            "label": "Single GPU",
+            "description": "Use one specific GPU, numbered as nvidia-smi numbers them.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--layer-split",
+            "label": "Layer Split",
+            "description": "With several GPUs: where each later GPU's layers start (\"18\" or \"16,32\"). Default: placed from each GPU's free VRAM.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--gpu-roles",
+            "label": "GPU Roles",
+            "description": "A role for each GPU: main, helper or off, for example 1=main,0=helper. GPUs not listed are off. Cannot be combined with GPUs or Single GPU.",
+            "type": "string",
+            "placeholder": "1=main,0=helper"
+          },
+          {
+            "arg": "--no-remote-expert-opt",
+            "label": "No Remote Expert Optimization",
+            "description": "With two or more GPUs, leaves out --remote-expert-opt, which setup adds there.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--replicas",
+            "label": "Replicas",
+            "description": "Runs N independent engines, each on an equal share of the chosen GPUs, with requests spread across them. Each holds its own copy of the model in RAM. Stays saved until removed from the model's strata-*.json.",
+            "type": "number",
+            "min": 2,
+            "placeholder": "Off"
+          },
+          {
+            "arg": "--replica-profile",
+            "label": "Replica Profile",
+            "description": "One engine per GPU instead of a single layer split, for Qwen3.8 IQ3_S, IQ3_XXS and Q2_0. Replicas and a manual Layer Split override it. It does not set Parallel Requests (8 for two engines, 4 for more). Stays saved until removed from the model's strata-*.json.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--vram-reserve-mib",
+            "label": "VRAM Reserve (MiB)",
+            "description": "VRAM the engine leaves free for other programs. The expert cache takes that much less.",
+            "type": "number",
+            "min": 0,
+            "placeholder": "700"
+          },
+          {
+            "arg": "--peer-reserve-mib",
+            "label": "Second-Card Reserve (MiB)",
+            "description": "Qwen3.6-35B-A3B on two GPUs: the VRAM the second-card expert tier leaves free there. The engine's default is 600.",
+            "type": "number",
+            "min": 0,
+            "placeholder": "600"
+          },
+          {
+            "arg": "--parallel",
+            "label": "Parallel Requests",
+            "description": "Up to N requests decode together. Each slot takes VRAM from the expert cache. 1 means one at a time.",
+            "type": "number",
+            "default": 1,
+            "min": 1
+          }
+        ]
+      },
+      {
+        "name": "Memory",
+        "icon": "Cpu",
+        "commands": [
+          {
+            "arg": "--low-ram",
+            "label": "Low-RAM Mode",
+            "description": "Read the experts from one file instead of copying them all into RAM, for a PC with a big GPU and little RAM. auto decides from the RAM size.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off",
+              "resident",
+              "mmap"
+            ]
+          },
+          {
+            "arg": "--resident-budget-gib",
+            "label": "Resident Budget (GiB)",
+            "description": "For the Unsloth variants: the GiB of experts kept in RAM, the rest being read from the file. Default: the RAM less 24 GB, at least 8. Not set when every expert fits in RAM.",
+            "type": "number",
+            "min": 1,
+            "placeholder": "Auto"
+          }
+        ]
+      },
+      {
+        "name": "Speculative Decoding",
+        "icon": "GitBranch",
+        "commands": [
+          {
+            "arg": "--mtp",
+            "label": "MTP Draft Layer",
+            "description": "The model's own draft layer. Off gives about 1 GB of VRAM back to the expert cache, at the cost of generation speed. With Drafter on Auto, Off also disables DFlash2.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          {
+            "arg": "--drafter",
+            "label": "Drafter",
+            "description": "The speculative decoding drafter. Auto: Strata chooses best for the model and GPU based on measured speed. Drafters are downloaded at runtime. DFly2 is Hy4-Flash's drafter and DFlash2 is Inkling-2-Mini's; both are on by default, so Auto already uses them. Off turns Inkling-2-Mini's drafter off; Hy4-Flash's setup turns DFly2 on at every start, so Off does not apply there.",
+            "type": "select",
+            "options": [
+              "auto",
+              "mtp",
+              "dflash2",
+              "dfly2",
+              "off"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "mtp": "MTP",
+              "dflash2": "DFlash2",
+              "dfly2": "DFly2 (Hy4-Flash)",
+              "off": "Off"
+            }
+          },
+          {
+            "arg": "--draft-vocab",
+            "label": "Draft Vocabulary",
+            "description": "The draft layer's tokens. cjk is the default, en saves about 110 MiB of VRAM, cyrillic, fr, latin and arabic add those scripts.",
+            "type": "select",
+            "options": [
+              "cjk",
+              "en",
+              "cyrillic",
+              "fr",
+              "latin",
+              "arabic"
+            ]
+          },
+          {
+            "arg": "--experimental-speed-projection",
+            "label": "Speed Projection (Experimental)",
+            "description": "Experimental control vector applied as a projection on layers 4-44. Off by default.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Server",
+        "icon": "Server",
+        "commands": [
+          {
+            "arg": "--host",
+            "label": "Server Host",
+            "description": "Where the server listens. 127.0.0.1 is this PC only, 0.0.0.0 also other devices on the network (set an API key too).",
+            "type": "string",
+            "default": "127.0.0.1",
+            "placeholder": "127.0.0.1"
+          },
+          {
+            "arg": "--api-key",
+            "label": "API Key",
+            "description": "Require this key from clients. Several keys: key1,key2.",
+            "type": "string",
+            "placeholder": "none"
+          }
+        ]
+      },
+      {
+        "name": "Image Generation",
+        "icon": "Image",
+        "commands": [
+          {
+            "arg": "--images",
+            "label": "Image Generation",
+            "description": "Serves POST /v1/images/generations with Qwen-Image-2.1-Turbo. Setup compiles the image engine (needs build tools) and downloads about 10-13 GB of models, under the Qwen Research License. Off removes the image setup.",
+            "type": "select",
+            "options": [
+              "qwen-image",
+              "no"
+            ],
+            "optionLabels": {
+              "qwen-image": "Qwen-Image 2.1 Turbo",
+              "no": "Off"
+            },
+            "emptyLabel": "Leave as is"
+          },
+          {
+            "arg": "--image-quant",
+            "label": "Image Model Quant",
+            "description": "Precision of the image denoiser: Q4_K_M (4.2 GB) up to 8 GB of GPU memory, Q6_K (6.3 GB) up to 12 GB, Q8_0 (7.6 GB) above. Auto picks by GPU memory.",
+            "type": "select",
+            "options": [
+              "Q4_K_M",
+              "Q6_K",
+              "Q8_0"
+            ],
+            "emptyLabel": "Auto"
+          },
+          {
+            "arg": "--image-backend",
+            "label": "Image Backend",
+            "description": "CUDA for NVIDIA, HIP for AMD on Linux, Vulkan for AMD APUs, Intel Arc and AMD on Windows, CPU as the fallback. Auto picks one.",
+            "type": "select",
+            "options": [
+              "cuda",
+              "hip",
+              "vulkan",
+              "cpu"
+            ],
+            "optionLabels": {
+              "cuda": "CUDA",
+              "hip": "HIP",
+              "vulkan": "Vulkan",
+              "cpu": "CPU"
+            },
+            "emptyLabel": "Auto"
+          },
+          {
+            "arg": "--image-gpu-policy",
+            "label": "Image GPU Policy",
+            "description": "What happens to the text model while an image is made. Auto keeps it loaded if the image job fits beside it, else shrinks its expert cache, else unloads it. Unload saves the conversation and restores it on the next start.",
+            "type": "select",
+            "options": [
+              "auto",
+              "keep",
+              "shrink",
+              "unload"
+            ],
+            "default": "auto"
+          },
+          {
+            "arg": "--image-native",
+            "label": "Native Image Runner (Experimental)",
+            "description": "EXPERIMENTAL: Strata's own DiT runner on CUDA or HIP instead of stable-diffusion.cpp.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "default": "off"
+          },
+          {
+            "arg": "--image-noise",
+            "label": "Native Image Noise (Experimental)",
+            "description": "EXPERIMENTAL: builds Strata's own noise generator into the image program.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "default": "off"
+          },
+          {
+            "arg": "--image-vae",
+            "label": "Native Image Decoder (Experimental)",
+            "description": "EXPERIMENTAL: Strata's own picture decoder instead of stable-diffusion.cpp's. CUDA or ROCm only.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "default": "off"
+          }
+        ]
+      },
+      {
+        "name": "Setup & Files",
+        "icon": "Wrench",
+        "commands": [
+          {
+            "arg": "--models-dir",
+            "label": "Models Folder",
+            "description": "Where setup stores downloaded files such as the vision projector and image models. Default: the models folder in the data folder.",
+            "type": "string",
+            "placeholder": "<data folder>/models"
+          },
+          {
+            "arg": "--source",
+            "label": "Download Source",
+            "description": "Where model files are downloaded from. ModelScope serves the same files for mainland China, checked against its published SHA-256.",
+            "type": "select",
+            "options": [
+              "auto",
+              "huggingface",
+              "modelscope"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "huggingface": "Hugging Face",
+              "modelscope": "ModelScope"
+            }
+          },
+          {
+            "arg": "--calibrate",
+            "label": "Calibrate Before Start",
+            "description": "Tunes the engine for this PC (15 to 30 minutes, longer on a slow GPU), then starts the model. Only applies to a model that is already installed.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--build",
+            "label": "Build Engine",
+            "description": "Compile the engine instead of using the ready-made one.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--prebuilt",
+            "label": "Ready-made Engine Location",
+            "description": "Location of the ready-made engine: a base URL or a local folder.",
+            "type": "string",
+            "placeholder": "URL or folder"
+          },
+          {
+            "arg": "--dsv41-package",
+            "label": "DeepSeek Engine Package",
+            "description": "DeepSeek: the downloaded engine package (.tar.gz, .zip or an unpacked folder), checked and installed instead of fetched.",
+            "type": "string",
+            "placeholder": "Package file or folder"
+          },
+          {
+            "arg": "--feed",
+            "label": "Update Feed",
+            "description": "Where the signed update feed for the DeepSeek engine package is: an https URL or a local folder.",
+            "type": "string",
+            "placeholder": "URL or folder"
+          }
+        ]
+      }
+    ]
+  }
+}
