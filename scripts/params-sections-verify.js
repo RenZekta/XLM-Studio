@@ -23,7 +23,7 @@ function check(name, ok, extra) {
 
 const P = bundle('src/shared/paramSections.ts', 'sections')
 const { COMMON_PARAM_FLAGS } = bundle('src/shared/commonParams.ts', 'common')
-const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'commands.json'), 'utf8'))
+const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'llama.cpp.json'), 'utf8')).params
 const cats = schema.categories
 const cat = name => cats.find(c => c.name === name).commands.map(c => c.arg)
 const all = cats.flatMap(c => c.commands.map(p => p.arg))

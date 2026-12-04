@@ -31,7 +31,7 @@ import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
 import { cardSkillDir, cardSkillInstalled, removeCardSkill, writeCardSkill } from './cardSkill'
 import { missingFromHelp } from '../shared/cardReport'
-import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, activeEngineCards, cardForFolder, setCardTrackedFolders, scanCardEngine, buildCardSpawn } from './engineCards'
+import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, activeEngineCards, nativeCardOf, cardForFolder, setCardTrackedFolders, scanCardEngine, buildCardSpawn } from './engineCards'
 import { buildCardArgv, CARD_RELEASE_TYPE, cardEnv, cardInstallMode, cardPlatformsLabel, cardSupportsPlatform, cardUnsupportedMessage, cardLauncherCandidates, cardLauncherFile, findLauncher, pickCardAsset, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
 import type { CardCheckpoints, CardHttpSpec } from '../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
@@ -1494,24 +1494,13 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
 // --------------------------------------------------------------------------
 // Default commands schema + tracked-backend default overrides
 // --------------------------------------------------------------------------
-const ENGINE_COMMANDS_FILES: Record<EngineId, string> = {
-  'llama.cpp': 'commands.json',
-  strata: 'commands.strata.json'
-}
-
-// The built-in parameter schema of an engine, read fresh from resources/.
+// The built-in parameter schema of an engine: the parameter list of its card, which is
+// shipped with the app for llama.cpp and Strata (resources/engine-cards/) and is that of
+// the engine card for any other engine.
 function loadEngineCommandsSchema(engine: EngineId): CommandsSchema | null {
-  const card = engineCardOf(engine)
-  if (card) return { version: `card-${card.cardVersion}`, categories: JSON.parse(JSON.stringify(card.params?.categories ?? [])) }
-  const file = ENGINE_COMMANDS_FILES[engine]
-  if (!file) return null
-  const path = app.isPackaged
-    ? join(process.resourcesPath, 'resources', file)
-    : join(process.cwd(), 'resources', file)
-  if (existsSync(path)) {
-    try { return JSON.parse(readFileSync(path, 'utf-8')) as CommandsSchema } catch {}
-  }
-  return null
+  const card = engineCardOf(engine) ?? nativeCardOf(engine)
+  if (!card) return null
+  return { version: `card-${card.cardVersion}`, categories: JSON.parse(JSON.stringify(card.params?.categories ?? [])) }
 }
 
 // Produce a commands.json for a tracked backend, applying defaultOptions overrides.
@@ -2557,6 +2546,10 @@ function cardSkillSourceDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-card-skill') : join(process.cwd(), 'docs', 'engine-card-skill')
 }
 
+function nativeCardsDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-cards') : join(process.cwd(), 'resources', 'engine-cards')
+}
+
 function cardGuidePath(): string {
   return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-cards.md') : join(process.cwd(), 'docs', 'engine-cards.md')
 }
@@ -2575,7 +2568,7 @@ export function registerIpcHandlers(): void {
     () => (loadEngineCommandsSchema('llama.cpp')?.categories ?? []).flatMap(c => c.commands.flatMap(x => [x.arg, ...(x.aliases ?? [])]))
   )
   ipcMain.handle('get-engine-cards', () => listLoadedCards().map(c => ({
-    id: c.id, label: c.card?.label ?? c.fork?.label ?? c.id, description: c.card?.description ?? c.fork?.description, folder: c.card?.engine.folder,
+    id: c.id, label: c.card?.label ?? c.fork?.label ?? c.id, description: c.card?.description ?? c.fork?.description, folder: c.card?.engine.folder, native: c.card?.native,
     kind: c.kind, repo: c.fork?.source.repo, branch: c.fork?.source.branch,
     paramCount: (c.card?.params ?? c.fork?.params)?.categories.reduce((n, cat) => n + cat.commands.length, 0) ?? 0,
     file: c.file, source: c.source, valid: !!(c.card || c.fork), card: c.card, replaces: !!c.replaces, errors: c.errors, warnings: c.warnings,
@@ -2594,7 +2587,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('get-card-skill-state', () => ({ installed: cardSkillInstalled(), dir: cardSkillDir() }))
   ipcMain.handle('add-card-skill', async () => {
     const r = writeCardSkill(
-      { skillSourceDir: cardSkillSourceDir(), guidePath: cardGuidePath() },
+      { skillSourceDir: cardSkillSourceDir(), guidePath: cardGuidePath(), nativeCardsDir: nativeCardsDir() },
       { cardsDir: customCardsDir(), enginesDir: await resolveMainBackendFolder(), platform: process.platform }
     )
     return r.success ? { success: true, dir: r.dir } : { success: false, error: r.error }

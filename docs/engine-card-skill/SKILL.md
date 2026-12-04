@@ -20,7 +20,14 @@ starts the engine itself.
 
 - `guide.md`: the full reference for the card format. Read all of it first.
 - `check-card.cjs`: the checker. Needs only Node.
-- `examples/`: a complete engine card and a fork card to copy the shape from.
+- `examples/`: a complete engine card and a fork card to copy the shape from, and
+  `native-llama.cpp.json` and `native-strata.json`, the cards of the two engines
+  built into the app: real parameter lists (about 200 and 44 parameters) as the
+  app itself shows them. Match their style (group names and icons, labels,
+  descriptions, placeholders, types) so your card looks like the rest of the app.
+  Read one group of them, not the whole file, and do not copy parameters from
+  them into your card: only what your engine has. Their `native` key says what
+  the app does itself; a card of yours has no `native`.
 
 The same files live in the XLM Studio repository, which is the source of truth
 if these copies look old: `docs/engine-cards.md` (the guide) and

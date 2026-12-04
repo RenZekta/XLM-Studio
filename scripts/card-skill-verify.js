@@ -56,6 +56,14 @@ check('names this machine\'s cards and engines folders', written.includes('/data
 check('gives the checker command with its real path', written.includes(path.join(dir, 'check-card.cjs')))
 check('keeps the instructions of the repository', written.includes('## Steps') && written.includes('Report back'))
 check('is detected as installed', Skill.cardSkillInstalled(home) === true)
+const nativeDir = path.join(__dirname, '..', 'resources', 'engine-cards')
+r = Skill.writeCardSkill({ skillSourceDir: skillSrc, guidePath: guide, nativeCardsDir: nativeDir }, machine, home)
+check('the cards of the built-in engines are added to the examples', r.success && ['native-llama.cpp.json', 'native-strata.json'].every(f => fs.existsSync(path.join(dir, 'examples', f))), r.error)
+check('the added examples are the shipped cards', fs.readFileSync(path.join(dir, 'examples', 'native-strata.json'), 'utf-8') === fs.readFileSync(path.join(nativeDir, 'strata.json'), 'utf-8'))
+check('the skill tells the agent about them', /native-llama\.cpp\.json/.test(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf-8')))
+r = Skill.writeCardSkill({ skillSourceDir: skillSrc, guidePath: guide }, machine, home)
+check('without them the skill is as before', r.success && !fs.existsSync(path.join(dir, 'examples', 'native-llama.cpp.json')))
+
 check('the guide is the repository guide', fs.readFileSync(path.join(dir, 'guide.md'), 'utf-8') === guideText)
 
 fs.writeFileSync(path.join(dir, 'stale.txt'), 'x')

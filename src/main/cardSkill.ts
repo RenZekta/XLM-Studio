@@ -22,6 +22,9 @@ export interface CardSkillSources {
   skillSourceDir: string
   // docs/engine-cards.md
   guidePath: string
+  // The cards shipped for the app's own engines (resources/engine-cards), copied
+  // into examples/ as native-<id>.json: real, complete parameter lists to match.
+  nativeCardsDir?: string
 }
 
 export interface CardSkillMachine {
@@ -63,6 +66,11 @@ export function writeCardSkill(sources: CardSkillSources, machine: CardSkillMach
     copyFileSync(checker, join(dir, 'check-card.cjs'))
     const examples = join(sources.skillSourceDir, 'examples')
     if (existsSync(examples)) for (const f of readdirSync(examples)) copyFileSync(join(examples, f), join(dir, 'examples', f))
+    if (sources.nativeCardsDir && existsSync(sources.nativeCardsDir)) {
+      for (const f of readdirSync(sources.nativeCardsDir)) {
+        if (f.toLowerCase().endsWith('.json')) copyFileSync(join(sources.nativeCardsDir, f), join(dir, 'examples', `native-${f}`))
+      }
+    }
     return { success: true, dir }
   } catch (err) {
     return { success: false, dir, error: err instanceof Error ? err.message : String(err) }

@@ -304,6 +304,49 @@ check('fork loader: the warning is written beside the card', /Warnings:/.test(fs
 check('fork loader: a refused fork card is not active', !L.activeForkCards().some(f => f.id === 'bad-fork') && L.listLoadedCards().find(c => c.id === 'bad-fork').errors.length > 0)
 check('fork loader: a refused fork card gets an errors file', /Errors/.test(fs.readFileSync(path.join(customDir, 'bad-fork.errors.txt'), 'utf8')))
 
+// ----- cards of the built-in engines (llama.cpp, Strata) -----
+{
+  const shipped = path.join(root, 'resources', 'engine-cards')
+  const read = name => JSON.parse(fs.readFileSync(path.join(shipped, name), 'utf8'))
+  const nativeBase = () => ({ cardVersion: 1, id: 'llama.cpp', label: 'llama.cpp', native: 'The app runs it.', engine: { folder: 'llama.cpp' }, params: { categories: [{ name: 'Server', icon: 'Server', commands: [{ arg: '--port', label: 'Port', description: 'Port.', type: 'number' }] }] } })
+  const nv = C.validateEngineCard(nativeBase(), { native: true })
+  check('native: a card for a built-in engine is valid in native mode, without launch', !!nv.card && nv.errors.length === 0, nv.errors.join('; '))
+  check('native: the note is kept on the card', nv.card.native === 'The app runs it.')
+  check('native: a built-in id is refused in a custom card', C.validateEngineCard(nativeBase()).errors.some(e => /built-in engine/.test(e)))
+  check('native: "native" in a custom card is only an unknown key', C.validateEngineCard({ ...base(), native: 'x' }).warnings.some(w => /native/.test(w)) && C.validateEngineCard({ ...base(), native: 'x' }).card.native === undefined)
+  check('native: native mode needs the note', C.validateEngineCard({ ...nativeBase(), native: undefined }, { native: true }).errors.some(e => /native: required/.test(e)))
+  check('native: native mode is only for built-in engines', C.validateEngineCard({ ...nativeBase(), id: 'my-engine' }, { native: true }).errors.some(e => /not a built-in engine/.test(e)))
+  check('native: a launch block is still checked when there is one', C.validateEngineCard({ ...nativeBase(), launch: { file: '/abs', argv: [] } }, { native: true }).errors.some(e => /launch.file/.test(e)))
+  check('native: other cards still need launch', C.validateEngineCard({ ...base(), launch: undefined }).errors.some(e => /launch: required/.test(e)))
+
+  for (const [file, id, minParams] of [['llama.cpp.json', 'llama.cpp', 150], ['strata.json', 'strata', 30]]) {
+    const v = C.validateEngineCard(read(file), { native: true })
+    check(`shipped ${file}: valid with nothing to warn about`, !!v.card && v.errors.length === 0 && v.warnings.length === 0, v.errors.concat(v.warnings).join('; '))
+    const cmds = (v.card?.params?.categories ?? []).flatMap(c => c.commands)
+    check(`shipped ${file}: its id is the engine's`, v.card?.id === id && E.isBuiltinEngine(id))
+    check(`shipped ${file}: a full parameter list`, cmds.length >= minParams, String(cmds.length))
+    const args = cmds.map(c => c.arg)
+    check(`shipped ${file}: every parameter is listed once`, new Set(args).size === args.length, args.filter((a, i) => args.indexOf(a) !== i).join(', '))
+    check(`shipped ${file}: every parameter says what it is`, cmds.every(c => c.label && c.description && c.type))
+  }
+  check('shipped llama.cpp card: its launch is llama-server\'s', !!C.validateEngineCard(read('llama.cpp.json'), { native: true }).card.launch.argv.length)
+
+  // The loader: native cards feed the parameter list and are not card engines.
+  const nCustom = path.join(tmp, 'native-custom'); fs.mkdirSync(nCustom)
+  fs.writeFileSync(path.join(nCustom, 'imposter.json'), JSON.stringify({ ...base(), id: 'llama.cpp' }))
+  fs.writeFileSync(path.join(nCustom, 'imposter2.json'), JSON.stringify({ ...nativeBase(), id: 'strata' }))
+  fs.writeFileSync(path.join(nCustom, 'fork.json'), JSON.stringify({ cardVersion: 1, id: 'nfork', label: 'N fork', extends: 'llama.cpp', source: { repo: 'o/r' }, params: { categories: [{ name: 'X', commands: [{ arg: '--ctx-size', label: 'c', description: 'd', type: 'number' }] }] } }))
+  L.initEngineCards(shipped, nCustom, () => {}, () => (L.nativeCardOf('llama.cpp')?.params?.categories ?? []).flatMap(c => c.commands.flatMap(x => [x.arg, ...(x.aliases ?? [])])))
+  const nl = L.listLoadedCards()
+  check('native loader: both shipped cards are listed as built-in', ['llama.cpp', 'strata'].every(id => nl.some(c => c.id === id && c.source === 'built-in' && c.card?.native)))
+  check('native loader: the parameter list is there for each', L.nativeCardOf('llama.cpp').params.categories.length > 5 && L.nativeCardOf('strata').params.categories.length > 5)
+  check('native loader: they are not card engines', L.engineCardOf('llama.cpp') === null && L.engineCardOf('strata') === null && L.activeEngineCards().length === 0)
+  check('native loader: the built-in engines keep their own definitions', E.ENGINES['llama.cpp'].install === 'release' && E.ENGINES.strata.kind === 'model-specific')
+  check('native loader: a custom card cannot take a built-in id', ['imposter.json', 'imposter2.json'].every(f => !L.listLoadedCards().find(c => c.file.endsWith(f)).card))
+  check('native loader: fork cards are checked against the llama.cpp card', L.listLoadedCards().find(c => c.id === 'nfork').warnings.some(w => /--ctx-size/.test(w)))
+  check('native loader: a card without a note is not native', L.nativeCardOf('my-engine') === null)
+}
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
 process.exit(failed ? 1 : 0)
