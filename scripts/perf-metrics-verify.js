@@ -2,7 +2,8 @@
 // behind an API key: a Template that sets --api-key still gets its generation
 // and prefill points recorded, for Strata (JSON totals) and llama.cpp
 // (Prometheus text). A Strata session whose /metrics cannot be read is recorded
-// from its log lines instead, and the refusal is reported.
+// from its log lines instead, and the refusal is reported once the server
+// says ready: a loading engine answers 503 by design.
 //
 //   node scripts/perf-metrics-verify.js
 
@@ -53,7 +54,8 @@ const wait = ms => new Promise(r => setTimeout(r, ms))
 server.listen(0, '127.0.0.1', async () => {
   const port = server.address().port
   const notes = []
-  P.initPerfMonitor(path.join(tmp, 'data'), { getLiveTemplateName: () => undefined, getMaxSessions: () => 5, isServerReady: () => true, onNote: (id, name, msg) => notes.push([id, msg]) })
+  const notReady = new Set()
+  P.initPerfMonitor(path.join(tmp, 'data'), { getLiveTemplateName: () => undefined, getMaxSessions: () => 5, isServerReady: (id) => !notReady.has(id), onNote: (id, name, msg) => notes.push([id, msg]) })
   P.startTracking('strata-key', port, 'Strata', 'strata', KEY)
   P.startTracking('llama-key', port, 'llama', 'llama.cpp', KEY)
   P.startTracking('strata-nokey', port, 'Strata', 'strata')
@@ -86,6 +88,17 @@ server.listen(0, '127.0.0.1', async () => {
   P.recordStrataLog('llama-key', request[5])
   await wait(3800)
   check('log lines of other engines are ignored', gen('llama-key').length === 1)
+
+  const loading = http.createServer((req, res) => { res.writeHead(503).end(JSON.stringify({ error: { message: 'the engine is not running' } })) })
+  await new Promise(r => loading.listen(0, '127.0.0.1', r))
+  notReady.add('strata-loading')
+  P.startTracking('strata-loading', loading.address().port, 'Strata', 'strata')
+  await wait(2300)
+  check('a loading server answering 503 is not reported before it says ready', notes.filter(n => n[0] === 'strata-loading').length === 0, JSON.stringify(notes.filter(n => n[0] === 'strata-loading')))
+  notReady.delete('strata-loading')
+  await wait(2300)
+  check('the same 503 is reported once the server says ready', notes.filter(n => n[0] === 'strata-loading').length === 1 && /503/.test(notes.find(n => n[0] === 'strata-loading')[1]), JSON.stringify(notes.filter(n => n[0] === 'strata-loading')))
+  loading.close()
   P.stopAllTracking()
   server.close()
   fs.rmSync(tmp, { recursive: true, force: true })

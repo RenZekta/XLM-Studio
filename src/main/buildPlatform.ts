@@ -15,6 +15,10 @@ export const NATIVE_PLATFORM: BuildPlatform = buildPlatformOfHost(process.platfo
 // structure alone.
 export const BACKEND_TYPE_MARKER = '.xlm-backend-type'
 
+// Written into an installed build's folder by a compile; it tells a compiled
+// build from a downloaded one in the same type folder (see sourceBuild.ts).
+export const SOURCE_MARKER = '.xlm-source.json'
+
 // Windows builds always carry .exe/.dll files, macOS ones .dylib, Linux ones
 // .so libraries. Null when nothing in the folder says which.
 export function detectBuildPlatform(dir: string, depth = 0): BuildPlatform | null {

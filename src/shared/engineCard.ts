@@ -4,14 +4,14 @@
 // Kept free of Node and React so the main process, the renderer and
 // scripts/engine-card-verify.js all read it the same way.
 
-import type { CommandCategory, CommandParam } from './types'
+import type { CommandCategory, CommandParam, CommandsSchema, NativeSectionDef } from './types'
 import type { EngineDef } from './engines'
 import { isBuiltinEngine } from './engines'
 import { exprRefs, parseExpr, type Ast } from './cardExpr'
 import { emptyCardContext, type CardContext } from './cardContext'
 import {
-  checkCardLogic, checkInstall, checkRelease, checkSource,
-  type CardBlock, type CardCheckpoints, type CardInstall, type CardMemory, type CardOverrides, type CardPreset, type CardRelease, type CardRule, type CardSource
+  checkCardLogic, nativeLayoutOf, checkInstall, checkRelease, checkSource,
+  type CardBlock, type CardChrome, type CardCheckpoints, type CardInstall, type CardMemory, type CardOverrides, type CardPreset, type CardRelease, type CardRule, type CardSource
 } from './cardLogic'
 import { cardParamTokens, resolveCard, type ResolvedCard } from './cardRules'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from './customArgs'
@@ -19,8 +19,18 @@ import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from './customArgs'
 export const CARD_VERSION = 1
 
 export type CardPlatform = 'windows' | 'macos' | 'linux' | 'default'
+export type CardSdkKind = 'rocm' | 'cuda'
 export type CardOs = 'windows' | 'macos' | 'linux'
 export const CARD_OSES: CardOs[] = ['windows', 'macos', 'linux']
+
+// The parameter schema an engine's editor lists: the card's parameters. The card of a built-in
+// engine also describes what its editor adds (internal switches the editor keeps in its own
+// state); they are not parameters of the engine, so they are not listed as such.
+export function engineCommandsSchema(card: Pick<EngineCard, 'cardVersion' | 'params' | 'native'>): CommandsSchema {
+  const categories: CommandCategory[] = JSON.parse(JSON.stringify(card.params?.categories ?? []))
+  if (card.native !== undefined) for (const c of categories) c.commands = c.commands.filter(x => !x.internal)
+  return { version: `card-${card.cardVersion}`, categories, ...(card.native !== undefined ? { layout: nativeLayoutOf(card) } : {}) }
+}
 
 export interface CardReady {
   // Regular expression tested against each line the engine prints.
@@ -29,14 +39,26 @@ export interface CardReady {
   http?: string
 }
 
-// Prometheus text read with llama.cpp's metric names, so the Performance view
-// can chart it.
+// Prometheus text the Performance view can chart. `prometheus` reads llama.cpp's metric
+// names; `ares` reads the names Ares serves (shared/aresMetrics.ts translates them).
 export interface CardMetrics {
   path?: string
-  format: 'prometheus' | 'none'
+  format: 'prometheus' | 'ares' | 'basalt' | 'none'
 }
 
 export type CardFile = string | string[]
+
+// Which files identify an engine, so the app can tell a folder (an install, a clone) or a
+// GitHub repository that holds it from one that does not. Every entry must be found; an
+// entry that is a list is met by any one of its files.
+export interface CardDetect {
+  // In an engine's folder, at any depth ("*" matches within one name).
+  files: CardFile[]
+  // In a repository, as paths from its root (no "*"); `files` when left out.
+  repo?: CardFile[]
+  // Folders besides the root where the repository's files may sit (Strata keeps them in terminal/).
+  roots?: string[]
+}
 
 export interface CardLaunch {
   // Launcher, relative to the engine folder: a file, or a list of candidates
@@ -50,6 +72,15 @@ export interface CardLaunch {
   ready?: CardReady
   stop?: { graceMs?: number }
   metrics?: CardMetrics
+  probe?: CardProbe
+}
+
+// Something the app asks the installed engine, to know what this build can do. The launcher is run with
+// `argv` (no model, port or placeholder: it answers and exits) and its output is read as JSON.
+export interface CardProbe {
+  argv: string[]
+  // Where in the JSON the list of `general.architecture` names is: a key, or keys joined by dots.
+  architectures?: string
 }
 
 export interface CardParams {
@@ -57,6 +88,10 @@ export interface CardParams {
   rules?: CardRule[]
   blocks?: CardBlock[]
   presets?: CardPreset[]
+  // Only in the card of an engine the app draws itself: the widgets above its sections.
+  chrome?: CardChrome
+  sections?: NativeSectionDef[]
+  hidden?: string[]
 }
 
 export interface EngineCard {
@@ -65,7 +100,18 @@ export interface EngineCard {
   label: string
   description?: string
   // `platforms`: the systems the engine runs on; left out, all of them.
-  engine: { folder: string; platforms?: CardOs[] }
+  // `detect`: which files say a folder or a repository is this engine. Required: the
+  // app places an engine by it, and refuses one no card can place.
+  // `sdk`: the SDK the engine is built and run with, "rocm" or "cuda". The app then runs the install steps
+  // and the engine with that SDK's compiler and libraries (its own SDK, else one on the system), as it does
+  // for the builds it makes itself, and says so in the install log when it finds none.
+  // `sdkMin`: the oldest release of that SDK the engine builds with ("13.0" for an engine that needs CUDA 13). A
+  // toolkit older than it is not used, and where the app can install one (CUDA on Linux and Windows) it installs a
+  // new one when none fits.
+  // `modelExtensions`: the file extensions of the models the engine runs, for an engine that
+  // runs a format of its own (Basalt's ".basalt"). Left out, the engine takes GGUF files
+  // like llama.cpp. With it the engine is offered only for such files, and such files only to it.
+  engine: { folder: string; platforms?: CardOs[]; detect: CardDetect; modelExtensions?: string[]; sdk?: CardSdkKind; sdkMin?: string }
   // Only in the cards shipped for the app's own engines: what the app does itself
   // for this engine, which no card can describe. Such a card feeds the parameter list.
   native?: string
@@ -106,12 +152,12 @@ export const DEFAULT_READY: CardReady = { http: '/v1/models' }
 
 const PARAM_TYPES = ['boolean', 'number', 'string', 'select', 'text']
 const WIDGET_TYPES: Record<string, string[]> = {
-  slider: ['number'], segmented: ['select'], tristate: ['boolean'], password: ['string', 'text'], textarea: ['text', 'string'],
+  slider: ['number', 'string'], segmented: ['select'], tristate: ['boolean'], password: ['string', 'text'], textarea: ['text', 'string'],
   file: ['string', 'text'], folder: ['string', 'text'], list: ['string', 'text'], keyvalue: ['text', 'string']
 }
 const DYNAMIC_FIELDS = ['label', 'description', 'default', 'min', 'max']
 const SLIDER_SCALES = ['linear', 'ladder']
-const METRIC_FORMATS = ['prometheus', 'none']
+const METRIC_FORMATS = ['prometheus', 'ares', 'basalt', 'none']
 const PLATFORMS = ['windows', 'macos', 'linux', 'default']
 const RESERVED_FOLDERS = new Set(['strata-data'])
 
@@ -230,7 +276,8 @@ function checkParam(p: Record<string, unknown>, where: string, errors: string[],
     if (typeof q.internal !== 'boolean') errors.push(`${where}.internal: must be true or false`)
     else if (q.internal && (q.offArg !== undefined || q.format !== undefined || exprs.emit !== undefined)) errors.push(`${where}: an internal parameter is never sent, so it cannot have "offArg", "format" or "emit"`)
   }
-  const keys = ['arg', 'short', 'aliases', 'label', 'description', 'type', 'default', 'options', 'min', 'max', 'placeholder', 'env', 'deprecated', 'requireValue', 'emptyLabel', 'optionLabels', 'offArg', 'format', 'widget', 'slider', 'internal', 'repeat', 'join', 'valueMap', 'optionsBy', 'icon']
+  if (q.common !== undefined && typeof q.common !== 'boolean') errors.push(`${where}.common: must be true or false`)
+  const keys = ['arg', 'short', 'aliases', 'label', 'description', 'type', 'default', 'options', 'min', 'max', 'placeholder', 'env', 'deprecated', 'requireValue', 'emptyLabel', 'optionLabels', 'offArg', 'format', 'widget', 'slider', 'internal', 'common', 'repeat', 'join', 'valueMap', 'optionsBy', 'icon']
   for (const k of Object.keys(q)) if (!keys.includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`)
   return {
     ...(q as unknown as CommandParam),
@@ -343,6 +390,60 @@ export interface ValidateOptions {
   native?: boolean
 }
 
+
+function plainRelPath(p: string): boolean {
+  return p.length > 0 && !/^([a-zA-Z]:|[\\/])/.test(p) && !p.split(/[\\/]/).some(seg => seg === '..' || seg === '')
+}
+
+function checkFileList(raw: unknown, where: string, errors: string[], allowWildcard: boolean): CardFile[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) { errors.push(`${where}: must be a list of files, or of lists of files of which any one will do`); return undefined }
+  const out: CardFile[] = []
+  for (const entry of raw) {
+    const names = typeof entry === 'string' ? [entry] : Array.isArray(entry) && entry.length > 0 && entry.every(isStr) ? entry as string[] : null
+    if (!names) { errors.push(`${where}: each entry must be a file path, or a non-empty list of paths`); return undefined }
+    for (const n of names) {
+      if (!plainRelPath(n)) { errors.push(`${where}: "${n}" must be a path inside the folder, written with / (no .. and no leading /)`); return undefined }
+      if (!allowWildcard && n.includes('*')) { errors.push(`${where}: "${n}" has a *; a repository's files are looked up by their exact path`); return undefined }
+    }
+    out.push(entry as CardFile)
+  }
+  return out
+}
+
+function checkDetect(raw: unknown, errors: string[], warnings: string[]): CardDetect | undefined {
+  if (!isObj(raw)) { errors.push('engine.detect: must be an object with "files"'); return undefined }
+  unknownKeys(raw, ['files', 'repo', 'roots'], 'engine.detect', warnings)
+  const before = errors.length
+  const files = checkFileList(raw.files, 'engine.detect.files', errors, true)
+  const repo = raw.repo !== undefined ? checkFileList(raw.repo, 'engine.detect.repo', errors, false) : undefined
+  let roots: string[] | undefined
+  if (raw.roots !== undefined) {
+    if (!Array.isArray(raw.roots) || !raw.roots.every(r => isStr(r) && plainRelPath(r))) errors.push('engine.detect.roots: must be a list of folders inside the repository')
+    else roots = raw.roots as string[]
+  }
+  if (errors.length > before || !files) return undefined
+  return { files, ...(repo ? { repo } : {}), ...(roots ? { roots } : {}) }
+}
+
+// The files that identify a card's engine in a folder.
+export function cardDetectFiles(card: Pick<EngineCard, 'engine'>): CardFile[] {
+  return card.engine.detect.files
+}
+
+// The files that identify the engine's repository, and the folders besides its root they may sit in.
+export function cardRepoDetect(card: Pick<EngineCard, 'engine'>): { files: CardFile[]; roots: string[] } {
+  const d = card.engine.detect
+  return { files: d.repo ?? d.files, roots: ['', ...(d.roots ?? [])] }
+}
+
+// Whether `exists` finds every entry of a detection list (a list entry needs any one of its files).
+export function detectionMet(files: CardFile[], exists: (path: string) => boolean | Promise<boolean>): Promise<boolean> {
+  return Promise.all(files.map(async entry => {
+    for (const n of typeof entry === 'string' ? [entry] : entry) if (await exists(n)) return true
+    return false
+  })).then(all => all.length > 0 && all.every(Boolean))
+}
+
 export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): CardValidation {
   const errors: string[] = []
   const warnings: string[] = []
@@ -360,7 +461,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   if (!isObj(raw.engine) || !isStr(raw.engine.folder)) errors.push('engine.folder: required, the engine\'s folder name inside the engines folder')
   else {
     folder = raw.engine.folder.trim()
-    unknownKeys(raw.engine, ['folder', 'platforms'], 'engine', warnings)
+    unknownKeys(raw.engine, ['folder', 'platforms', 'detect', 'modelExtensions', 'sdk', 'sdkMin'], 'engine', warnings)
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith('.')) errors.push('engine.folder: must be a plain folder name')
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`)
   }
@@ -376,13 +477,40 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
     }
   }
 
+  let modelExtensions: string[] | undefined
+  if (isObj(raw.engine) && raw.engine.modelExtensions !== undefined) {
+    const x = raw.engine.modelExtensions
+    if (!Array.isArray(x) || x.length === 0 || x.some(e => !isStr(e) || !/^\.[a-z0-9]{1,12}$/i.test(e))) {
+      errors.push('engine.modelExtensions: must be a list of file extensions, each with its dot (".basalt")')
+    } else {
+      modelExtensions = [...new Set(x.map(e => (e as string).toLowerCase()))]
+    }
+  }
+
+  let sdk: CardSdkKind | undefined
+  if (isObj(raw.engine) && raw.engine.sdk !== undefined) {
+    if (raw.engine.sdk === 'rocm' || raw.engine.sdk === 'cuda') sdk = raw.engine.sdk
+    else errors.push('engine.sdk: must be "rocm" or "cuda"')
+  }
+
+  let sdkMin: string | undefined
+  if (isObj(raw.engine) && raw.engine.sdkMin !== undefined) {
+    if (!isStr(raw.engine.sdkMin) || !/^\d+(\.\d+){0,2}$/.test(raw.engine.sdkMin)) errors.push('engine.sdkMin: must be a version such as "13.0"')
+    else if (!sdk) errors.push('engine.sdkMin: needs engine.sdk, which names the SDK it is the oldest release of')
+    else sdkMin = raw.engine.sdkMin
+  }
+
+  const detect = isObj(raw.engine) ? (raw.engine.detect === undefined
+    ? (errors.push('engine.detect: required, the files that identify the engine: { "files": [["bin/server", "bin/server.exe"]], "repo": ["setup.py"] }'), undefined)
+    : checkDetect(raw.engine.detect, errors, warnings)) : undefined
+
   let launch: CardLaunch | null = null
   if (!isObj(raw.launch)) {
     if (opts.native) launch = { file: [], argv: [] }
     else errors.push('launch: required')
   } else {
     const l = raw.launch
-    unknownKeys(l, ['file', 'argv', 'env', 'ready', 'stop', 'metrics'], 'launch', warnings)
+    unknownKeys(l, ['file', 'argv', 'env', 'ready', 'stop', 'metrics', 'probe'], 'launch', warnings)
     const files: string[] = []
     const addFile = (v: unknown, where: string): void => {
       const list = Array.isArray(v) ? v : [v]
@@ -427,6 +555,15 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
       if (!isObj(l.metrics) || typeof l.metrics.format !== 'string' || !METRIC_FORMATS.includes(l.metrics.format)) errors.push(`launch.metrics.format: must be one of ${METRIC_FORMATS.join(', ')}`)
       else if (l.metrics.path !== undefined && !(isStr(l.metrics.path) && l.metrics.path.startsWith('/'))) errors.push('launch.metrics.path: must be a path starting with "/"')
     }
+    if (l.probe !== undefined) {
+      if (!isObj(l.probe) || !Array.isArray(l.probe.argv) || l.probe.argv.length === 0 || l.probe.argv.some(a => !isStr(a) || /[{}]/.test(a))) {
+        errors.push('launch.probe.argv: must be a list of arguments without placeholders, such as ["--help-json"]')
+      } else {
+        unknownKeys(l.probe, ['argv', 'architectures'], 'launch.probe', warnings)
+        if (l.probe.architectures !== undefined && !(isStr(l.probe.architectures) && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(l.probe.architectures))) errors.push('launch.probe.architectures: must be a key of the JSON, or keys joined by dots ("architectures")')
+        else if (l.probe.architectures === undefined) warnings.push('launch.probe: names nothing to read (set "architectures")')
+      }
+    }
     launch = l as unknown as CardLaunch
   }
 
@@ -453,18 +590,18 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
     }
     for (const k of Object.keys(release.assets)) if (CARD_OSES.includes(k as CardOs) && !platforms.includes(k as CardOs)) warnings.push(`release.assets.${k} is never used: the engine does not run on ${k}`)
   }
-  if (logic.rules || logic.blocks || logic.presets) {
-    if (!checked) errors.push('params.rules, blocks and presets need params.categories')
+  if (logic.rules || logic.blocks || logic.presets || logic.chrome || logic.sections || logic.hidden) {
+    if (!checked) errors.push('params.rules, blocks, presets and chrome need params.categories')
   }
   if (errors.length > 0 || !launch) return { card: null, errors, warnings }
-  const params = checked ? { ...checked.params, ...(logic.rules ? { rules: logic.rules } : {}), ...(logic.blocks ? { blocks: logic.blocks } : {}), ...(logic.presets ? { presets: logic.presets } : {}) } : undefined
+  const params = checked ? { ...checked.params, ...(logic.rules ? { rules: logic.rules } : {}), ...(logic.blocks ? { blocks: logic.blocks } : {}), ...(logic.presets ? { presets: logic.presets } : {}), ...(logic.chrome ? { chrome: logic.chrome } : {}), ...(logic.sections ? { sections: logic.sections } : {}), ...(logic.hidden ? { hidden: logic.hidden } : {}) } : undefined
   return {
     card: {
       cardVersion: raw.cardVersion as number,
       id: raw.id as string,
       label: (raw.label as string).trim(),
       description: typeof raw.description === 'string' ? raw.description : undefined,
-      engine: { folder, ...(platforms ? { platforms } : {}) },
+      engine: { folder, ...(platforms ? { platforms } : {}), ...(modelExtensions ? { modelExtensions } : {}), ...(sdk ? { sdk } : {}), ...(sdkMin ? { sdkMin } : {}), detect: detect! },
       ...(opts.native && isStr(raw.native) ? { native: raw.native } : {}),
       ...(source ? { source } : {}),
       ...(install ? { install } : {}),
@@ -480,14 +617,27 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   }
 }
 
+// The parameters a card marks as common, which make up its Common view.
+export function commonArgsOf(card: Pick<EngineCard, 'params'>): Set<string> {
+  const out = new Set<string>()
+  for (const c of card.params?.categories ?? []) for (const p of c.commands) if (p.common && !p.internal) out.add(p.arg)
+  return out
+}
+
+// A card has a Common view when it marks at least one parameter common; otherwise there is only the full list.
+export function cardHasCommon(card: Pick<EngineCard, 'params'>): boolean {
+  return commonArgsOf(card).size > 0
+}
+
 export function cardToEngineDef(card: EngineCard): EngineDef {
   return {
     id: card.id,
     label: card.label,
-    kind: 'generic',
+    kind: card.engine.modelExtensions ? 'model-specific' : 'generic',
+    ...(card.engine.modelExtensions ? { modelExtensions: card.engine.modelExtensions } : {}),
     install: card.source ? 'git' : 'local',
     caps: {
-      gpuLayers: false, backendSelection: 'flag', paramViewModes: false, slotCheckpoints: !!card.checkpoints,
+      gpuLayers: false, backendSelection: 'flag', paramViewModes: cardHasCommon(card), slotCheckpoints: !!card.checkpoints,
       autoFit: false, samplingFlags: false, vramEstimator: card.memory ? 'llama' : 'none'
     },
     buildLabel: 'Engine version',
@@ -662,6 +812,25 @@ export function cardContextOf(input: CardLaunchInput): CardContext {
   return { ...base, ...input.context, args: input.args }
 }
 
+// Whether a launch word takes a value from the Template ({model}, {port}, {host}, {apiKey}, {name}, ...).
+const fromTemplate = (word: string) => /\{(?!params\})[A-Za-z]+\}/.test(word)
+
+// The flags the launch gives a value from the Template: the model, port, host, API key, name. The app sets them,
+// so the Custom Arguments leave them out. They are read from the launch's own argument list, so each card names
+// its own (`--port` or `-p`); a fork card has no launch of its own and keeps llama.cpp's.
+export function cardReservedFlags(card: Pick<EngineCard, 'launch'>): Set<string> {
+  const words = card.launch.argv.flatMap(t => Array.isArray(t) ? t : [t])
+  const out = new Set<string>()
+  words.forEach((word, i) => {
+    if (!word.startsWith('-')) return
+    const eq = word.indexOf('=')
+    if (eq > 0) { if (fromTemplate(word.slice(eq + 1))) out.add(word.slice(0, eq)); return }
+    const next = words[i + 1]
+    if (next !== undefined && !next.startsWith('-') && fromTemplate(next)) out.add(word)
+  })
+  return out
+}
+
 // The launcher's arguments, or what is missing for them. `resolved` is the
 // state the arguments were built from, for previews that show what was applied.
 export function buildCardArgv(card: EngineCard, input: CardLaunchInput): { argv: string[]; resolved: ResolvedCard } | { error: string } {
@@ -674,7 +843,7 @@ export function buildCardArgv(card: EngineCard, input: CardLaunchInput): { argv:
   const argv: string[] = []
   for (const token of card.launch.argv) {
     // Free-text flags the card does not list follow the listed parameters.
-    if (token === '{params}') { argv.push(...cardParamTokens(card, resolved, ctx), ...customArgsLaunchTokens(resolved.args[CUSTOM_ARGS_KEY])); continue }
+    if (token === '{params}') { argv.push(...cardParamTokens(card, resolved, ctx), ...customArgsLaunchTokens(resolved.args[CUSTOM_ARGS_KEY], cardReservedFlags(card))); continue }
     if (Array.isArray(token)) {
       const filled = token.map(t => fill(t, values))
       if (!filled.some(f => f.empty)) argv.push(...filled.map(f => f.text))
@@ -714,4 +883,20 @@ export interface EngineCardInfo {
   warnings: string[]
   launcher: string | null
   card: EngineCard | null
+}
+
+// What a probe's output says: the architectures, when the JSON has the list where the card says. Anything else
+// (not JSON, no such key, not a list of short names) is "not known", never an error: an older build of the engine
+// does not answer, and the card then shows no warning rather than a wrong one.
+export function parseProbeOutput(stdout: string, probe: CardProbe): { architectures: string[] | null } {
+  const none = { architectures: null }
+  if (!probe.architectures) return none
+  let value: unknown
+  try { value = JSON.parse(stdout) } catch { return none }
+  for (const key of probe.architectures.split('.')) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.prototype.hasOwnProperty.call(value, key)) return none
+    value = (value as Record<string, unknown>)[key]
+  }
+  if (!Array.isArray(value) || value.length > 500 || value.some(x => typeof x !== 'string' || x.length === 0 || x.length > 100)) return none
+  return { architectures: [...new Set(value as string[])] }
 }

@@ -8,6 +8,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
+const YAML = require('yaml')
 
 const root = path.join(__dirname, '..')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-verify-'))
@@ -49,7 +50,7 @@ const input = (over = {}) => ({
   check('a duplicate name is skipped and reported', skipped.length === 1 && skipped[0].name === 'Qwen' && skipped[0].reason === 'duplicate-name')
   const gemma = providers[0].models.find(m => m.id === 'Gemma')
   check('a projector means image input', gemma.vision === true && providers[0].models.find(m => m.id === 'Qwen').vision === false)
-  check('max output tokens is 85% of the context window by default', gemma.contextWindow === 16384 && gemma.maxTokens === 13926 && gemma.outputPercent === 85)
+  check('max output tokens is 13% of the context window by default', gemma.contextWindow === 16384 && gemma.maxTokens === 2129 && gemma.outputPercent === 13)
 }
 {
   const { providers } = H.buildHarnessProviders([tpl('A', { serverPort: 7001 })], input({ override: { enabled: false, port: 1234, serveOnLocalNetwork: false, apiKeyEnabled: false, apiKey: '' } }))
@@ -72,7 +73,7 @@ const input = (over = {}) => ({
       tpl('S2', { engine: 'strata', args: { '--vision': 'no' } }),
       tpl('S3', { engine: 'strata', args: { '--vision': 'cpu' } })
     ], input()).providers[0].models
-    check('strata: --context is the window', sp[0].contextWindow === 65536 && sp[0].maxTokens === 55705)
+    check('strata: --context is the window', sp[0].contextWindow === 65536 && sp[0].maxTokens === 8519)
     check('strata: no --context falls back to a native size', sp[1].contextWindow > 0)
     check('strata: vision is on unless it is "no"', sp[0].vision && !sp[1].vision && sp[2].vision)
   }
@@ -102,7 +103,7 @@ const prov = H.buildHarnessProviders([
   const p = j.providers['xlm-studio']
   check('pi: the entry has URL, protocol and a placeholder key', p.baseUrl === 'http://localhost:1234/v1' && p.api === 'openai-completions' && p.apiKey === 'xlm-studio')
   const g = p.models.find(m => m.id === 'Gemma')
-  check('pi: model carries context, output limit and image input', g.contextWindow === 16384 && g.maxTokens === 13926 && g.input.join() === 'text,image')
+  check('pi: model carries context, output limit and image input', g.contextWindow === 16384 && g.maxTokens === 2129 && g.input.join() === 'text,image')
   check('pi: running again changes nothing', H.syncPiModels(r.text, prov).changed === false)
 
   const existing = '{\n  // my providers\n  "providers": {\n    "ollama": { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama", "models": [{ "id": "x" }] },\n    "xlm-studio-5555": { "baseUrl": "old" }\n  }\n}\n'
@@ -129,7 +130,7 @@ const prov = H.buildHarnessProviders([
   const p = j.providers['xlm-studio']
   check('opencode: provider uses the V2 shape', p.package === 'aisdk:@ai-sdk/openai-compatible' && p.settings.baseURL === 'http://localhost:1234/v1' && j.$schema === 'https://opencode.ai/config.json')
   const g = p.models['Gemma']
-  check('opencode: model has limits and capabilities', g.modelID === 'Gemma' && g.limit.context === 16384 && g.limit.output === 13926 && g.capabilities.input.join() === 'text,image')
+  check('opencode: model has limits and capabilities', g.modelID === 'Gemma' && g.limit.context === 16384 && g.limit.output === 2129 && g.capabilities.input.join() === 'text,image')
   check('opencode: no key still writes a placeholder apiKey', p.settings.apiKey === 'xlm-studio')
   check('opencode: running again changes nothing', H.syncOpencodeConfig(r.text, prov).changed === false)
   const existing = '{\n  "$schema": "https://opencode.ai/config.json",\n  /* keep */\n  "providers": { "other": { "name": "o" } },\n  "theme": "dark",\n}\n'
@@ -190,7 +191,21 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
     const legacy = H.migrateHarnessSettings({ syncEnabled: true, syncOff: ['pi'] })
     check('settings: the old master switch becomes per-harness switches', legacy.syncOn.join() === 'dsh,opencode,pithagoras' && H.migrateHarnessSettings({ syncEnabled: false }).syncOn.length === 0)
   }
-  check('settings: junk is dropped and values trimmed', s.syncOn.join() === 'dsh,pi' && s.configDirs.dsh === '/h' && !('x' in s.configDirs) && s.pithagorasDir === '/p' && s.autoUpdate === false)
+  check('settings: junk is dropped and values trimmed', s.syncOn.join() === 'dsh,pi' && s.configDirs.dsh === '/h' && !('x' in s.configDirs) && s.pithagorasDir === '/p' && s.autoUpdate === true)
+  check('settings: automatic updates are on unless a saved choice says off', H.DEFAULT_HARNESS_SETTINGS.autoUpdate === true && H.migrateHarnessSettings(undefined).autoUpdate === true && H.migrateHarnessSettings({}).autoUpdate === true && H.migrateHarnessSettings({ autoUpdate: false }).autoUpdate === false && H.migrateHarnessSettings({ autoUpdate: true }).autoUpdate === true)
+}
+
+// ---- Opt-outs: a switch turned off stays off
+{
+  const fresh = H.migrateHarnessSettings(null)
+  check('opt-out: new settings have no harness switched off, so installed ones are adopted', fresh.syncOn.length === 0 && fresh.syncOff.length === 0)
+  const kept = H.migrateHarnessSettings({ syncOn: ['pi'], syncOff: ['goose', 'bogus', 'pi'] })
+  check('opt-out: the list is kept, junk dropped, and a harness that is on is not in it', kept.syncOff.join() === 'goose')
+  const old = H.migrateHarnessSettings({ syncOn: ['pi'] })
+  check('opt-out: settings from before it count the harnesses left off, once one was on, as chosen', old.syncOff.includes('dsh') && !old.syncOff.includes('pi'))
+  check('opt-out: settings with nothing on before it leave every harness open to adoption', H.migrateHarnessSettings({ syncOn: [] }).syncOff.length === 0)
+  check('opt-out: the old master switch off turns every harness off', H.migrateHarnessSettings({ syncEnabled: false }).syncOff.length === H.HARNESS_ORDER.length && H.migrateHarnessSettings({ syncEnabled: true, syncOff: ['pi'] }).syncOff.join() === 'pi')
+  check('opt-out: migrating twice changes nothing', JSON.stringify(H.migrateHarnessSettings(kept)) === JSON.stringify(kept))
 }
 
 // ---- Reasoning
@@ -228,13 +243,28 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('opencode mcp: no mcp and no file means no file', H.syncOpencodeConfig(null, [], null).text === '')
 
   const dsh = H.syncDshPatch('- id: other\n  config:\n    a: 1\n', provs, mcp)
-  check('dsh mcp: an mcp-client entry with streamable-http', dsh.text.includes('id: xlm-studio-mcp') && /name: ["']@deepseek-ai\/dsh-mcp-client["']/.test(dsh.text) && dsh.text.includes('transport: streamable-http') && dsh.text.includes('url: http://127.0.0.1:7777/mcp') && dsh.text.includes('Authorization: Bearer tok'))
+  check('dsh mcp: an mcp-client entry with streamable-http', dsh.text.includes('id: xlm-studio-mcp') && /name: [\"']@deepseek-ai\/dsh-mcp-client[\"']/.test(dsh.text) && dsh.text.includes('transport: streamable-http') && dsh.text.includes('url: http://127.0.0.1:7777/mcp') && dsh.text.includes('Authorization: Bearer tok'))
   check('dsh mcp: the other entry stays', dsh.text.includes('id: other') && dsh.text.includes('a: 1'))
+  const dshRows = YAML.parse(dsh.text)
+  const holder = dshRows.find(r => Array.isArray(r.insert))
+  check('dsh mcp: the row arrives inside an insert wrapper, never bare', holder && holder.insert.length === 1 && holder.insert[0].id === 'xlm-studio-mcp' && !dshRows.some(r => r.id === 'xlm-studio-mcp'))
+  check('dsh mcp: reconnect has an effectively endless budget', holder.insert[0].config.reconnect.maxAttempts === 100000)
   check('dsh mcp: unchanged the second time', !H.syncDshPatch(dsh.text, provs, mcp).changed)
   const moved = H.syncDshPatch(dsh.text, provs, { ...mcp, token: 'new' })
   check('dsh mcp: a new token replaces the entry, not adds one', (moved.text.match(/xlm-studio-mcp/g) || []).length === 1 && moved.text.includes('Bearer new'))
+  const bare = ['# mine', '- id: xlm-studio-mcp', '  name: "@deepseek-ai/dsh-mcp-client"', '  config:', '    serverName: xlm-studio', '    url: http://old/mcp', '- id: other', '  config: {}', ''].join('\n')
+  const fixed = H.syncDshPatch(bare, [], mcp)
+  const fixedRows = YAML.parse(fixed.text)
+  check('dsh mcp: a bare row of an older build is rewritten into the wrapper, not duplicated', fixed.changed && (fixed.text.match(/xlm-studio-mcp/g) || []).length === 1 && !fixedRows.some(r => r.id === 'xlm-studio-mcp') && fixedRows.some(r => r.insert && r.insert[0].config.url === mcp.url) && fixed.text.includes('# mine') && fixedRows.some(r => r.id === 'other'))
+  check('dsh mcp: the rewritten file is stable', !H.syncDshPatch(fixed.text, [], mcp).changed)
+  const twice = H.syncDshPatch(bare + '- insert:\n    - id: xlm-studio-mcp\n      config:\n        serverName: xlm-studio\n    - id: keep-me\n      name: x\n', [], mcp)
+  const twiceRows = YAML.parse(twice.text)
+  check('dsh mcp: only one holder of the server stays', (twice.text.match(/xlm-studio-mcp/g) || []).length === 1 && twice.text.includes('keep-me'))
+  check('dsh mcp: a sibling row inside the wrapper is kept when the entry is replaced', twiceRows.some(r => r.insert && r.insert.some(x => x.id === 'keep-me')))
   const off = H.syncDshPatch(dsh.text, provs, null)
-  check('dsh mcp: removed, providers kept', !off.text.includes('xlm-studio-mcp') && off.text.includes('xlm-studio') && off.text.includes('id: other'))
+  check('dsh mcp: removed, providers kept', !off.text.includes('xlm-studio-mcp') && off.text.includes('xlm-studio') && off.text.includes('id: other') && !off.text.includes('insert'))
+  const offAll = H.syncDshPatch(bare + '- insert:\n    - id: xlm-studio-mcp\n      config: {}\n    - id: keep-me\n      name: x\n', [], null)
+  check('dsh mcp: removal takes every holder and keeps the rows around it', !offAll.text.includes('xlm-studio-mcp') && offAll.text.includes('keep-me') && offAll.text.includes('id: other'))
   check('dsh mcp: mcp alone works without providers', H.syncDshPatch(null, [], mcp).text.includes('xlm-studio-mcp') && !H.syncDshPatch(null, [], mcp).text.includes('llm-pi-ai'))
 }
 
@@ -316,7 +346,7 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('crush: chat completions, a key, no model discovery', cj.providers['xlm-studio'].type === 'completions' && cj.providers['xlm-studio'].api_key === 'xlm-studio' && cj.providers['xlm-studio'].discover_models === false)
   check('crush: a key goes through a shell, so $ is escaped', cj.providers['xlm-studio-9000'].api_key === 'secret\\$1')
   const cm = cj.providers['xlm-studio'].models
-  check('crush: context, vision and thinking are per model', cm.find(m => m.id === 'A').context_window === 32768 && cm.find(m => m.id === 'A').default_max_tokens === 27852 && cm.find(m => m.id === 'A').capabilities.vision === true && cm.find(m => m.id === 'C').reasoning.thinking === 'toggleable' && cm.find(m => m.id === 'A').reasoning.thinking === 'never')
+  check('crush: context, vision and thinking are per model', cm.find(m => m.id === 'A').context_window === 32768 && cm.find(m => m.id === 'A').default_max_tokens === 4259 && cm.find(m => m.id === 'A').capabilities.vision === true && cm.find(m => m.id === 'C').reasoning.thinking === 'toggleable' && cm.find(m => m.id === 'A').reasoning.thinking === 'never')
   check('crush: MCP is an http server', cj.mcp['xlm-studio'].type === 'http' && cj.mcp['xlm-studio'].url === mcp.url && cj.mcp['xlm-studio'].headers.Authorization === 'Bearer tok' && cj.mcp.other.url === 'http://x/mcp')
   check('crush: nothing to change the second time', !H.syncCrushConfig(c1.text, provs, mcp).changed)
   const c2 = JSON.parse(H.syncCrushConfig(c1.text, [], null).text)
@@ -371,10 +401,23 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('output: the share of the window follows the setting', at(50)[0].maxTokens === 5000 && at(100)[0].maxTokens === 10000 && at(1)[0].maxTokens === 100)
   check('output: a model whose window is unknown gets none', at(85)[1].contextWindow === 0 && at(85)[1].maxTokens === 0)
   check('output: out-of-range values are clamped', at(250)[0].maxTokens === 10000 && at(0)[0].maxTokens === 100 && at(-5)[0].maxTokens === 100)
-  check('output: the default is 85', H.DEFAULT_MAX_OUTPUT_PERCENT === 85 && H.migrateHarnessSettings(null).maxOutputPercent === 85 && H.migrateHarnessSettings({ maxOutputPercent: 'x' }).maxOutputPercent === 85)
+  check('output: the default is 13', H.DEFAULT_MAX_OUTPUT_PERCENT === 13 && H.migrateHarnessSettings(null).maxOutputPercent === 13 && H.migrateHarnessSettings({ maxOutputPercent: 'x' }).maxOutputPercent === 13)
   check('output: a saved share is kept and rounded', H.migrateHarnessSettings({ maxOutputPercent: 60 }).maxOutputPercent === 60 && H.migrateHarnessSettings({ maxOutputPercent: 72.6 }).maxOutputPercent === 73 && H.migrateHarnessSettings({ maxOutputPercent: 400 }).maxOutputPercent === 100)
   const crush = JSON.parse(H.syncCrushConfig(null, H.buildHarnessProviders([tpl('U', { args: {} })], input({ maxOutputPercent: 50 })).providers, null).text)
   check('output: Crush with an unknown window budgets from its fallback window', crush.providers['xlm-studio'].models[0].default_max_tokens === Math.floor(H.CRUSH_FALLBACK_CONTEXT / 2))
+}
+
+// ---- The Harnesses page opens with its state already read
+{
+  const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')
+  const app = read('src/renderer/src/App.tsx')
+  const section = read('src/renderer/src/components/HarnessManagerSection.tsx')
+  const store = read('src/renderer/src/store/useStore.ts')
+  check('page: the state is read at launch, in the background, and again when the main process says it changed', /getHarnessState\(\)/.test(app) && /onHarnessesChanged\(/.test(app) && /setHarnessState\(next\)/.test(app))
+  const initBody = app.slice(app.indexOf('async function init()'), app.indexOf('\n    init()'))
+  check('page: the launch read is its own effect, not a step the app init waits for', initBody.length > 500 && !/getHarnessState/.test(initBody))
+  check('page: the section shows the stored state at once, and owns no listener of the change event', /useStore\(s => s\.harnessState\)/.test(section) && !/onHarnessesChanged/.test(section) && !/removeHarnessesChangedListener/.test(section))
+  check('page: the store holds the state and a setter that takes a function, for the switch that moves at once', /harnessState: null/.test(store) && /setHarnessState: \(next\) =>/.test(store))
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')

@@ -3,9 +3,24 @@
   "id": "llama.cpp",
   "label": "llama.cpp",
   "description": "Runs GGUF models with llama-server from llama.cpp or one of its forks.",
-  "native": "Built into XLM Studio, so this is not a card engine and nothing here installs or starts it: the app downloads releases per GPU backend or builds from source, updates them, picks the build, starts llama-server, estimates VRAM and handles GPU layers, auto-fit, the Quick and FULL AUTO presets, slot checkpoints and the sampling parameters itself. What the app reads from this card is the parameter list. A fork card (\"extends\": \"llama.cpp\") adds parameters to it. Read it as a reference for writing a card: the groups, labels, descriptions and placeholders are the style to match, and \"launch\" shows what the app does as a card would say it.",
+  "native": "XLM Studio itself installs and updates this engine (release downloads per GPU backend, source builds), picks the build and starts llama-server, so the card has no install steps or launch. The Template editor is drawn from the rest of the card: parameters, groups, widgets, rules, blocks, presets and layout, in the format a custom card uses, so it can be copied. A fork card (\"extends\": \"llama.cpp\") adds parameters to it. It is the reference for writing a card: match its groups, labels, descriptions and placeholders.",
   "engine": {
-    "folder": "llama.cpp"
+    "folder": "llama.cpp",
+    "detect": {
+      "files": [
+        [
+          "llama-server",
+          "llama-server.exe"
+        ]
+      ],
+      "repo": [
+        "convert_hf_to_gguf.py",
+        [
+          "tools/server/server.cpp",
+          "examples/server/server.cpp"
+        ]
+      ]
+    }
   },
   "launch": {
     "file": {
@@ -45,6 +60,17 @@
             "type": "string",
             "placeholder": "/path/to/model.gguf",
             "env": "LLAMA_ARG_MODEL"
+          },
+          {
+            "arg": "--shard",
+            "aliases": [
+              "--ple"
+            ],
+            "label": "Extra GGUF Shards",
+            "description": "Extra GGUF files of the model, comma separated. They may live anywhere, also on other drives.",
+            "type": "string",
+            "placeholder": "/path/a.gguf,/mnt/d/b.gguf",
+            "env": "LLAMA_ARG_SHARD"
           },
           {
             "arg": "--model-url",
@@ -94,7 +120,39 @@
             "default": 0,
             "min": 0,
             "max": 131072,
-            "env": "LLAMA_ARG_CTX_SIZE"
+            "env": "LLAMA_ARG_CTX_SIZE",
+            "widget": "slider",
+            "slider": {
+              "min": 256,
+              "max": {
+                "expr": "arg(\"--yarn-auto\") ? 2097152 : coalesce(model.contextLength, 131072)"
+              },
+              "step": 256,
+              "scale": "linear",
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--ctx-2x",
+            "label": "Use 2x increments",
+            "description": "Moves the context slider along 2k, 4k, 8k, ... instead of in small steps.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--ctx-fill",
+            "label": "Fill free memory automatically",
+            "description": "Lets llama-server decide the context: --fit is on and the context size is left to it.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--yarn-auto",
+            "label": "Scale automatically with YaRN",
+            "description": "Past the context the model was trained for, sets RoPE scaling (YaRN) so the larger context stays usable: --rope-scaling yarn, --rope-scale (context / native context) and --yarn-orig-ctx (native context).",
+            "type": "boolean",
+            "internal": true
           },
           {
             "arg": "--n-predict",
@@ -135,6 +193,15 @@
             "description": "Device that runs the multimodal projector, as a name from --list-devices (needs the projector on the GPU, not in RAM)",
             "type": "string",
             "placeholder": "CUDA1"
+          },
+          {
+            "arg": "--mmproj-url",
+            "short": "-mmu",
+            "label": "Projector URL",
+            "description": "URL of a multimodal projector file to download",
+            "type": "string",
+            "placeholder": "https://host/mmproj.gguf",
+            "env": "LLAMA_ARG_MMPROJ_URL"
           },
           {
             "arg": "--chat-template-file",
@@ -252,7 +319,18 @@
             "default": -1,
             "min": -1,
             "max": 256,
-            "env": "LLAMA_ARG_THREADS"
+            "env": "LLAMA_ARG_THREADS",
+            "common": true,
+            "widget": "slider",
+            "placeholder": "auto",
+            "slider": {
+              "min": 0,
+              "max": {
+                "expr": "system.cpu.physicalCores > 0 ? system.cpu.physicalCores : 4096"
+              },
+              "step": 1,
+              "allowAuto": true
+            }
           },
           {
             "arg": "--threads-batch",
@@ -273,7 +351,8 @@
             "default": 2048,
             "min": 1,
             "max": 65536,
-            "env": "LLAMA_ARG_BATCH"
+            "env": "LLAMA_ARG_BATCH",
+            "common": true
           },
           {
             "arg": "--ubatch-size",
@@ -284,7 +363,8 @@
             "default": 512,
             "min": 1,
             "max": 65536,
-            "env": "LLAMA_ARG_UBATCH"
+            "env": "LLAMA_ARG_UBATCH",
+            "common": true
           },
           {
             "arg": "--parallel",
@@ -295,7 +375,8 @@
             "default": 1,
             "min": 1,
             "max": 64,
-            "env": "LLAMA_ARG_N_PARALLEL"
+            "env": "LLAMA_ARG_N_PARALLEL",
+            "common": true
           },
           {
             "arg": "--keep",
@@ -304,7 +385,8 @@
             "type": "number",
             "default": 0,
             "min": -1,
-            "max": 65536
+            "max": 65536,
+            "common": true
           },
           {
             "arg": "--load-mode",
@@ -322,7 +404,8 @@
             ],
             "default": "auto",
             "requireValue": true,
-            "env": "LLAMA_ARG_LOAD_MODE"
+            "env": "LLAMA_ARG_LOAD_MODE",
+            "common": true
           },
           {
             "arg": "--lazy-mode",
@@ -346,7 +429,8 @@
             "description": "Use a single unified KV cache buffer shared across parallel sequences, instead of splitting the context window evenly between them",
             "type": "boolean",
             "default": true,
-            "env": "LLAMA_ARG_KV_UNIFIED"
+            "env": "LLAMA_ARG_KV_UNIFIED",
+            "common": true
           },
           {
             "arg": "--flash-attn",
@@ -360,7 +444,8 @@
               "off"
             ],
             "default": "auto",
-            "env": "LLAMA_ARG_FLASH_ATTN"
+            "env": "LLAMA_ARG_FLASH_ATTN",
+            "common": true
           },
           {
             "arg": "--swa-full",
@@ -552,7 +637,17 @@
             "type": "string",
             "default": "auto",
             "placeholder": "auto",
-            "env": "LLAMA_ARG_N_GPU_LAYERS"
+            "env": "LLAMA_ARG_N_GPU_LAYERS",
+            "common": true,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": {
+                "expr": "model.layers > 0 ? model.layers : 120"
+              },
+              "step": 1,
+              "allowAuto": true
+            }
           },
           {
             "arg": "--split-mode",
@@ -590,6 +685,14 @@
             "env": "LLAMA_ARG_DEVICE"
           },
           {
+            "arg": "--rpc",
+            "label": "RPC Servers",
+            "description": "Comma-separated RPC servers (host:port) whose devices are used for offloading. Needs a build with RPC.",
+            "type": "string",
+            "placeholder": "192.168.1.10:50052",
+            "env": "LLAMA_ARG_RPC"
+          },
+          {
             "arg": "--tensor-split",
             "short": "-ts",
             "label": "Tensor Split",
@@ -605,7 +708,8 @@
             "description": "Enable KV cache offloading to GPU",
             "type": "boolean",
             "default": true,
-            "env": "LLAMA_ARG_KV_OFFLOAD"
+            "env": "LLAMA_ARG_KV_OFFLOAD",
+            "common": true
           },
           {
             "arg": "--op-offload",
@@ -646,6 +750,35 @@
             "min": 0,
             "max": 256,
             "env": "LLAMA_ARG_N_CPU_MOE"
+          },
+          {
+            "arg": "--n-cpu-ffn",
+            "label": "Force Dense FFN Weights onto CPU Layers",
+            "description": "Keep the dense FFN weights of the first N layers in CPU (dense models; MoE expert weights use the MoE setting above)",
+            "type": "number",
+            "min": 0,
+            "max": 256,
+            "short": "-ncffn",
+            "env": "LLAMA_ARG_N_CPU_FFN"
+          },
+          {
+            "arg": "--moe-cache-mib",
+            "label": "MoE Expert Cache (MiB)",
+            "description": "GPU cache for the MoE experts kept in CPU, split among the GPUs like the layers. 0 disables it.",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "env": "LLAMA_ARG_MOE_CACHE_MIB"
+          },
+          {
+            "arg": "--moe-cache-cpu-share",
+            "label": "MoE Cache CPU Share",
+            "description": "Share of the MoE cache misses that the CPU computes from the host experts instead of uploading them to the GPU once the cache is full (0 to 1)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "env": "LLAMA_ARG_MOE_CACHE_CPU_SHARE"
           }
         ]
       },
@@ -673,7 +806,8 @@
             ],
             "default": "f16",
             "requireValue": true,
-            "env": "LLAMA_ARG_CACHE_TYPE_K"
+            "env": "LLAMA_ARG_CACHE_TYPE_K",
+            "common": true
           },
           {
             "arg": "--cache-type-v",
@@ -695,7 +829,8 @@
             ],
             "default": "f16",
             "requireValue": true,
-            "env": "LLAMA_ARG_CACHE_TYPE_V"
+            "env": "LLAMA_ARG_CACHE_TYPE_V",
+            "common": true
           },
           {
             "arg": "--repack",
@@ -730,7 +865,15 @@
             "default": 0.8,
             "min": 0,
             "max": 2,
-            "env": ""
+            "env": "",
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 2,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
           },
           {
             "arg": "--top-k",
@@ -740,7 +883,15 @@
             "default": 40,
             "min": 0,
             "max": 1000,
-            "env": "LLAMA_ARG_TOP_K"
+            "env": "LLAMA_ARG_TOP_K",
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1000,
+              "step": 1,
+              "allowAuto": true
+            },
+            "common": true
           },
           {
             "arg": "--top-p",
@@ -749,7 +900,15 @@
             "type": "number",
             "default": 0.95,
             "min": 0,
-            "max": 1
+            "max": 1,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
           },
           {
             "arg": "--min-p",
@@ -758,7 +917,15 @@
             "type": "number",
             "default": 0.05,
             "min": 0,
-            "max": 1
+            "max": 1,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
           },
           {
             "arg": "--seed",
@@ -768,14 +935,15 @@
             "type": "number",
             "default": -1,
             "min": -1,
-            "max": 2147483647
+            "max": 2147483647,
+            "common": true
           },
           {
             "arg": "--repeat-penalty",
             "label": "Repeat Penalty",
             "description": "Penalize repetition (1.0 = disabled)",
             "type": "number",
-            "default": 1.0,
+            "default": 1,
             "min": 0,
             "max": 2
           },
@@ -793,7 +961,7 @@
             "label": "Presence Penalty",
             "description": "Presence penalty (0.0 = disabled)",
             "type": "number",
-            "default": 0.0,
+            "default": 0,
             "min": 0,
             "max": 2
           },
@@ -802,7 +970,7 @@
             "label": "Frequency Penalty",
             "description": "Frequency penalty (0.0 = disabled)",
             "type": "number",
-            "default": 0.0,
+            "default": 0,
             "min": 0,
             "max": 2
           },
@@ -811,7 +979,7 @@
             "label": "Dynamic Temp Range",
             "description": "Dynamic temperature range (0.0 = disabled)",
             "type": "number",
-            "default": 0.0,
+            "default": 0,
             "min": 0,
             "max": 2
           },
@@ -820,7 +988,7 @@
             "label": "Dynamic Temp Exponent",
             "description": "Dynamic temperature exponent",
             "type": "number",
-            "default": 1.0,
+            "default": 1,
             "min": 0,
             "max": 4
           },
@@ -850,7 +1018,7 @@
             "label": "Mirostat Entropy (tau)",
             "description": "Mirostat target entropy",
             "type": "number",
-            "default": 5.0,
+            "default": 5,
             "min": 0,
             "max": 10
           },
@@ -859,7 +1027,7 @@
             "label": "XTC Probability",
             "description": "XTC sampling probability (0.0 = disabled)",
             "type": "number",
-            "default": 0.0,
+            "default": 0,
             "min": 0,
             "max": 1
           },
@@ -877,7 +1045,7 @@
             "label": "DRY Multiplier",
             "description": "DRY sampling multiplier (0.0 = disabled)",
             "type": "number",
-            "default": 0.0,
+            "default": 0,
             "min": 0,
             "max": 4
           },
@@ -904,6 +1072,16 @@
             "type": "text",
             "default": "penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature",
             "placeholder": "penalties;dry;top_k;top_p;temperature"
+          },
+          {
+            "arg": "--sampler-seq",
+            "label": "Sampler Sequence",
+            "description": "Sampler order as one letter each, a shorter way to write the pipeline above",
+            "type": "string",
+            "placeholder": "edskypmxt",
+            "aliases": [
+              "--sampling-seq"
+            ]
           },
           {
             "arg": "--grammar",
@@ -1044,7 +1222,7 @@
             "label": "RoPE Scale",
             "description": "RoPE context scaling factor",
             "type": "number",
-            "default": 1.0,
+            "default": 1,
             "min": 0.1,
             "max": 32,
             "env": "LLAMA_ARG_ROPE_SCALE"
@@ -1327,6 +1505,14 @@
             "env": "LLAMA_ARG_UI_MCP_PROXY"
           },
           {
+            "arg": "--ui-mcp-proxy-allow-private-urls",
+            "label": "Allow Private MCP Proxy URLs",
+            "description": "Let the MCP proxy reach local and private addresses. Anyone who can reach the proxy can then reach your network. Needs the MCP proxy.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_UI_MCP_PROXY_ALLOW_PRIVATE_URLS"
+          },
+          {
             "arg": "--props",
             "label": "Writable Props Endpoint",
             "description": "Allow changing global properties with POST /props",
@@ -1379,6 +1565,14 @@
             "type": "boolean",
             "default": false,
             "env": "LLAMA_ARG_AGENT"
+          },
+          {
+            "arg": "--allow-unauthenticated-tools",
+            "label": "Allow Tools Without API Key",
+            "description": "Allow server tools, MCP servers and the MCP proxy on a non-loopback address without an API key. Only for trusted networks.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS"
           },
           {
             "arg": "--cache-reuse",
@@ -1510,6 +1704,14 @@
             "emptyLabel": "Model default"
           },
           {
+            "arg": "--embd-normalize",
+            "label": "Embedding Normalisation",
+            "description": "Normalisation of embeddings: -1 none, 0 max absolute int16, 1 taxicab, 2 euclidean, above 2 p-norm",
+            "type": "number",
+            "default": 2,
+            "min": -1
+          },
+          {
             "arg": "--api-prefix",
             "label": "API Prefix",
             "description": "Path prefix the server serves from, without a trailing slash.",
@@ -1546,6 +1748,14 @@
             "description": "Directory for loading local media files; they are reached through file:// URLs with relative paths.",
             "type": "string",
             "placeholder": "/path/to/media"
+          },
+          {
+            "arg": "--media-allow-private-urls",
+            "label": "Allow Private Media URLs",
+            "description": "Allow http(s) media URLs (image_url) that point to local or private addresses. Off, only public ones load.",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS"
           },
           {
             "arg": "--cors-credentials",
@@ -1590,12 +1800,34 @@
             "default": false
           },
           {
+            "arg": "--no-chat-input-special",
+            "label": "Plain-Text Special Tokens in Chat Input",
+            "description": "Tokenize special tokens in user messages as plain text. By default chat completions parse them (experimental); not a protection against prompt injection.",
+            "type": "boolean",
+            "default": false
+          },
+          {
             "arg": "--no-ui",
             "label": "Disable Built-in Chat UI",
             "description": "Turn the built-in Llama Chat web app off.",
             "type": "boolean",
             "default": false,
             "env": "LLAMA_ARG_UI"
+          },
+          {
+            "arg": "--connect",
+            "label": "Peer-to-Peer Tunnel",
+            "description": "Experimental: open a peer-to-peer tunnel to the server with llama-connect",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_CONNECT"
+          },
+          {
+            "arg": "--connect-code",
+            "label": "Tunnel Code",
+            "description": "The 40-character code of the tunnel. Left empty, a new one is made for each run.",
+            "type": "string",
+            "env": "LLAMA_ARG_CONNECT_CODE"
           }
         ]
       },
@@ -1678,6 +1910,21 @@
             "env": "LLAMA_LOG_TIMESTAMPS"
           },
           {
+            "arg": "--log-jsonl",
+            "label": "Log as JSON Lines",
+            "description": "One JSON object per log line on stdout; also turns colors off",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_LOG_JSONL"
+          },
+          {
+            "arg": "--no-perf",
+            "label": "Disable Perf Timings",
+            "description": "Turn off the internal libllama performance timings",
+            "type": "boolean",
+            "default": false
+          },
+          {
             "arg": "--offline",
             "label": "Offline Mode",
             "description": "Force cache usage, prevent network access",
@@ -1719,6 +1966,19 @@
             "env": "LLAMA_ARG_SPEC_DRAFT_MODEL"
           },
           {
+            "arg": "--spec-draft-hf",
+            "label": "Draft HuggingFace Repo",
+            "description": "HuggingFace repo of the draft model (user/model[:quant]), as the main model repo above",
+            "type": "string",
+            "placeholder": "ggml-org/Qwen3-0.6B-GGUF:Q8_0",
+            "aliases": [
+              "-hfd",
+              "-hfrd",
+              "--hf-repo-draft"
+            ],
+            "env": "LLAMA_ARG_SPEC_DRAFT_HF_REPO"
+          },
+          {
             "arg": "--spec-draft-ngl",
             "aliases": [
               "--gpu-layers-draft",
@@ -1731,6 +1991,54 @@
             "default": "auto",
             "placeholder": "auto",
             "env": "LLAMA_ARG_N_GPU_LAYERS_DRAFT"
+          },
+          {
+            "arg": "--spec-draft-device",
+            "label": "Draft Devices",
+            "description": "Devices that hold the draft model, comma separated; none keeps it off the GPU. Follows the main devices when empty.",
+            "type": "string",
+            "placeholder": "CUDA1",
+            "aliases": [
+              "-devd",
+              "--device-draft"
+            ]
+          },
+          {
+            "arg": "--spec-draft-cpu-moe",
+            "label": "Draft MoE Weights on CPU",
+            "description": "Keep all MoE weights of the draft model in CPU",
+            "type": "boolean",
+            "default": false,
+            "env": "LLAMA_ARG_SPEC_DRAFT_CPU_MOE",
+            "aliases": [
+              "-cmoed",
+              "--cpu-moe-draft"
+            ]
+          },
+          {
+            "arg": "--spec-draft-n-cpu-moe",
+            "label": "Draft MoE Layers on CPU",
+            "description": "Keep the MoE weights of the first N layers of the draft model in CPU",
+            "type": "number",
+            "min": 0,
+            "max": 256,
+            "aliases": [
+              "--spec-draft-ncmoe",
+              "-ncmoed",
+              "--n-cpu-moe-draft"
+            ],
+            "env": "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE"
+          },
+          {
+            "arg": "--spec-draft-override-tensor",
+            "label": "Draft Override Tensor Buffers",
+            "description": "Override where draft model tensors live: tensor name pattern = buffer type, comma separated",
+            "type": "string",
+            "placeholder": "blk\\.\\d+\\.ffn_.*_exps\\.=CPU",
+            "aliases": [
+              "-otd",
+              "--override-tensor-draft"
+            ]
           },
           {
             "arg": "--spec-draft-type-k",
@@ -2046,6 +2354,65 @@
             "env": "LLAMA_ARG_SPEC_DRAFT_SAMPLING"
           },
           {
+            "arg": "--no-spec-draft-backend-sampling",
+            "label": "Disable Draft Backend Sampling",
+            "description": "Sample the draft model on the CPU instead of the backend. It is on by default.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "arg": "--spec-ngram-simple-size-n",
+            "label": "N-gram Simple Match Window Size",
+            "description": "N-gram Simple: lookup n-gram length",
+            "type": "number",
+            "default": 12,
+            "min": 1,
+            "max": 1024
+          },
+          {
+            "arg": "--spec-ngram-simple-size-m",
+            "label": "N-gram Simple Draft Length",
+            "description": "N-gram Simple: number of tokens proposed after a match",
+            "type": "number",
+            "default": 48,
+            "min": 1,
+            "max": 1024
+          },
+          {
+            "arg": "--spec-ngram-simple-min-hits",
+            "label": "N-gram Simple Minimum Hits",
+            "description": "N-gram Simple: minimum hits of a lookup before tokens are proposed",
+            "type": "number",
+            "default": 1,
+            "min": 1
+          },
+          {
+            "arg": "--spec-ngram-map-k-size-n",
+            "label": "N-gram Map (K) Match Window Size",
+            "description": "N-gram Map (K): lookup n-gram length",
+            "type": "number",
+            "default": 12,
+            "min": 1,
+            "max": 1024
+          },
+          {
+            "arg": "--spec-ngram-map-k-size-m",
+            "label": "N-gram Map (K) Draft Length",
+            "description": "N-gram Map (K): number of tokens proposed after a match",
+            "type": "number",
+            "default": 48,
+            "min": 1,
+            "max": 1024
+          },
+          {
+            "arg": "--spec-ngram-map-k-min-hits",
+            "label": "N-gram Map (K) Minimum Hits",
+            "description": "N-gram Map (K): minimum hits of a lookup before tokens are proposed",
+            "type": "number",
+            "default": 1,
+            "min": 1
+          },
+          {
             "arg": "--lookup-cache-static",
             "short": "-lcs",
             "label": "Static Lookup Cache",
@@ -2062,6 +2429,568 @@
             "placeholder": "/path/to/cache"
           }
         ]
+      }
+    ],
+    "rules": [
+      {
+        "id": "context-fill",
+        "when": "arg(\"--ctx-fill\")",
+        "then": [
+          {
+            "force": {
+              "--fit": "on"
+            }
+          },
+          {
+            "disable": [
+              "--ctx-size"
+            ]
+          },
+          {
+            "warn": "llama-server --fit chooses the context from the free memory.",
+            "tone": "info",
+            "at": "Model"
+          }
+        ]
+      },
+      {
+        "id": "yarn-auto",
+        "when": "arg(\"--yarn-auto\") && model.contextLength && arg(\"--ctx-size\") > model.contextLength",
+        "then": [
+          {
+            "force": {
+              "--rope-scaling": "yarn",
+              "--rope-scale": {
+                "expr": "round(arg(\"--ctx-size\") / model.contextLength, 2)"
+              },
+              "--yarn-orig-ctx": {
+                "expr": "model.contextLength"
+              }
+            }
+          },
+          {
+            "warn": "The context is ${round(arg(\"--ctx-size\") / model.contextLength, 2)}x the native ${model.contextLength}, so YaRN scaling is applied.",
+            "tone": "info",
+            "at": "Model"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "mmproj",
+        "kind": "mmproj",
+        "section": "Model",
+        "arg": "--mmproj",
+        "auto": true,
+        "offload": "--no-mmproj-offload",
+        "device": "--mmproj-device",
+        "label": "Multimodal Projector",
+        "common": true,
+        "title": "Multimodal Projector",
+        "keywords": "multimodal projector --mmproj vision image"
+      },
+      {
+        "id": "spec",
+        "kind": "speculation",
+        "section": "Model",
+        "label": "Speculative Decoding",
+        "auto": true,
+        "methods": [
+          {
+            "id": "mtp",
+            "label": "Native MTP",
+            "description": "The model's own multi-token-prediction head drafts the tokens; no draft model is needed.",
+            "args": {
+              "--spec-type": "draft-mtp",
+              "--spec-draft-n-max": 3,
+              "--spec-draft-n-min": 0,
+              "--spec-draft-p-min": 0.75
+            },
+            "when": "model.hasMtp"
+          },
+          {
+            "id": "draft",
+            "label": "Draft model",
+            "description": "A small model of the same family drafts the tokens.",
+            "args": {
+              "--spec-type": "draft-simple",
+              "--spec-draft-n-max": 5,
+              "--spec-draft-n-min": 0
+            },
+            "fields": [
+              "--spec-draft-model",
+              "--spec-draft-ngl",
+              "--spec-draft-n-max",
+              "--spec-draft-n-min",
+              "--spec-draft-p-min"
+            ]
+          },
+          {
+            "id": "eagle3",
+            "label": "EAGLE3",
+            "description": "An EAGLE3 draft head.",
+            "args": {
+              "--spec-type": "draft-eagle3",
+              "--spec-draft-n-max": 4,
+              "--spec-draft-n-min": 0,
+              "--spec-draft-p-min": 0.5
+            },
+            "fields": [
+              "--spec-draft-model",
+              "--spec-draft-ngl",
+              "--spec-draft-n-max",
+              "--spec-draft-n-min",
+              "--spec-draft-p-min"
+            ]
+          },
+          {
+            "id": "dspark2",
+            "label": "DSpark2",
+            "description": "A DSpark2 draft model.",
+            "args": {
+              "--spec-type": "draft-dspark",
+              "--spec-draft-n-max": 6,
+              "--spec-draft-n-min": 0,
+              "--spec-draft-p-min": 0.75
+            },
+            "fields": [
+              "--spec-draft-model",
+              "--spec-draft-ngl",
+              "--spec-draft-n-max",
+              "--spec-draft-n-min",
+              "--spec-draft-p-min"
+            ]
+          },
+          {
+            "id": "dflash2",
+            "label": "DFlash2",
+            "description": "A DFlash2 draft model.",
+            "args": {
+              "--spec-type": "draft-dflash",
+              "--spec-draft-n-max": 5,
+              "--spec-draft-n-min": 0,
+              "--spec-draft-p-min": 0.8
+            },
+            "fields": [
+              "--spec-draft-model",
+              "--spec-draft-ngl",
+              "--spec-draft-n-max",
+              "--spec-draft-n-min",
+              "--spec-draft-p-min"
+            ]
+          },
+          {
+            "id": "lilicorr",
+            "label": "LiliCorr",
+            "description": "A LiliCorr draft; needs a build with the draft-lilicorr type (llama.cpp b12377 and later).",
+            "args": {
+              "--spec-type": "draft-lilicorr",
+              "--spec-draft-n-max": 7,
+              "--spec-draft-n-min": 0
+            },
+            "fields": [
+              "--spec-draft-model",
+              "--spec-draft-ngl",
+              "--spec-draft-n-max",
+              "--spec-draft-n-min",
+              "--spec-draft-p-min"
+            ]
+          }
+        ],
+        "common": true,
+        "title": "Speculative Decoding",
+        "keywords": "speculative decoding draft --spec mtp eagle dflash dspark ngram n-gram draft model"
+      },
+      {
+        "id": "sampling-presets",
+        "kind": "sampling",
+        "section": "Sampling",
+        "map": {
+          "temperature": "--temperature",
+          "topP": "--top-p",
+          "topK": "--top-k",
+          "minP": "--min-p",
+          "repeatPenalty": "--repeat-penalty",
+          "presencePenalty": "--presence-penalty"
+        },
+        "common": true,
+        "title": "Sampling Presets",
+        "keywords": "sampling presets preset temperature"
+      },
+      {
+        "id": "context",
+        "kind": "override",
+        "section": "Context Window",
+        "control": "switch",
+        "key": "__ignoreCtxOverride",
+        "label": "Minimum Context Override",
+        "note": "Per-preset context control · --ctx-size",
+        "row": "Ignore Minimum Auto Fit Context length Override",
+        "texts": {
+          "true": "When ON, this preset uses its own --ctx-size and ignores the global Minimum AutoFit override from Settings."
+        },
+        "title": "Minimum Context Override",
+        "keywords": "minimum context override ignore --ctx-size autofit length"
+      },
+      {
+        "id": "auto-fill",
+        "kind": "override",
+        "section": "Context Window",
+        "control": "switch",
+        "key": "__autoCtxFill",
+        "on": "auto",
+        "off": "off",
+        "initial": "off",
+        "drops": [
+          "--fit"
+        ],
+        "label": "Automatic Context Fill",
+        "note": "Auto Fit Memory · --fit",
+        "row": "Use Automatic Context Fill",
+        "texts": {
+          "auto": "${model.isMoe || model.expertCount > 0 ? \"Auto: llama-server --fit handles GPU offloading + context evaluation automatically.\" : \"Dense: llama-server --fit handles GPU offloading + context evaluation automatically, fitting as much context as possible.\"} It picks the context itself, so --ctx-size and the minimum override are not passed."
+        },
+        "title": "Automatic Context Fill",
+        "keywords": "automatic context fill --fit auto fit memory autofit"
+      },
+      {
+        "id": "ctx-size",
+        "kind": "context",
+        "section": "Context Window",
+        "arg": "--ctx-size",
+        "ladder": "--ctx-2x",
+        "checks": [
+          {
+            "arg": "--ctx-fill"
+          },
+          {
+            "arg": "--yarn-auto"
+          }
+        ],
+        "note": "Native context of the model: ${coalesce(model.contextLength, \"unknown\")}.",
+        "common": true,
+        "auto": true,
+        "title": "Context Size",
+        "keywords": "context size ctx-size -c window tokens yarn 2x increments"
+      },
+      {
+        "id": "moe",
+        "kind": "moe",
+        "section": "GPU",
+        "label": "MoE (Mixture of Experts)",
+        "active": "--n-experts-used",
+        "cpu": "--n-cpu-moe",
+        "gpuLayers": "--gpu-layers",
+        "title": "MoE Offload",
+        "keywords": "moe mixture of experts --n-cpu-moe --cpu-moe expert layers"
+      },
+      {
+        "id": "server",
+        "kind": "server",
+        "section": "Server",
+        "title": "Server",
+        "keywords": "server --port --host --api-key port host api key network",
+        "host": "--host",
+        "apiKey": "--api-key"
+      },
+      {
+        "id": "base-url",
+        "kind": "override",
+        "section": "Server",
+        "control": "switch",
+        "key": "__ignoreBaseUrlOverride",
+        "label": "Base URL Override",
+        "note": "Per-preset override control · --port · --host · --api-key",
+        "row": "Ignore Base URL Override",
+        "texts": {
+          "true": "When ON, this preset launches on its own --port (and its own --host / --api-key, if set) and ignores the global Base URL Override from Overrides."
+        },
+        "title": "Base URL Override",
+        "keywords": "base url override --port --host --api-key local network"
+      },
+      {
+        "id": "checkpoint",
+        "kind": "override",
+        "section": "Server",
+        "control": "choice",
+        "key": "__checkpointMode",
+        "choices": [
+          {
+            "value": "follow",
+            "label": "Follow global"
+          },
+          {
+            "value": "disabled",
+            "label": "Disabled"
+          },
+          {
+            "value": "enabled",
+            "label": "Enabled"
+          }
+        ],
+        "label": "Automatic Checkpoint Saving",
+        "note": "Per-preset override control · --slot-save-path",
+        "texts": {
+          "disabled": "This preset never saves or restores a KV cache checkpoint, even while KV Cache Checkpoints is on globally.",
+          "enabled": "This preset always saves and restores a KV cache checkpoint, even while KV Cache Checkpoints is off globally."
+        },
+        "title": "Automatic Checkpoint Saving",
+        "keywords": "automatic checkpoint saving --slot-save-path slot save"
+      },
+      {
+        "id": "jinja",
+        "kind": "chatTemplate",
+        "label": "Jinja Chat Template",
+        "section": "Server",
+        "title": "Jinja Chat Template",
+        "keywords": "jinja chat template --chat-template",
+        "arg": "--jinja",
+        "template": "--chat-template",
+        "file": "--chat-template-file",
+        "preserve": "--reasoning-preserve"
+      },
+      {
+        "id": "reasoning",
+        "kind": "reasoning",
+        "label": "Reasoning Budget",
+        "section": "Server",
+        "title": "Reasoning",
+        "keywords": "reasoning budget preserve --reasoning-budget --reasoning-preserve think",
+        "arg": "--reasoning-budget",
+        "message": "--reasoning-budget-message",
+        "start": 8192,
+        "top": 65536
+      }
+    ],
+    "sections": [
+      {
+        "key": "Model",
+        "iconFrom": "Model",
+        "from": [
+          {
+            "category": "Speculative Decoding"
+          },
+          {
+            "category": "Model",
+            "skip": [
+              "--ctx-size"
+            ]
+          }
+        ]
+      },
+      {
+        "key": "Context Window",
+        "iconFrom": "KV Cache",
+        "from": [
+          {
+            "category": "Model",
+            "only": [
+              "--ctx-size"
+            ]
+          },
+          {
+            "category": "KV Cache"
+          }
+        ]
+      },
+      {
+        "key": "GPU",
+        "iconFrom": "GPU",
+        "from": [
+          {
+            "category": "GPU"
+          }
+        ],
+        "lead": [
+          "--gpu-layers"
+        ]
+      },
+      {
+        "key": "Performance",
+        "iconFrom": "Performance",
+        "from": [
+          {
+            "category": "Performance"
+          }
+        ],
+        "lead": [
+          "--load-mode",
+          "--threads",
+          "--threads-batch",
+          "--batch-size",
+          "--ubatch-size",
+          "--parallel",
+          "--kv-unified",
+          "--flash-attn"
+        ]
+      },
+      {
+        "key": "Sampling",
+        "iconFrom": "Sampling",
+        "from": [
+          {
+            "category": "Sampling"
+          }
+        ]
+      },
+      {
+        "key": "RoPE / YaRN",
+        "iconFrom": "RoPE / YaRN",
+        "from": [
+          {
+            "category": "RoPE / YaRN"
+          }
+        ]
+      },
+      {
+        "key": "Server",
+        "iconFrom": "Server",
+        "from": [
+          {
+            "category": "Server"
+          }
+        ]
+      },
+      {
+        "key": "Logging",
+        "iconFrom": "Logging",
+        "from": [
+          {
+            "category": "Logging"
+          }
+        ]
+      }
+    ],
+    "hidden": [
+      "--model",
+      "--port",
+      "--host",
+      "--api-key",
+      "--mmproj",
+      "--spec-type",
+      "--spec-draft-model",
+      "--chat-template",
+      "--chat-template-file",
+      "--fit",
+      "--mmproj-device",
+      "--reasoning-budget",
+      "--reasoning-budget-message",
+      "--n-cpu-moe",
+      "--reasoning-preserve",
+      "--spec-ngram-map-k4v-size-n",
+      "--spec-ngram-map-k4v-size-m",
+      "--spec-ngram-map-k4v-min-hits",
+      "--spec-ngram-mod-n-match",
+      "--spec-ngram-mod-n-min",
+      "--spec-ngram-mod-n-max",
+      "--spec-draft-type-k",
+      "--spec-draft-type-v",
+      "--ctx-size"
+    ],
+    "chrome": {
+      "header": [
+        "preset-bar",
+        "view-toggle",
+        "locked-note",
+        "cpu-info",
+        "model-info",
+        "vram-budget"
+      ],
+      "top": [
+        "memory-control",
+        "search"
+      ]
+    },
+    "presets": [
+      {
+        "id": "quick",
+        "name": "Quick",
+        "role": "quick",
+        "description": "A sensible baseline for this machine: threads from the CPU, the usual batch sizes, flash attention, the KV cache type of the engine, a context of at most 32768 (memory-aware for a MoE model) and every layer on the GPU. Sampling is left alone.",
+        "args": {
+          "--threads": {
+            "expr": "recommendedThreads()"
+          },
+          "--batch-size": 2048,
+          "--ubatch-size": 512,
+          "--parallel": 4,
+          "--flash-attn": "on",
+          "--load-mode": "mmap+mlock",
+          "--kv-offload": true,
+          "--kv-unified": true,
+          "--cache-type-k": {
+            "expr": "kvQuantK()"
+          },
+          "--cache-type-v": {
+            "expr": "kvQuantV()"
+          },
+          "--keep": 32,
+          "--spec-draft-n-max": 3,
+          "--spec-draft-n-min": 0,
+          "--spec-draft-p-min": 0.75,
+          "__ignoreCtxOverride": false,
+          "__autoCtxFill": "off",
+          "__vramOverheadEnabled": true,
+          "__vramOverheadMB": {
+            "expr": "vramOverheadMB()"
+          },
+          "__ramOverheadEnabled": true,
+          "__ramOverheadMB": {
+            "expr": "ramOverheadMB()"
+          },
+          "--ctx-size": {
+            "expr": "coalesce(arg('--ctx-size'), overrides.defaultContext == 0 ? null : min(coalesce(fitContext(coalesce(overrides.defaultContext, 32768)), model.contextLength), coalesce(overrides.defaultContext, 32768)))"
+          },
+          "--gpu-layers": {
+            "expr": "model.isMoe ? null : coalesce(model.layers, 120)"
+          }
+        }
+      },
+      {
+        "id": "fullauto",
+        "name": "FULL AUTO",
+        "role": "auto",
+        "extends": "quick",
+        "description": "Quick, and llama-server decides the offloading and the context itself (--fit): the context is set from what fits, and the global minimum context override is ignored.",
+        "args": {
+          "__ignoreCtxOverride": true,
+          "__autoCtxFill": "auto",
+          "--ctx-size": {
+            "expr": "coalesce(fitContext(32768), min(model.contextLength, 32768), arg('--ctx-size'))"
+          }
+        }
+      },
+      {
+        "id": "clear",
+        "name": "Manual",
+        "role": "manual",
+        "mode": "replace",
+        "description": "Clears what the engine tunes and leaves every value to you. Sampling, the projector and the server address stay.",
+        "keep": [
+          "--mmproj",
+          "--host",
+          "--api-key",
+          "--port",
+          "--temperature",
+          "--top-p",
+          "--top-k",
+          "--min-p",
+          "--repeat-penalty",
+          "--presence-penalty"
+        ],
+        "args": {
+          "__ignoreCtxOverride": false,
+          "__autoCtxFill": "off",
+          "__vramOverheadEnabled": false,
+          "__ramOverheadEnabled": false,
+          "__vramOverheadMB": null,
+          "__ramOverheadMB": null,
+          "__checkpointMode": null,
+          "__ctxUse2xIncrements": null,
+          "__ignoreBaseUrlOverride": null,
+          "__yarnAutoScale": null
+        }
       }
     ]
   }

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, promises as fsPromises } from 'fs'
 import { dirname, join } from 'path'
 import { cloneOsOf, WORK_DIRNAME } from './workDirs'
+import { engineDir } from './engineFamily'
 
 // Moves what an engine folder holds into another folder of the same engine:
 // used when two tracker entries turn out to be the same repo (a custom entry
@@ -9,7 +10,7 @@ import { cloneOsOf, WORK_DIRNAME } from './workDirs'
 
 export const BACKEND_TYPE_MARKER_NAME = '.xlm-backend-type'
 
-async function moveDir(from: string, to: string): Promise<void> {
+export async function moveDir(from: string, to: string): Promise<void> {
   try {
     await fsPromises.rename(from, to)
   } catch (err) {
@@ -37,8 +38,8 @@ export async function mergeEngineFolder(rootDirs: string[], from: string, to: st
   const report: MergeReport = { moved: [], dropped: [], failed: [] }
   if (from.toLowerCase() === to.toLowerCase()) return report
   for (const root of rootDirs) {
-    const src = join(root, from)
-    const dst = join(root, to)
+    const src = engineDir(root, from)
+    const dst = engineDir(root, to)
     if (!existsSync(src)) continue
     await fsPromises.mkdir(dst, { recursive: true })
     for (const entry of readdirSync(src, { withFileTypes: true })) {

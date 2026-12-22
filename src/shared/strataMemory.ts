@@ -5,12 +5,13 @@
 //   Flash-Next (qwen, swift, coder, unsloth, gyro, nvfp4)  estimateStrataMemory
 //   Hy4-Flash                                              hy4_fit.compute
 //   Inkling-2-Mini                                         inkling_fit.compute
+//   Qwen4-35B-A3B (GGUF)                                   qwen4_fit.gguf_plan
 // The last two are ports of Strata's own planners for one card and the default
 // launch (no helper GPUs, no unified memory, no display reserve); strata-verify.js
 // runs them next to the Python of a cloned Strata and compares the placements.
 
 import {
-  STRATA_FLASH_FAMILIES, STRATA_OWN_PATH_FAMILIES, STRATA_VARIANTS, estimateStrataMemory,
+  STRATA_CONTEXTS, STRATA_FLASH_FAMILIES, STRATA_NATIVE_CONTEXT, STRATA_OWN_PATH_FAMILIES, STRATA_VARIANTS, estimateStrataMemory,
   type StrataMemoryEstimate, type StrataWeights
 } from './strata'
 
@@ -154,11 +155,18 @@ export function inklingKvCacheGb(ctx: number, parallel: number, fp8: boolean, ba
   return pyRound(slots * (n * INKLING.globalKvFp16 / 1e9 + INKLING.swaFp16), 3)
 }
 
+// inkling_fit.auto_fp8_kv (0.2.24): what `--kv auto` is. CUDA and an unnamed backend: FP8 on every card and slot
+// count. HIP keeps the 0.2.23 rule (FP16, FP8 from 16 slots, and on a card of 13 GiB or less without host K/V
+// offload). Metal and SYCL: FP16.
 function autoFp8Kv(vramGib: number, parallel: number, kvOffload: string, backend: string | null): boolean {
-  if (fullCtxSlots(backend)) return false
-  if (clampSlots(parallel) >= 16) return true
-  if (kvOffload === 'off') return vramGib > 0 && vramGib <= 13
-  return false
+  const b = (backend ?? '').trim().toLowerCase()
+  if (fullCtxSlots(backend) || b === 'metal') return false
+  if (b === 'hip') {
+    if (clampSlots(parallel) >= 16) return true
+    if (kvOffload === 'off') return vramGib > 0 && vramGib <= 13
+    return false
+  }
+  return true
 }
 
 function globalKvGb(ctx: number, parallel: number, fp8: boolean, backend: string | null): number {
@@ -266,6 +274,43 @@ export function inklingPlace(i: InklingInput): InklingPlacement {
 }
 
 // ---------------------------------------------------------------------------
+// Qwen4-35B-A3B, GGUF builds (strata_control/qwen4_fit.py gguf_plan)
+// ---------------------------------------------------------------------------
+
+const GIB = 2 ** 30
+
+export const QWEN4 = {
+  // K/V bytes per token and the sparse-attention indexer's cache, then the recurrent state of the 30 GDN layers.
+  kvBytesPerToken: { fp16: 20480, int8: 10560, fp8: 10560, k8v4: 8160, q4_0: 5760 } as Record<string, number>,
+  defaultKv: 'fp16', indexerBytesPerToken: 1280, gdnStateBytes: 30 * 32 * 128 * 128 * 4,
+  workGib: 1.5, osReserveGib: 6, umaReserveGib: 8, mtpBytes: 923 * 2 ** 20, loopBytes: 147355424
+}
+
+export function qwen4KvBytesPerToken(kv: string | null | undefined): number {
+  return QWEN4.kvBytesPerToken[String(kv || QWEN4.defaultKv).toLowerCase()] ?? QWEN4.kvBytesPerToken[QWEN4.defaultKv]
+}
+
+export function qwen4KvGib(ctx: number, kv: string | null | undefined): number {
+  return (ctx * (qwen4KvBytesPerToken(kv) + QWEN4.indexerBytesPerToken) + QWEN4.gdnStateBytes) / GIB
+}
+
+export interface Qwen4Plan { needGib: number; ramNeedGib: number; mode: 'resident' | 'hybrid' | 'unified' | 'drive' }
+
+// gguf_plan: the trunk (the model without its PLE table) + the draft layer + the K/V of the context + the
+// working memory on the card; the PLE table and whatever does not fit the card in RAM (or in the one pool).
+export function qwen4GgufPlan(i: { trunkBytes: number; pleBytes: number; vramGib: number; ramGib: number; unified?: boolean; ctx: number; mtp: boolean; kv?: string | null }): Qwen4Plan {
+  const need = (i.trunkBytes + (i.mtp ? QWEN4.mtpBytes : 0)) / GIB + qwen4KvGib(i.ctx, i.kv) + QWEN4.workGib
+  const ple = i.pleBytes / GIB
+  if (i.unified) {
+    const pool = i.vramGib || i.ramGib || 0
+    return { needGib: need, ramNeedGib: need + ple + QWEN4.umaReserveGib, mode: need + ple <= pool - QWEN4.umaReserveGib ? 'unified' : 'drive' }
+  }
+  const spill = Math.max(0, need - (i.vramGib || 0))
+  const mode = (i.ramGib || 0) - QWEN4.osReserveGib < ple + spill ? 'drive' : spill <= 0 ? 'resident' : 'hybrid'
+  return { needGib: need, ramNeedGib: ple + spill + QWEN4.osReserveGib, mode }
+}
+
+// ---------------------------------------------------------------------------
 // One entry point
 // ---------------------------------------------------------------------------
 
@@ -282,6 +327,8 @@ export interface StrataMemoryRequest {
   // Where the picture reader runs: Hy4-Flash and Inkling count it in RAM and
   // read only whether images are on; Flash-Next counts it in VRAM when 'gpu'.
   vision: 'none' | 'cpu' | 'gpu'
+  // The draft layer (Qwen4): off only when asked.
+  mtp?: string | null
   parallel?: number
   drafter?: string | null
   backend?: string | null
@@ -297,6 +344,8 @@ export function strataMemoryKind(family: string | null | undefined, variant: str
   if (fam === 'hy4-flash') return weights?.source === 'pack' ? 'hy4-flash' : null
   if (fam === 'inkling-2-mini') return weights && weights.expertBytes > 0 ? 'inkling-2-mini' : null
   if (STRATA_OWN_PATH_FAMILIES.includes(fam)) return null
+  // A Qwen4 .strata build is not planned from a file; its GGUF is.
+  if (fam === 'qwen4-35b-a3b') return weights?.source === 'gguf' && weights.pleBytes ? 'qwen4' : null
   if (variant && STRATA_VARIANTS[variant]) return 'flash-next'
   if (STRATA_FLASH_FAMILIES.includes(fam) && weights?.source === 'gguf' && weights.expertBytes > 0) return 'flash-next'
   return null
@@ -314,6 +363,21 @@ export function estimateStrataMemoryFor(r: StrataMemoryRequest): StrataMemoryEst
     })
   }
   if (!w) return null
+  if (kind === 'qwen4') {
+    const ple = w.pleBytes ?? 0
+    const p = qwen4GgufPlan({ trunkBytes: Math.max(0, w.denseBytes + w.expertBytes - ple), pleBytes: ple, vramGib: r.vramGb, ramGib: r.ramGb, ctx: r.context, mtp: r.mtp !== 'off', kv: r.kv })
+    const kvGib = qwen4KvGib(r.context, r.kv)
+    // The planner holds the PLE table in RAM and calls it "drive" when RAM cannot. The table is looked up row by
+    // row, so a big one the person chose (a BF16 table of tens of GB) is read from the drive on purpose: it is
+    // left out of the RAM need, and only a shortage of the rest (the spill from the card plus the OS reserve) warns.
+    const restGib = p.ramNeedGib - ple / GIB
+    const pleOnDisk = p.mode === 'drive' && ple > 0 && r.ramGb > 0 && restGib <= r.ramGb
+    return {
+      kind, source: 'file', kvBytesPerToken: qwen4KvBytesPerToken(r.kv) + QWEN4.indexerBytesPerToken, kvGb: kvGib * GIB / 1e9, kvInRam: false,
+      arenaGb: gb(w.expertBytes), expertCacheGb: 0, gpuShare: 0, lowRam: false, ramNeedGb: pleOnDisk ? restGib : p.ramNeedGib, fitsRam: p.mode !== 'drive' || pleOnDisk,
+      ssdGb: 0, hostKvGb: 0, budget: false, vramNeedGib: p.needGib, pleGib: ple / GIB, mode: p.mode, pleOnDisk
+    }
+  }
   const images = r.vision !== 'none'
   if (kind === 'hy4-flash') {
     // Section 1 is the engine's trunk, which is denseExtraGb more than the dense_gb the planner starts from.
@@ -354,4 +418,35 @@ function placed(kind: StrataMemoryEstimate['kind'], bodiesGb: number, p: Placeme
     nearResidentGb: nearGb,
     startable
   }
+}
+
+// ---------------------------------------------------------------------------
+// Default context
+// ---------------------------------------------------------------------------
+
+// Whether the plan for a context runs at memory speed: Flash-Next and Qwen4
+// need the RAM they report; Hy4-Flash and Inkling place what does not fit on
+// the SSD by design, so only their start check counts.
+function contextFits(e: StrataMemoryEstimate): boolean {
+  return e.kind === 'hy4-flash' || e.kind === 'inkling-2-mini' ? e.startable !== false : e.fitsRam
+}
+
+// The default context of a Quick setup, as on llama.cpp for a MoE model: the
+// longest context the memory plan says fits, at most the model's own. Offered
+// in the menu steps of setup's context question (and the model's own limit),
+// largest first. Setup sizes its recommendation on installed memory, so the
+// request should carry that too. Without a memory plan (null request, a model
+// the planners do not cover, or nothing fitting) it is the flat cap.
+export function strataQuickContext(contextLength: number | null | undefined, plan: Omit<StrataMemoryRequest, 'context'> | null): number {
+  const known = !!contextLength && contextLength > 0
+  const flat = known ? Math.min(contextLength, 32768) : 32768
+  const limit = known ? contextLength : STRATA_NATIVE_CONTEXT
+  if (!plan) return flat
+  const steps = [limit, ...STRATA_CONTEXTS.filter(c => c < limit)].sort((a, b) => b - a)
+  for (const context of steps) {
+    const estimate = estimateStrataMemoryFor({ ...plan, context })
+    if (!estimate) return flat
+    if (contextFits(estimate)) return context
+  }
+  return flat
 }

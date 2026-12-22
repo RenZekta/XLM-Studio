@@ -1,4 +1,5 @@
-import { ipcMain, dialog, shell, BrowserWindow, nativeTheme, session } from 'electron'
+import { ipcMain, dialog, shell, BrowserWindow, nativeTheme, session, clipboard, ClipboardItem } from 'electron'
+import { SPEC_TIER_DEFS, type SpecTierDef } from '../shared/specTiers'
 import {
   existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync,
   unlinkSync, createWriteStream, statSync, rmdirSync, renameSync, promises as fsPromises,
@@ -18,52 +19,69 @@ import type {
   ThemePref, ReleaseInfo, BaseUrlOverride, McpSettings, KvCacheCheckpointSettings, CheckpointMode,
   StrataSettings, StrataModelInfo, GitEngineStatus, InstalledOtherPlatform, EngineInstallMode
 } from '../shared/types'
-import { MCP_TOOL_IDS, type StrataCompanionFile } from '../shared/types'
+import { MCP_TOOL_IDS, MCP_TOOLS_OFF_BY_DEFAULT, type SpecMethod, type StrataCompanionFile } from '../shared/types'
 import { extractBackendTypeFromAssetName } from '../shared/backendType'
 import { compareBackendVersions, isComparableBackendVersion, selectLatestRelease } from '../shared/backendVersion'
-import { BEELLAMA_BACKEND_KEY, BEELLAMA_KV_TYPES, BEELLAMA_EXTRA_COMMANDS } from '../shared/backendForks'
+import { BEELLAMA_BACKEND_KEY, TURBOQUANT_BACKEND_KEY } from '../shared/backendForks'
 import { initPerfMonitor, registerPerfHandlers, startTracking, stopTracking, stopAllTracking, recordStrataLog } from './perfMonitor'
 import { initMcpLayer, registerMcpHandlers } from './mcpServer'
-import { toolTemplateAction, launchCommandForId } from './mcpControl'
+import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
 import { randomBytes } from 'crypto'
 import { engineOf, engineDef, isBuiltinEngine, isEngineId, type EngineId } from '../shared/engines'
 import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
-import { cardSkillDir, cardSkillInstalled, removeCardSkill, writeCardSkill } from './cardSkill'
+import { cardSdk, cardSdkNote, prepareCardSdk } from './cardSdk'
+import { keepUnreadableSettings, lastGoodSettingsPath, readTextWithRetry, writeJsonAtomic, writeFileSyncAtomic, noteSettingsProblem } from './settingsGuard'
+import { copyFileToClipboard } from './fileClipboard'
+import { probeEngine, type EngineFacts } from './engineProbe'
+import { readCardGuide, type CardSkillMachine, type CardSkillSources } from './cardSkill'
 import { missingFromHelp } from '../shared/cardReport'
-import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, activeEngineCards, nativeCardOf, cardForFolder, setCardTrackedFolders, scanCardEngine, buildCardSpawn } from './engineCards'
-import { buildCardArgv, CARD_RELEASE_TYPE, cardEnv, cardInstallMode, cardPlatformsLabel, cardSupportsPlatform, cardUnsupportedMessage, cardLauncherCandidates, cardLauncherFile, findLauncher, pickCardAsset, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
+import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, engineCardOf, activeForkCards, builtinForkCards, activeEngineCards, nativeCardOf, cardForFolder, setCardTrackedFolders, scanCardEngine, buildCardSpawn } from './engineCards'
+import { buildCardArgv, engineCommandsSchema, CARD_RELEASE_TYPE, cardEnv, cardInstallMode, cardPlatformsLabel, cardSupportsPlatform, cardUnsupportedMessage, cardLauncherCandidates, cardLauncherFile, findLauncher, pickCardAsset, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
 import type { CardCheckpoints, CardHttpSpec } from '../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { overrideArgsFor } from '../shared/cardRules'
-import { globalOverrideValues } from '../shared/cardGlobals'
+import { defaultContextFor, globalOverrideValues } from '../shared/cardGlobals'
 import { migrateHarnessSettings, type HarnessSettings } from '../shared/harnesses'
 import { initHarnessManager } from './harnesses'
 import { assetMatchesHost } from '../shared/assetPlatform'
 import { explainExitCode } from '../shared/exitCodes'
 import { mmprojQuant, sortMmprojs } from '../shared/mmprojRank'
-import { parseRepoLink, pickBranch, branchSlug, trackedDisplayName, splitBuildArgs, buildLogId, sourceBuildType, isCudaType, cudaTypeVersion } from '../shared/sourceBuild'
-import { findCudaRoot } from './cudaSdk'
+import { recordLog, clearLogStore, allLogs } from './logStore'
+import { findSameNamedModel, findSameNamedMmproj } from '../shared/modelReconnect'
+import { BUILD_TOOLS_LOG_ID, type LogLine } from '../shared/logSources'
+import { parseRepoLink, pickBranch, branchSlug, trackedDisplayName, splitBuildArgs, buildLogId, sourceBuildType, sourceBuildTypesFor, isCudaType, cudaTypeVersion } from '../shared/sourceBuild'
+import { findCudaRoot, setAppCudaFolder } from './cudaSdk'
 import { mergeEngineFolder } from './engineFolders'
-import { cloneOsOf } from './workDirs'
+import { adoptLooseEngines, adoptOldLayout, type AdoptDeps, type AdoptReport } from './engineAdopt'
+import { buildAppFromSource, latestCommit, readBuildInfo, silentInstallPlan } from './appUpdate'
+import { ensureNode } from './nodeToolchain'
+import { cloneOsOf, WORK_DIRNAME } from './workDirs'
 import { mergeDefaultTracked, mergeCardEntries } from '../shared/trackedMerge'
 import { setBackendKeyAliases } from '../shared/backendPin'
 import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
-import { strataTableHash, strataVerdict, strataWeightsFromFingerprint, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
+import { buildStrataArgv, strataInfoFor, strataLaunchSource, strataTableHash, strataVerdict, strataVerdictWithName, strataWeightsFromFingerprint, bestStrataInfo, STRATA_NO_TABLE, type StrataTable, type StrataFingerprint, type StrataVerdict } from '../shared/strata'
 import { fingerprintGguf, ggufFirstShard, ggufPresentShards, ggufSetSize } from './ggufTensors'
-import { groupShardedModels, parseShardName, shardName } from '../shared/ggufShards'
+import { groupShardedModels, modelEntryHasPath, parseShardName, shardName } from '../shared/ggufShards'
 import { resolveAppIcon } from './appIcon'
 import { parseFamilyTags, parseStrataCatalog, type StrataCatalog } from './strataCatalog'
 import { removeStrataRunScripts, type StrataRef } from './strataCleanup'
 import { readStrataPack, strataImportPlan } from './strataPack'
+import { basaltPackFileCount, readBasaltPack } from './basaltPack'
+import { engineDir, listForkDirs, setLlamaFamily } from './engineFamily'
+import { basaltFacts, groupBasaltParts, isBasaltFile, parseBasaltPartName } from '../shared/basaltPack'
 import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataPackWeights, strataVerdictFromPlan } from '../shared/strataPack'
-import { resolvePinned } from '../shared/backendPin'
+import { resolvePinned, canonicalKey } from '../shared/backendPin'
+import { resolveVariants, variantGroups, type LatestInfo, type DuplicateGroup, type VariantFacts } from '../shared/engineVariants'
+import { pickEngineType, matchEngineType } from '../shared/engineInstall'
+import { oldInstallVerdict, pinNamesInstall, DEFAULT_ENGINE_CLEANUP, type EngineCleanupSettings, type InstallRef, type PinRef } from '../shared/engineCleanup'
+import { writeInstallMarker, readInstallMarker, isAppInstall, installFacts, setInstallKept, isKeptInstall, setInstallTracking } from './installMarker'
 import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython } from './strataDrafting'
 import { LineAssembler } from './lineAssembler'
 import {
   STRATA_DATA_DIRNAME, DEFAULT_STRATA_DATA, strataLauncherName, looksLikeStrataClone, strataSourceDir, gitAvailable,
-  gitEngineVersionLabel, readHeadCommit, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
-  probeGitEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
+  gitEngineVersionLabel, gitVersionLabel, readHeadCommit, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
+  probeRepoEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
   gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom
 } from './strataEngine'
 import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsStatus, invalidateBuildToolsCaches, type ToolsPlanStatus, type ToolsContext } from './buildTools'
@@ -71,7 +89,7 @@ import { findInstalledRocm, rocmSdkDir, type RocmChannel } from './rocmSdk'
 import { syncManagedPath } from './toolEnv'
 import { ROCM_GPUS, gfxForGpuName, rocmGpu, type RocmSdkSource } from '../shared/rocm'
 import {
-  buildFromSource, detectToolchain, repoBranches, remoteBranchCommit, scanSourceBuilds, installedBuildKinds, pruneSupersededBuilds, isSourceBuildDir, engineRuntimeEnv,
+  buildFromSource, detectToolchain, repoBranches, remoteBranchCommit, scanSourceBuilds, installedBuildKinds, pruneSupersededBuilds, isSourceBuildDir, engineRuntimeEnv, readSourceMarker,
   workDirs, type BuildPhase
 } from './sourceBuild'
 
@@ -158,8 +176,8 @@ loadCheckpointIndex()
 // --------------------------------------------------------------------------
 // Tracked backends — built-in defaults
 // --------------------------------------------------------------------------
-const TURBOQUANT_KV_TYPES = ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'iq4_nl', 'q5_0', 'q5_1', 'turbo2', 'turbo3', 'turbo4']
-
+// The parameters and KV cache type lists of the two built-in forks come from their cards
+// (resources/engine-cards/turboquant.json, beellama.json) when the entries are merged.
 const DEFAULT_TRACKED: TrackedBackend[] = [
   {
     id: 'llama-cpp',
@@ -172,33 +190,15 @@ const DEFAULT_TRACKED: TrackedBackend[] = [
     id: 'atomic-llama-cpp-turboquant',
     repo: 'AtomicBot-ai/atomic-llama-cpp-turboquant',
     name: 'atomic-llama-cpp-turboquant',
-    folderName: 'atomic-llama-cpp-turboquant',
-    isDefault: true,
-    // TurboQuant fork exposes additional KV cache quantization types.
-    defaultOptions: {
-      '--cache-type-k': TURBOQUANT_KV_TYPES,
-      '--cache-type-v': TURBOQUANT_KV_TYPES,
-      // The draft model's KV cache offers the same types as the target's.
-      '--spec-draft-type-k': TURBOQUANT_KV_TYPES,
-      '--spec-draft-type-v': TURBOQUANT_KV_TYPES
-    }
+    folderName: TURBOQUANT_BACKEND_KEY,
+    isDefault: true
   },
   {
     id: 'beellama-cpp',
     repo: 'Anbeeld/beellama.cpp',
     name: 'beellama.cpp',
     folderName: BEELLAMA_BACKEND_KEY,
-    isDefault: true,
-    // KVarN and the extra low-bit ladder for the KV cache, plus fork-only
-    // flags (precision tail, DFlash depth controller, reasoning loop guard).
-    defaultOptions: {
-      '--cache-type-k': BEELLAMA_KV_TYPES,
-      '--cache-type-v': BEELLAMA_KV_TYPES,
-      // v0.4.5+ also accepts the KVarN and low-bit types for the draft cache.
-      '--spec-draft-type-k': BEELLAMA_KV_TYPES,
-      '--spec-draft-type-v': BEELLAMA_KV_TYPES
-    },
-    extraCommands: BEELLAMA_EXTRA_COMMANDS
+    isDefault: true
   },
   // Strata is installed as a git clone into <engines folder>/Strata/Strata.
   {
@@ -269,7 +269,7 @@ interface AppSettings {
   mainBackendFolder: string | null
   theme: ThemePref
   trackedBackends: TrackedBackend[]
-  modelDefaults?: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailMode: string; customMaxSizeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; perfMaxSessions?: number; autoOpenChatUI?: boolean }
+  modelDefaults?: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailMode: string; customMaxSizeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; defaultContextDense?: number; defaultContextDenseMax?: boolean; defaultContextMoe?: number; defaultContextMoeMax?: boolean; defaultContextDense2x?: boolean; defaultContextMoe2x?: boolean; perfMaxSessions?: number; autoOpenChatUI?: boolean }
   baseUrlOverride?: BaseUrlOverride
   // Harness Manager: coding-agent harnesses that get an XLM Studio provider.
   harnesses?: HarnessSettings
@@ -281,6 +281,16 @@ interface AppSettings {
   // using globalBackend): which repo's install new templates follow.
   globalEngineBackends?: Partial<Record<EngineId, { backendKey: string }>>
   autoUpdateTrackedEngines?: boolean
+  // What happens to engine files (see shared/engineCleanup.ts).
+  engineCleanup?: EngineCleanupSettings
+  // What the Engine Tracker last said is newest, per tracker folder, so installs can be
+  // called old without a network check.
+  engineLatest?: Record<string, LatestInfo>
+  // XLM Studio's own update: build newer commits automatically, and the installer built last.
+  appUpdateAuto?: boolean
+  appUpdateReady?: { commit: string; installer: string } | null
+  // The commit whose installer was last started at launch, so one that fails is not retried forever.
+  appUpdateTried?: string | null
   // Install method per tracked engine id; an engine without an entry is downloaded as a binary.
   engineInstallModes?: Record<string, EngineInstallMode>
   // Update the build tools (git, CMake, compiler, GPU SDK) before a build when
@@ -381,27 +391,32 @@ const DEFAULT_SETTINGS: AppSettings = {
   mainBackendFolder: null,
   theme: 'system',
   trackedBackends: DEFAULT_TRACKED,
-  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailMode: 'strict', customMaxSizeGB: 0, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default: MAX GPU layers + force MoE experts to CPU */, autoFitUse2xIncrements: false, autoFitYarnAutoScale: false, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, perfMaxSessions: 20, autoOpenChatUI: false },
+  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailMode: 'strict', customMaxSizeGB: 0, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default: MAX GPU layers + force MoE experts to CPU */, autoFitUse2xIncrements: false, autoFitYarnAutoScale: false, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, defaultContextDense: 32768, defaultContextDenseMax: false, defaultContextMoe: 65536, defaultContextMoeMax: true, defaultContextDense2x: false, defaultContextMoe2x: false, perfMaxSessions: 20, autoOpenChatUI: false },
   baseUrlOverride: { ...DEFAULT_BASE_URL_OVERRIDE },
   samplingPresets: [],
   starredPresetId: 'lm-studio',
   globalBackend: null,
   globalEngineBackends: {},
-  autoUpdateTrackedEngines: false,
+  autoUpdateTrackedEngines: true,
+  engineCleanup: { ...DEFAULT_ENGINE_CLEANUP },
+  engineLatest: {},
+  appUpdateAuto: false,
+  appUpdateReady: null,
+  appUpdateTried: null,
   engineInstallModes: {},
   autoUpdateBuildTools: true,
   buildToolsOnPath: false,
   seededGitInstances: [],
   rocmChannel: 'stable',
   rocmSource: 'tarball',
-  strata: { pullBeforeLaunch: true, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } },
+  strata: { pullBeforeLaunch: false, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } },
   mcp: {
     enabled: true,
     skillMode: false,
     port: 5757,
     token: randomBytes(24).toString('hex'),
-    tools: Object.fromEntries(MCP_TOOL_IDS.map(id => [id, true])) as Record<typeof MCP_TOOL_IDS[number], boolean>,
-    restrictEditToMcpMade: true,
+    tools: Object.fromEntries(MCP_TOOL_IDS.map(id => [id, !MCP_TOOLS_OFF_BY_DEFAULT.includes(id)])) as Record<typeof MCP_TOOL_IDS[number], boolean>,
+    restrictEditToMcpMade: false,
     maxBenchmarkHistory: 5
   },
   launchOnStartup: false,
@@ -426,7 +441,7 @@ function migrateEngineOverrides(raw: any): Record<string, Record<string, unknown
 function migrateStrataSettings(raw: any): StrataSettings {
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
   return {
-    pullBeforeLaunch: raw?.pullBeforeLaunch ?? true,
+    pullBeforeLaunch: typeof raw?.pullBeforeLaunch === 'boolean' ? raw.pullBeforeLaunch : false,
     parallelOverride: Number.isInteger(raw?.parallelOverride) && raw.parallelOverride >= 1 ? raw.parallelOverride : null,
     data: {
       mode: raw?.data?.mode === 'isolated' ? 'isolated' : 'global',
@@ -454,7 +469,10 @@ function migrateMcpSettings(raw: any): McpSettings {
   const fallbackToken = randomBytes(24).toString('hex')
   const tools: Record<string, boolean> = {}
   for (const id of MCP_TOOL_IDS) {
-    tools[id] = raw?.tools && typeof raw.tools[id] === 'boolean' ? raw.tools[id] : true
+    // A tool that was renamed keeps the switch the user set under its old name.
+    const old = id === 'info-engines' ? 'info-backends' : undefined
+    const saved = raw?.tools && typeof raw.tools[id] === 'boolean' ? raw.tools[id] : old && typeof raw?.tools?.[old] === 'boolean' ? raw.tools[old] : !MCP_TOOLS_OFF_BY_DEFAULT.includes(id)
+    tools[id] = saved
   }
   return {
     enabled: raw?.enabled ?? true,
@@ -462,7 +480,7 @@ function migrateMcpSettings(raw: any): McpSettings {
     port: (Number.isInteger(raw?.port) && raw.port > 0 && raw.port < 65536) ? raw.port : 5757,
     token: typeof raw?.token === 'string' && raw.token.length >= 16 ? raw.token : fallbackToken,
     tools: tools as Record<typeof MCP_TOOL_IDS[number], boolean>,
-    restrictEditToMcpMade: raw?.restrictEditToMcpMade ?? true,
+    restrictEditToMcpMade: raw?.restrictEditToMcpMade ?? false,
     maxBenchmarkHistory: (Number.isInteger(raw?.maxBenchmarkHistory) && raw.maxBenchmarkHistory >= 1 && raw.maxBenchmarkHistory <= 20) ? raw.maxBenchmarkHistory : 5
   }
 }
@@ -489,94 +507,184 @@ function installModeOf(s: AppSettings, t: TrackedBackend): EngineInstallMode {
   return s.engineInstallModes?.[t.id] === 'source' ? 'source' : 'binary'
 }
 
-async function loadSettings(): Promise<AppSettings> {
-  try {
-    if (!existsSync(SETTINGS_PATH)) return { ...DEFAULT_SETTINGS }
-    const data = JSON.parse(await fsPromises.readFile(SETTINGS_PATH, 'utf-8'))
-    // Merge with defaults so new fields are always present.
-    const tracked = Array.isArray(data.trackedBackends) && data.trackedBackends.length > 0
-      ? data.trackedBackends
-      : DEFAULT_TRACKED
-    // Built-in entries always exist and always carry their current schema
-    // overrides (stored copies from older versions would otherwise go stale).
-    // A custom entry for the same repo (added by hand before it became
-    // built-in) is promoted in place, keeping its folder so installed
-    // binaries and pinned templates still resolve.
-    const merged = mergeDefaultTracked(tracked, DEFAULT_TRACKED)
-    // Forks and engines that cards define join the list and follow their card.
-    const dedupedTracked = dedupeTrackedBackendFolders(mergeCardEntries(merged, { forks: activeForkCards(), engines: activeEngineCards() }, backendFolderNameFor))
-    setBackendKeyAliases(dedupedTracked)
-    setCardTrackedFolders(dedupedTracked)
-    return {
-      externalModelFolders: Array.isArray(data.externalModelFolders) ? data.externalModelFolders : [],
-      externalBackendFolders: Array.isArray(data.externalBackendFolders) ? data.externalBackendFolders : [],
-      mainModelFolder: typeof data.mainModelFolder === 'string' ? data.mainModelFolder : null,
-      mainBackendFolder: typeof data.mainBackendFolder === 'string' ? data.mainBackendFolder : null,
-      theme: (['system', 'dark', 'light'].includes(data.theme) ? data.theme : 'system') as ThemePref,
-      trackedBackends: dedupedTracked,
-      modelDefaults: {
-        autoFitEnabled: data.modelDefaults?.autoFitEnabled ?? DEFAULT_SETTINGS.modelDefaults!.autoFitEnabled,
-        autoFitContextLength: data.modelDefaults?.autoFitContextLength ?? DEFAULT_SETTINGS.modelDefaults!.autoFitContextLength,
-        guardrailMode: data.modelDefaults?.guardrailMode ?? DEFAULT_SETTINGS.modelDefaults!.guardrailMode,
-        customMaxSizeGB: data.modelDefaults?.customMaxSizeGB ?? DEFAULT_SETTINGS.modelDefaults!.customMaxSizeGB,
-        useCurrentMemState: data.modelDefaults?.useCurrentMemState ?? DEFAULT_SETTINGS.modelDefaults!.useCurrentMemState,
-        // Respect a saved value; otherwise fall back to the CURRENT default
-        // (DEFAULT_SETTINGS), not a hardcoded literal — so bumping the
-        // default above reaches everyone without a saved value, not just a
-        // fresh install.
-        moeOffloadStrategy: (data.modelDefaults?.moeOffloadStrategy === 'offload' || data.modelDefaults?.moeOffloadStrategy === 'max')
-          ? data.modelDefaults.moeOffloadStrategy
-          : DEFAULT_SETTINGS.modelDefaults!.moeOffloadStrategy,
-        // 2x-increment context-slider lock + YaRN auto-scaling override.
-        autoFitUse2xIncrements: data.modelDefaults?.autoFitUse2xIncrements ?? false,
-        autoFitYarnAutoScale: data.modelDefaults?.autoFitYarnAutoScale ?? false,
-        // Settings toggle: "Enable Multimodal Projector automatically in
-        // new Template if mmproj was detected" — ON by default.
-        autoEnableMmproj: data.modelDefaults?.autoEnableMmproj ?? true,
-        // Overrides: "Global offload mmproj to RAM" -- keeps the multimodal
-        // projector out of VRAM (--no-mmproj-offload). ON by default.
-        mmprojOffloadToRam: data.modelDefaults?.mmprojOffloadToRam ?? true,
-        // "Recommended CPU Threads override" — off by default (uses the
-        // built-in 50%-of-physical-cores default), value 50% when enabled.
-        cpuThreadsOverrideEnabled: data.modelDefaults?.cpuThreadsOverrideEnabled ?? false,
-        cpuThreadsOverridePercent: data.modelDefaults?.cpuThreadsOverridePercent ?? 50,
-        // Overrides tab -> "Parallel Inference" block.
-        parallelOverrideEnabled: data.modelDefaults?.parallelOverrideEnabled ?? false,
-        parallelInferenceMode: (data.modelDefaults?.parallelInferenceMode === 'separate') ? 'separate' : 'unified',
-        parallelOverrideValue: data.modelDefaults?.parallelOverrideValue ?? 4,
-        parallelOverrideValueDense: data.modelDefaults?.parallelOverrideValueDense ?? 4,
-        parallelOverrideValueMoe: data.modelDefaults?.parallelOverrideValueMoe ?? 4,
-        perfMaxSessions: data.modelDefaults?.perfMaxSessions ?? 20,
-        // "Open Chat UI automatically on Template startup" — off by default.
-        // Chat UI mode/API Only mode as a per-Template choice was removed;
-        // the bundled webui is always available (never passes --no-webui),
-        // "Open Chat" is always offered once running, and this is the only
-        // remaining control over whether it pops open BY ITSELF on startup.
-        autoOpenChatUI: data.modelDefaults?.autoOpenChatUI ?? false
-      },
-      baseUrlOverride: migrateBaseUrlOverride(data.baseUrlOverride),
-      samplingPresets: Array.isArray(data.samplingPresets) ? data.samplingPresets : [],
-      starredPresetId: typeof data.starredPresetId === 'string' ? data.starredPresetId : 'lm-studio',
-      globalBackend: (data.globalBackend && typeof data.globalBackend.backendKey === 'string')
-        ? { backendKey: data.globalBackend.backendKey, backendVersion: data.globalBackend.backendVersion, backendType: data.globalBackend.backendType ?? null }
-        : null,
-      globalEngineBackends: migrateGlobalEngineBackends(data.globalEngineBackends),
-      autoUpdateTrackedEngines: !!data.autoUpdateTrackedEngines,
-      engineInstallModes: migrateEngineInstallModes(data, dedupedTracked),
-      autoUpdateBuildTools: data.autoUpdateBuildTools !== false,
-      buildToolsOnPath: data.buildToolsOnPath === true,
-      seededGitInstances: Array.isArray(data.seededGitInstances) ? data.seededGitInstances.filter((x: unknown): x is string => typeof x === 'string') : [],
-      rocmChannel: data.rocmChannel === 'nightly' ? 'nightly' : 'stable',
-      rocmSource: data.rocmSource === 'pip' ? 'pip' : 'tarball',
-      strata: migrateStrataSettings(data.strata),
-      mcp: migrateMcpSettings(data.mcp),
-      launchOnStartup: !!data.launchOnStartup,
-      autostartMainTemplates: !!data.autostartMainTemplates,
-      kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
-      engineOverrides: migrateEngineOverrides(data.engineOverrides),
-      harnesses: migrateHarnessSettings(data.harnesses)
+function migrateEngineCleanup(raw: any): EngineCleanupSettings {
+  return {
+    removeFilesWithTracker: raw?.removeFilesWithTracker !== false,
+    keepPinnedVersions: raw?.keepPinnedVersions === true,
+    keepForManualCleanup: raw?.keepForManualCleanup === true
+  }
+}
+
+function migrateEngineLatest(raw: any): Record<string, LatestInfo> {
+  const out: Record<string, LatestInfo> = {}
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, any>)) {
+      const tag = typeof v?.tag === 'string' && v.tag ? v.tag : null
+      const commit = typeof v?.commit === 'string' && v.commit ? v.commit : null
+      if (tag || commit) out[k] = { tag, commit }
     }
-  } catch {
+  }
+  return out
+}
+
+// Everything the raw settings.json data becomes before it can serve the app. Throws when a
+// field cannot be migrated, so the caller can fall back on the mirror instead of losing
+// everything.
+function mergedSettings(data: any): AppSettings {
+  // Merge with defaults so new fields are always present.
+  const tracked = Array.isArray(data.trackedBackends) && data.trackedBackends.length > 0
+    ? data.trackedBackends
+    : DEFAULT_TRACKED
+  // Built-in entries always exist and always carry their current schema
+  // overrides (stored copies from older versions would otherwise go stale).
+  // A custom entry for the same repo (added by hand before it became
+  // built-in) is promoted in place, keeping its folder so installed
+  // binaries and pinned templates still resolve.
+  const merged = mergeDefaultTracked(tracked, DEFAULT_TRACKED)
+  // Forks and engines that cards define join the list and follow their card.
+  const dedupedTracked = dedupeTrackedBackendFolders(mergeCardEntries(merged, { forks: activeForkCards(), engines: activeEngineCards(), builtinForks: new Set(builtinForkCards().map(f => f.id)) }, backendFolderNameFor))
+  setBackendKeyAliases(dedupedTracked)
+  setCardTrackedFolders(dedupedTracked)
+  setLlamaFamily(dedupedTracked)
+  // Where the CUDA toolkit the app installs on Linux is looked for.
+  setAppCudaFolder(typeof data.mainBackendFolder === 'string' && existsSync(data.mainBackendFolder) ? data.mainBackendFolder : BACKEND_DIR)
+  return {
+    externalModelFolders: Array.isArray(data.externalModelFolders) ? data.externalModelFolders : [],
+    externalBackendFolders: Array.isArray(data.externalBackendFolders) ? data.externalBackendFolders : [],
+    mainModelFolder: typeof data.mainModelFolder === 'string' ? data.mainModelFolder : null,
+    mainBackendFolder: typeof data.mainBackendFolder === 'string' ? data.mainBackendFolder : null,
+    theme: (['system', 'dark', 'light'].includes(data.theme) ? data.theme : 'system') as ThemePref,
+    trackedBackends: dedupedTracked,
+    modelDefaults: {
+      autoFitEnabled: data.modelDefaults?.autoFitEnabled ?? DEFAULT_SETTINGS.modelDefaults!.autoFitEnabled,
+      autoFitContextLength: data.modelDefaults?.autoFitContextLength ?? DEFAULT_SETTINGS.modelDefaults!.autoFitContextLength,
+      guardrailMode: data.modelDefaults?.guardrailMode ?? DEFAULT_SETTINGS.modelDefaults!.guardrailMode,
+      customMaxSizeGB: data.modelDefaults?.customMaxSizeGB ?? DEFAULT_SETTINGS.modelDefaults!.customMaxSizeGB,
+      useCurrentMemState: data.modelDefaults?.useCurrentMemState ?? DEFAULT_SETTINGS.modelDefaults!.useCurrentMemState,
+      // Respect a saved value; otherwise fall back to the CURRENT default
+      // (DEFAULT_SETTINGS), not a hardcoded literal - so bumping the
+      // default above reaches everyone without a saved value, not just a
+      // fresh install.
+      moeOffloadStrategy: (data.modelDefaults?.moeOffloadStrategy === 'offload' || data.modelDefaults?.moeOffloadStrategy === 'max')
+        ? data.modelDefaults.moeOffloadStrategy
+        : DEFAULT_SETTINGS.modelDefaults!.moeOffloadStrategy,
+      // 2x-increment context-slider lock + YaRN auto-scaling override.
+      autoFitUse2xIncrements: data.modelDefaults?.autoFitUse2xIncrements ?? false,
+      autoFitYarnAutoScale: data.modelDefaults?.autoFitYarnAutoScale ?? false,
+      // Settings toggle: "Enable Multimodal Projector automatically in
+      // new Template if mmproj was detected" - ON by default.
+      autoEnableMmproj: data.modelDefaults?.autoEnableMmproj ?? true,
+      // Overrides: "Global offload mmproj to RAM" -- keeps the multimodal
+      // projector out of VRAM (--no-mmproj-offload). ON by default.
+      mmprojOffloadToRam: data.modelDefaults?.mmprojOffloadToRam ?? true,
+      // "Recommended CPU Threads override" - off by default (uses the
+      // built-in 50%-of-physical-cores default), value 50% when enabled.
+      cpuThreadsOverrideEnabled: data.modelDefaults?.cpuThreadsOverrideEnabled ?? false,
+      cpuThreadsOverridePercent: data.modelDefaults?.cpuThreadsOverridePercent ?? 50,
+      // Overrides tab -> "Parallel Inference" block.
+      parallelOverrideEnabled: data.modelDefaults?.parallelOverrideEnabled ?? false,
+      parallelInferenceMode: (data.modelDefaults?.parallelInferenceMode === 'separate') ? 'separate' : 'unified',
+      parallelOverrideValue: data.modelDefaults?.parallelOverrideValue ?? 4,
+      parallelOverrideValueDense: data.modelDefaults?.parallelOverrideValueDense ?? 4,
+      parallelOverrideValueMoe: data.modelDefaults?.parallelOverrideValueMoe ?? 4,
+      defaultContextDense: data.modelDefaults?.defaultContextDense ?? 32768,
+      defaultContextDenseMax: data.modelDefaults?.defaultContextDenseMax ?? false,
+      defaultContextMoe: data.modelDefaults?.defaultContextMoe ?? 65536,
+      defaultContextMoeMax: data.modelDefaults?.defaultContextMoeMax ?? true,
+      defaultContextDense2x: data.modelDefaults?.defaultContextDense2x ?? false,
+      defaultContextMoe2x: data.modelDefaults?.defaultContextMoe2x ?? false,
+      perfMaxSessions: data.modelDefaults?.perfMaxSessions ?? 20,
+      // "Open Chat UI automatically on Template startup" - off by default.
+      // Chat UI mode/API Only mode as a per-Template choice was removed;
+      // the bundled webui is always available (never passes --no-webui),
+      // "Open Chat" is always offered once running, and this is the only
+      // remaining control over whether it pops open BY ITSELF on startup.
+      autoOpenChatUI: data.modelDefaults?.autoOpenChatUI ?? false
+    },
+    baseUrlOverride: migrateBaseUrlOverride(data.baseUrlOverride),
+    samplingPresets: Array.isArray(data.samplingPresets) ? data.samplingPresets : [],
+    starredPresetId: typeof data.starredPresetId === 'string' ? data.starredPresetId : 'lm-studio',
+    globalBackend: (data.globalBackend && typeof data.globalBackend.backendKey === 'string')
+      ? { backendKey: data.globalBackend.backendKey, backendVersion: data.globalBackend.backendVersion, backendType: data.globalBackend.backendType ?? null }
+      : null,
+    globalEngineBackends: migrateGlobalEngineBackends(data.globalEngineBackends),
+    // A saved choice is kept; settings with none take the default (on).
+    autoUpdateTrackedEngines: typeof data.autoUpdateTrackedEngines === 'boolean' ? data.autoUpdateTrackedEngines : DEFAULT_SETTINGS.autoUpdateTrackedEngines,
+    engineCleanup: migrateEngineCleanup(data.engineCleanup),
+    engineLatest: migrateEngineLatest(data.engineLatest),
+    appUpdateAuto: !!data.appUpdateAuto,
+    appUpdateTried: typeof data.appUpdateTried === 'string' ? data.appUpdateTried : null,
+    appUpdateReady: data.appUpdateReady && typeof data.appUpdateReady.commit === 'string' && typeof data.appUpdateReady.installer === 'string' ? { commit: data.appUpdateReady.commit, installer: data.appUpdateReady.installer } : null,
+    engineInstallModes: migrateEngineInstallModes(data, dedupedTracked),
+    autoUpdateBuildTools: data.autoUpdateBuildTools !== false,
+    buildToolsOnPath: data.buildToolsOnPath === true,
+    seededGitInstances: Array.isArray(data.seededGitInstances) ? data.seededGitInstances.filter((x: unknown): x is string => typeof x === 'string') : [],
+    rocmChannel: data.rocmChannel === 'nightly' ? 'nightly' : 'stable',
+    rocmSource: data.rocmSource === 'pip' ? 'pip' : 'tarball',
+    strata: migrateStrataSettings(data.strata),
+    mcp: migrateMcpSettings(data.mcp),
+    launchOnStartup: !!data.launchOnStartup,
+    autostartMainTemplates: !!data.autostartMainTemplates,
+    kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
+    engineOverrides: migrateEngineOverrides(data.engineOverrides),
+    harnesses: migrateHarnessSettings(data.harnesses)
+  }
+}
+
+let mirroredThisRun = false
+
+async function loadSettings(): Promise<AppSettings> {
+  if (!existsSync(SETTINGS_PATH)) {
+    // A settings.json that vanished behind the app's back (an update closing it, a sync
+    // client) is recovered from the mirror rather than treated as a fresh install.
+    const mirror = lastGoodSettingsPath(SETTINGS_PATH)
+    if (existsSync(mirror)) {
+      try {
+        const restored = mergedSettings(JSON.parse(await readTextWithRetry(mirror)))
+        const why = 'settings.json was missing; the last settings that saved cleanly were restored from ' + mirror
+        console.error(why)
+        await noteSettingsProblem(SETTINGS_PATH, why)
+        return restored
+      } catch {}
+    }
+    return { ...DEFAULT_SETTINGS }
+  }
+  let data: any = null
+  let failed = ''
+  let text = ''
+  try {
+    text = await readTextWithRetry(SETTINGS_PATH)
+    data = JSON.parse(text)
+    if (typeof data !== 'object' || data === null) failed = 'settings.json did not contain a settings object'
+  } catch (err) {
+    failed = (err as Error)?.message ?? String(err)
+  }
+  if (!failed) {
+    try {
+      const s = mergedSettings(data)
+      // Once per run, mirror the file that just loaded so even a session that never
+      // saves (or whose saves all fail) leaves a good copy for the next start.
+      if (!mirroredThisRun) {
+        mirroredThisRun = true
+        try { await writeJsonAtomic(lastGoodSettingsPath(SETTINGS_PATH), text) } catch {}
+      }
+      return s
+    }
+    catch (err) { failed = (err as Error)?.message ?? String(err) }
+  }
+  // The defaults the next save would write over this file mean everything the person set
+  // is gone, so the file is kept, the reason recorded (a packaged app's console.error at
+  // startup goes nowhere), and the mirror takes its place.
+  const kept = await keepUnreadableSettings(SETTINGS_PATH)
+  const why = `settings.json could not be read (${failed})${kept ? `; a copy was kept as ${kept}` : ''}`
+  console.error(why)
+  await noteSettingsProblem(SETTINGS_PATH, why)
+  try {
+    const s = mergedSettings(JSON.parse(await readTextWithRetry(lastGoodSettingsPath(SETTINGS_PATH))))
+    console.error(`the last settings that saved cleanly were restored from ${lastGoodSettingsPath(SETTINGS_PATH)}`)
+    return s
+  } catch (err) {
+    console.error(`the mirror could not be restored either (${(err as Error)?.message ?? err}); using defaults`)
     return { ...DEFAULT_SETTINGS }
   }
 }
@@ -584,7 +692,17 @@ async function loadSettings(): Promise<AppSettings> {
 // Override, AutoFit) can change what it writes, so every save nudges it.
 let harnessSync: (() => void) | null = null
 async function saveSettings(s: AppSettings): Promise<void> {
-  await fsPromises.writeFile(SETTINGS_PATH, JSON.stringify(s, null, 2))
+  setLlamaFamily(s.trackedBackends)
+  const text = JSON.stringify(s, null, 2)
+  try {
+    await writeJsonAtomic(SETTINGS_PATH, text)
+  } catch {
+    // A target that keeps rejecting the rename still gets the plain write it used to have.
+    await fsPromises.writeFile(SETTINGS_PATH, text)
+  }
+  // The mirror lets a later unreadable file fall back on the last settings that saved
+  // cleanly instead of the defaults; failing to update it is not worth failing a save.
+  try { await writeJsonAtomic(lastGoodSettingsPath(SETTINGS_PATH), text) } catch {}
   harnessSync?.()
 }
 
@@ -613,8 +731,7 @@ async function resolveMainModelFolder(): Promise<string> {
 }
 async function resolveMainBackendFolder(): Promise<string> {
   const s = await loadSettings()
-  if (s.mainBackendFolder && existsSync(s.mainBackendFolder)) return s.mainBackendFolder
-  return BACKEND_DIR
+  return s.mainBackendFolder && existsSync(s.mainBackendFolder) ? s.mainBackendFolder : BACKEND_DIR
 }
 // Makes the PATH match the "Add build tools to PATH" setting: the newest ROCm SDK
 // in the engines folder when it is on, nothing of the app's when it is off. With
@@ -648,6 +765,17 @@ async function backendRoots(): Promise<{ dir: string; external: boolean }[]> {
   return roots
 }
 
+// The roots with the starred folder first. An engine's update writes to the
+// starred root's clone (resolveMainBackendFolder), so the clone the engine's
+// update state is read from must be that same one: with clones in several
+// roots, the first-scanned one can be an install no update ever touches, and
+// the engine then looks outdated forever.
+async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean }[]> {
+  const main = resolve(await resolveMainBackendFolder())
+  const roots = await backendRoots()
+  return [...roots.filter(r => resolve(r.dir) === main), ...roots.filter(r => resolve(r.dir) !== main)]
+}
+
 const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string }>
 let sharedChatWindow: BrowserWindow | null = null
 
@@ -660,12 +788,13 @@ const modelLoadingFlags = new Map<string, boolean>()
 // the user can spot lifecycle / generation / chat / error events at a glance,
 // on top of the raw llama-server stdout/stderr.
 function emitAppLog(id: string, name: string, line: string): void {
-  const ts = Date.now()
-  BrowserWindow.getAllWindows().forEach(win => {
-    if (!win.isDestroyed()) {
-      win.webContents.send('server-log', { id, name, stream: 'app', line, ts })
-    }
-  })
+  sendServerLog({ id, name, stream: 'app', line, ts: Date.now() })
+}
+
+// The one way a line reaches the Logs view: kept for the `logs` MCP tool, then sent to every window.
+function sendServerLog(entry: Omit<LogLine, 'seq'>): void {
+  recordLog(entry)
+  BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('server-log', entry) })
 }
 
 function isPortAvailable(port: number): Promise<boolean> {
@@ -793,19 +922,6 @@ const MMPROJ_REGEX = /mmproj/i
 // tiers FIRST so a compound filename like "Qwen-DFlash2-mtp-draft.gguf"
 // (containing both a T5 and a T2 signal) is correctly classified as T5, not
 // accidentally matched by the more generic "draft"/"mtp" substring first.
-export type SpecMethod = 'off' | 'native-mtp' | 'draft-model' | 'eagle3' | 'dspark2' | 'dflash2' | 'lilicorr'
-export interface SpecTierDef { tier: number; method: SpecMethod; label: string; flag: string | null; draftMax: number; draftMin: number; draftPMin: number }
-export const SPEC_TIER_DEFS: SpecTierDef[] = [
-  { tier: 0, method: 'off', label: 'Off', flag: null, draftMax: 0, draftMin: 0, draftPMin: 0 },
-  { tier: 1, method: 'native-mtp', label: 'Native MTP', flag: 'draft-mtp', draftMax: 3, draftMin: 0, draftPMin: 0.75 },
-  { tier: 2, method: 'draft-model', label: 'Draft Model', flag: 'draft-simple', draftMax: 5, draftMin: 0, draftPMin: 0.00 },
-  { tier: 3, method: 'eagle3', label: 'EAGLE3', flag: 'draft-eagle3', draftMax: 4, draftMin: 0, draftPMin: 0.50 },
-  { tier: 4, method: 'dspark2', label: 'DSpark2', flag: 'draft-dspark', draftMax: 6, draftMin: 0, draftPMin: 0.75 },
-  { tier: 5, method: 'dflash2', label: 'DFlash2', flag: 'draft-dflash', draftMax: 5, draftMin: 0, draftPMin: 0.80 },
-  // Needs a build with the draft-lilicorr type (llama.cpp b12377 and later); builds and forks without it run a LiliCorr draft as DFlash2.
-  { tier: 6, method: 'lilicorr', label: 'LiliCorr', flag: 'draft-lilicorr', draftMax: 7, draftMin: 0, draftPMin: 0 }
-]
-
 // Classify a SIDECAR filename by its highest-tier keyword match. Checked in
 // descending tier order (6 down to 2) so a compound name matches its
 // highest-tier signal first.
@@ -869,6 +985,8 @@ function isStrataCompanionFile(name: string): boolean {
 function isModelFile(name: string): boolean {
   const lower = name.toLowerCase()
   if (lower.endsWith('.tmp')) return false
+  // A .basalt pack is a model of Basalt and its forks (every part is listed here; part 1 stands for the pack).
+  if (isBasaltFile(lower)) return true
   // A Strata pack is a model unless it is a file that belongs to one (Vision, Engram).
   if (isStrataPackFile(lower)) return strataPackRole(lower) === 'model'
   // No longer excludes spec-decode sidecars here — that
@@ -876,6 +994,18 @@ function isModelFile(name: string): boolean {
   // isn't available from a filename alone. scanModelFolder below does the
   // full name+size classification itself.
   return MODEL_EXTS.includes(extname(lower)) && !isMmprojFile(lower)
+}
+
+// The parts of a .basalt pack are one model: part 1 is the file the engine takes, and how many
+// files the pack has is in its header.
+async function groupBasaltModels(files: ModelEntry[]): Promise<ModelEntry[]> {
+  if (!files.some(f => isBasaltFile(f.name))) return files
+  const counts = new Map<string, number>()
+  await Promise.all(files.filter(f => parseBasaltPartName(f.name)?.index === 1).map(async f => {
+    const n = await basaltPackFileCount(f.path)
+    if (n !== undefined) counts.set(f.path, n)
+  }))
+  return groupBasaltParts(files, first => counts.get(first.path))
 }
 
 // Scan a single folder (non-recursive): collect model files + mmproj file +
@@ -928,7 +1058,7 @@ async function scanModelFolder(folderPath: string, external: boolean): Promise<M
   const mmproj: MmprojFile | null = mmprojs[0] ?? null
   if (models.length === 0 && !mmproj && specDecodeSidecars.length === 0 && strataCompanions.length === 0) return null
   // The shards of a split model are one model, not several.
-  const grouped = groupShardedModels(models)
+  const grouped = await groupBasaltModels(groupShardedModels(models))
   const modelSize = grouped.reduce((a, m) => a + m.size, 0)
   const mmprojSize = mmproj ? mmproj.size : 0
   return {
@@ -995,7 +1125,7 @@ async function scanModelRoot(rootDir: string, rootExternal: boolean): Promise<Mo
     }
   }
   // Loose shards of one model share a single entry.
-  for (const model of groupShardedModels(looseModels)) {
+  for (const model of await groupBasaltModels(groupShardedModels(looseModels))) {
     groups.push({
       folder: basename(rootDir),
       folderPath: rootDir,
@@ -1151,16 +1281,14 @@ async function findGgufTool(): Promise<string | null> {
   const roots = await backendRoots()
   for (const root of roots) {
     try {
-      const topDirs = readdirSync(root.dir, { withFileTypes: true })
-      for (const forkDir of topDirs) {
-        if (!forkDir.isDirectory()) continue
+      for (const fk of listForkDirs(root.dir)) {
         let versions: import('fs').Dirent[]
         try {
-          versions = readdirSync(join(root.dir, forkDir.name), { withFileTypes: true })
+          versions = readdirSync(fk.dir, { withFileTypes: true })
         } catch { continue }
         for (const verDir of versions) {
-          if (!verDir.isDirectory() || verDir.name.startsWith('.')) continue
-          const dir = join(root.dir, forkDir.name, verDir.name)
+          if (!verDir.isDirectory() || verDir.name.startsWith('.') || fk.exclude.has(verDir.name.toLowerCase())) continue
+          const dir = join(fk.dir, verDir.name)
           // Recursive search — finds the tool even when nested in build/bin/.
           const found = discoverToolByName(dir, GGUF_TOOL_NAMES)
           if (found) return found
@@ -1261,31 +1389,6 @@ function ggufFileTypeName(ftype: number): string | null {
   return GGUF_FTYPE_NAMES[ftype] || null
 }
 
-// Approximate bits-per-weight for each GGUF ftype. Used as a fallback for the
-// weight-memory (W) estimate when we can't do an exact per-tensor census.
-// For KV-cache math we use the explicit KV-type bytes-per-element table in
-// useVramBudget.ts. These are conservative (slightly high) averages.
-const GGUF_FTYPE_BPW: Record<string, number> = {
-  'F32': 32, 'BF16': 16, 'F16': 16,
-  'Q8_0': 8.5,
-  'Q4_0': 4.5, 'Q4_1': 5.0, 'Q4_1_SOME_F16': 5.5,
-  'Q5_0': 5.5, 'Q5_1': 6.0,
-  'Q2_K': 2.625, 'Q2_K_S': 2.625,
-  'Q3_K_S': 3.0625, 'Q3_K_M': 3.4375, 'Q3_K_L': 3.8125,
-  'Q4_K_S': 4.5, 'Q4_K_M': 4.8125,
-  'Q5_K_S': 5.5, 'Q5_K_M': 5.6875,
-  'Q6_K': 6.5625,
-  'IQ2_XXS': 2.0625, 'IQ2_XS': 2.3125, 'IQ2_S': 2.5, 'IQ2_M': 2.6875, 'IQ2_XXS_NL': 2.0625,
-  'IQ3_XS': 3.0625, 'IQ3_XXS': 3.0625, 'IQ3_S': 3.125, 'IQ3_M': 3.4375,
-  'IQ4_NL': 4.5, 'IQ4_XS': 4.25,
-  'IQ1_S': 1.5625, 'IQ1_M': 1.75,
-  'TQ1_0': 1.6875, 'TQ2_0': 2.0625,
-  'Q4_0_4_4': 4.5, 'Q4_0_4_8': 4.5, 'Q4_0_8_8': 4.5
-}
-export function ggufFileTypeBPW(name: string): number | null {
-  return GGUF_FTYPE_BPW[name] ?? null
-}
-
 // Parse the output of `llama-gguf` into a key-value map.
 // The tool prints lines in one of these forms (depending on version):
 //   key: value
@@ -1338,19 +1441,21 @@ function parseGgufToolOutput(output: string): Record<string, string> {
 //      Only tried when the marker from layout 1 is absent.)
 //   3. LEGACY FLAT LAYOUT:     <version>/...exe directly at the root
 //      (assumes the default "llama.cpp" fork.)
+// What the install marker (or, for a build, its source marker) says about a version folder.
+function installStamp(versionDir: string): Pick<BackendVersion, 'tracked' | 'commit' | 'installDir'> {
+  const marker = readInstallMarker(versionDir)
+  const commit = marker?.commit ?? readSourceMarker(versionDir)?.commit ?? (existsSync(join(versionDir, '.git')) ? readHeadCommit(versionDir) : null)
+  return { tracked: isAppInstall(versionDir), commit: commit ?? null, installDir: versionDir }
+}
+
 async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex: number): Promise<BackendVersion[]> {
   const out: BackendVersion[] = []
-  let topEntries: import('fs').Dirent[]
-  try {
-    topEntries = await fsPromises.readdir(rootDir, { withFileTypes: true })
-  } catch {
-    return out
-  }
-  for (const e of topEntries) {
-    if (!e.isDirectory()) continue
+  // Each engine folder, wherever it is: the llama.cpp engines are in the llama.cpp folder, any other beside it.
+  for (const fk of listForkDirs(rootDir)) {
+    const e = { name: fk.key }
     // Strata's shared data folder lives beside the repo folders.
     if (e.name.toLowerCase() === STRATA_DATA_DIRNAME.toLowerCase()) continue
-    const forkDir = join(rootDir, e.name)
+    const forkDir = fk.dir
     const folderCard = cardForFolder(e.name)
     if (folderCard) {
       // An engine that does not run on this system has nothing runnable here; the tracker still lists what is installed.
@@ -1366,7 +1471,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
           v.version = await gitEngineVersionLabel(v.path)
           v.displayName = `${folderCard.name} (${v.version})`
         }
-        out.push(v)
+        out.push({ ...v, ...installStamp(v.path) })
       }
       continue
     }
@@ -1377,7 +1482,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
       l2Entries = []
     }
     // Dot folders hold staging copies, the source clone and build trees.
-    const l2Dirs = l2Entries.filter(d => d.isDirectory() && !d.name.startsWith('.'))
+    const l2Dirs = l2Entries.filter(d => d.isDirectory() && !d.name.startsWith('.') && !fk.exclude.has(d.name.toLowerCase()))
     let foundAnyNested = false
     for (const l2 of l2Dirs) {
       const l2Path = join(forkDir, l2.name)
@@ -1396,6 +1501,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
           backendType: null,
           version,
           path: l2Path,
+          ...installStamp(l2Path),
           exe: strataLauncherName(),
           hasCommands: existsSync(join(BACKEND_DIR, e.name, 'commands.json')),
           engine: 'strata',
@@ -1427,6 +1533,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
             backendType: null,
             version: l2.name,
             path: directFound.dir,
+            ...installStamp(l2Path),
             exe: directFound.exeName,
             runtimeLibs: detectRuntimeLibs(directFound.dir),
             hasCommands: existsSync(join(BACKEND_DIR, e.name, 'commands.json')),
@@ -1457,6 +1564,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
           backendType: l2.name,
           version: l3.name,
           path: found.dir,
+          ...installStamp(l3Path),
           exe: found.exeName,
           runtimeLibs: detectRuntimeLibs(found.dir),
           hasCommands: existsSync(join(BACKEND_DIR, e.name, 'commands.json')),
@@ -1480,6 +1588,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
         backendType: null,
         version,
         path: direct.dir,
+        ...installStamp(forkDir),
         exe: direct.exeName,
         runtimeLibs: detectRuntimeLibs(direct.dir),
         hasCommands: existsSync(join(BACKEND_DIR, 'llama.cpp', 'commands.json')),
@@ -1500,7 +1609,7 @@ async function scanBackendRoot(rootDir: string, rootExternal: boolean, rootIndex
 function loadEngineCommandsSchema(engine: EngineId): CommandsSchema | null {
   const card = engineCardOf(engine) ?? nativeCardOf(engine)
   if (!card) return null
-  return { version: `card-${card.cardVersion}`, categories: JSON.parse(JSON.stringify(card.params?.categories ?? [])) }
+  return engineCommandsSchema(card)
 }
 
 // Produce a commands.json for a tracked backend, applying defaultOptions overrides.
@@ -2369,9 +2478,11 @@ async function smartExtractBackend(opts: {
   backendType: string
   versionHint: string
   isTarGz: boolean
+  // The engines folder to install into; the main one when not given.
+  rootDir?: string
 }): Promise<{ extractPath: string; versionDir: string }> {
-  const mainBackend = await resolveMainBackendFolder()
-  const typeDir = join(mainBackend, opts.backendKey, opts.backendType)
+  const mainBackend = opts.rootDir ?? await resolveMainBackendFolder()
+  const typeDir = join(engineDir(mainBackend, opts.backendKey), opts.backendType)
   await fsPromises.mkdir(typeDir, { recursive: true })
   // Marks this directory as a TYPE folder (containing version subfolders)
   // rather than a version folder itself. Without this, scanBackendRoot has
@@ -2484,12 +2595,161 @@ async function moveDirRecursive(src: string, dst: string): Promise<void> {
 // without a parseable build number or semver are left untouched (safety). This runs
 // across ALL backend roots that contain the same fork+type folder, so an
 // update also cleans up copies in external backend folders.
+// The Templates' pins, read straight from their files.
+function readTemplatePins(): PinRef[] {
+  try {
+    return readdirSync(TEMPLATES_DIR).filter(f => f.endsWith('.json')).flatMap(f => {
+      try {
+        const t = JSON.parse(readFileSync(join(TEMPLATES_DIR, f), 'utf-8'))
+        return [{ engine: t.engine, backendKey: t.backendKey, backendType: t.backendType, backendVersion: t.backendVersion } as PinRef]
+      } catch { return [] }
+    })
+  } catch { return [] }
+}
+
+// Whether a cleanup may delete an outdated install: only ones the app made, minus
+// what Templates pin or the user asked to keep (see shared/engineCleanup.ts).
+async function engineDeletionGuard(): Promise<(versionDir: string, ref: InstallRef) => Promise<boolean>> {
+  const cleanup = (await loadSettings()).engineCleanup ?? DEFAULT_ENGINE_CLEANUP
+  const pins = readTemplatePins()
+  return async (versionDir, ref) => {
+    const verdict = oldInstallVerdict(cleanup, {
+      tracked: isAppInstall(versionDir),
+      pinnedByTemplate: pins.some(p => pinNamesInstall(p, ref, canonicalKey)),
+      kept: isKeptInstall(versionDir)
+    })
+    if (verdict.markKept) await setInstallKept(versionDir, true)
+    return verdict.delete
+  }
+}
+
+// Deletes what the app installed for one tracker entry on this system (marked
+// installs and its own clone and build trees). A folder put there by hand, or a build
+// made for another OS in a shared engines folder, stays.
+async function removeTrackedEngineFiles(t: TrackedBackend): Promise<{ removed: string[]; kept: string[]; failed: string[] }> {
+  const removed: string[] = []
+  const kept: string[] = []
+  const failed: string[] = []
+  const drop = async (dir: string): Promise<void> => {
+    try { await rmrf(dir); removed.push(dir) } catch { failed.push(dir) }
+  }
+  const hasSubdirs = (dir: string): boolean => {
+    try { return readdirSync(dir, { withFileTypes: true }).some(e => e.isDirectory()) } catch { return false }
+  }
+  for (const root of await backendRoots()) {
+    const forkDir = engineDir(root.dir, t.folderName)
+    if (!isSafePath(root.dir, forkDir) || !existsSync(forkDir)) continue
+    for (const entry of readdirSync(forkDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      const entryDir = join(forkDir, entry.name)
+      const own = (dir: string): boolean => isAppInstall(dir) && platformOfBuildDir(dir) === NATIVE_PLATFORM
+      // A clone or a card engine's version folder is installed in place ...
+      if (isAppInstall(entryDir)) { if (own(entryDir)) await drop(entryDir); else kept.push(entryDir); continue }
+      // ... a type folder holds one folder per version.
+      for (const v of readdirSync(entryDir, { withFileTypes: true })) {
+        if (!v.isDirectory()) continue
+        const versionDir = join(entryDir, v.name)
+        if (own(versionDir)) await drop(versionDir)
+        else kept.push(versionDir)
+      }
+      if (!hasSubdirs(entryDir)) await drop(entryDir)
+    }
+    // The app's own clone and CMake build trees for this system.
+    const wd = workDirs(forkDir)
+    await drop(wd.source)
+    await drop(wd.buildRoot)
+    const workRoot = join(forkDir, WORK_DIRNAME)
+    if (existsSync(workRoot) && !hasSubdirs(workRoot)) await rmrf(workRoot)
+    try { if (readdirSync(forkDir).length === 0) await rmrf(forkDir) } catch { /* in use */ }
+  }
+  return { removed: removed.filter(d => !existsSync(d)), kept, failed }
+}
+
+// Looks at every outdated install again with the current settings: one a Template no
+// longer pins, or that the user no longer asked to keep, goes now rather than at the next update.
+async function sweepOldEngineVersions(): Promise<string[]> {
+  const deleted: string[] = []
+  const settings = await loadSettings()
+  const roots = await backendRoots()
+  const mayDelete = await engineDeletionGuard()
+  for (const t of settings.trackedBackends) {
+    await pruneSupersededBuilds(roots.map(r => r.dir), t.folderName, line => { const m = /^Removed (.+?):/.exec(line); if (m) deleted.push(`${t.folderName}/${m[1]}`) }, false, mayDelete)
+  }
+  const done = new Set<string>()
+  for (const root of roots) {
+    for (const fork of listForkDirs(root.dir)) {
+      if (fork.key.startsWith('.')) continue
+      let types: import('fs').Dirent[]
+      try { types = readdirSync(fork.dir, { withFileTypes: true }) } catch { continue }
+      for (const type of types) {
+        if (!type.isDirectory() || type.name.startsWith('.') || fork.exclude.has(type.name.toLowerCase()) || done.has(`${fork.key}/${type.name}`)) continue
+        const typeDir = join(fork.dir, type.name)
+        if (!existsSync(join(typeDir, BACKEND_TYPE_MARKER))) continue
+        done.add(`${fork.key}/${type.name}`)
+        const versions = readdirSync(typeDir, { withFileTypes: true })
+          .filter(v => v.isDirectory() && !v.name.startsWith('.') && isComparableBackendVersion(v.name) && platformOfBuildDir(join(typeDir, v.name)) === NATIVE_PLATFORM)
+          .map(v => v.name)
+          .sort((a, b) => compareBackendVersions(b, a))
+        if (versions.length > 1) deleted.push(...(await cleanupOldBackendVersions(fork.key, type.name, versions[0])).deleted)
+      }
+    }
+  }
+  // A clone is one install per root, so unlike version folders the sweep above never
+  // sees it go outdated. When the tracker's clone lives in the starred folder, older
+  // clones the app made in the other roots are leftovers: remove the ones that are
+  // behind, unmodified, app-made, not kept or pinned, and not running. The clone the
+  // tracker's updates write to (the starred folder's) is kept whatever it is, and
+  // nothing is removed until it is on the tracker's latest, so "behind" stays a fact
+  // about the clone rather than a guess at which of two unpushed commits is newer.
+  for (const t of settings.trackedBackends) {
+    if (t.kind !== 'git' || isBuiltinEngine(engineOf(t))) continue
+    const latest = settings.engineLatest?.[t.folderName]?.commit?.trim().toLowerCase()
+    if (!latest) continue
+    const clones: string[] = []
+    for (const root of await mainFirstBackendRoots()) {
+      for (const c of gitEngineInstances(engineDir(root.dir, t.folderName), dir => existsSync(join(dir, '.git')))) {
+        if (c.os && c.os !== NATIVE_PLATFORM) continue
+        if (isSafePath(root.dir, c.path)) clones.push(c.path)
+      }
+    }
+    if (clones.length < 2) continue
+    const onLatest = (dir: string): boolean => {
+      const c = (readHeadCommit(dir) ?? '').toLowerCase()
+      return !!c && (latest.startsWith(c) || c.startsWith(latest))
+    }
+    if (!onLatest(clones[0])) continue
+    const engineBusy = [...runningProcesses.values()].some(r => r.engine === engineOf(t))
+    if (engineBusy) continue
+    const emptied = new Set<string>()
+    for (const dir of clones.slice(1)) {
+      if (onLatest(dir) || [...runningProcesses.values()].some(r => r.cloneDir === dir)) continue
+      if (!isAppInstall(dir) || isKeptInstall(dir) || (await installFacts({ path: dir, exe: '' })).dirty) continue
+      if (!(await mayDelete(dir, { backendKey: t.folderName, backendType: null, name: basename(dir) }))) continue
+      try {
+        await rmrf(dir)
+        deleted.push(`${t.folderName}/${basename(dir)}`)
+        console.log(`[Backend cleanup] Removed outdated clone of "${t.name}" at ${dir} (behind ${clones[0]})`)
+        emptied.add(dirname(dir))
+      } catch (err) {
+        console.error(`[Backend cleanup] Failed to remove clone ${dir}:`, String(err))
+      }
+    }
+    // The engine folder goes with its last clone, like every other path that
+    // removes installs (see removeTrackedEngineFiles).
+    for (const forkDir of emptied) {
+      try { if (readdirSync(forkDir).length === 0) await rmrf(forkDir) } catch { /* gone or in use */ }
+    }
+  }
+  return deleted
+}
+
 async function cleanupOldBackendVersions(backendKey: string, backendType: string, newVersion: string): Promise<{ deleted: string[] }> {
   const deleted: string[] = []
   if (!isComparableBackendVersion(newVersion)) return { deleted } // not comparable, leave everything in place
   const roots = await backendRoots()
+  const mayDelete = await engineDeletionGuard()
   for (const root of roots) {
-    const typeDir = join(root.dir, backendKey, backendType)
+    const typeDir = join(engineDir(root.dir, backendKey), backendType)
     if (!existsSync(typeDir)) continue
     let entries: import('fs').Dirent[]
     try { entries = readdirSync(typeDir, { withFileTypes: true }) } catch { continue }
@@ -2502,6 +2762,7 @@ async function cleanupOldBackendVersions(backendKey: string, backendType: string
       if (platformOfBuildDir(join(typeDir, e.name)) !== NATIVE_PLATFORM) continue
       if (isComparableBackendVersion(e.name) && compareBackendVersions(e.name, newVersion) < 0) {
         const oldDir = join(typeDir, e.name)
+        if (!(await mayDelete(oldDir, { backendKey, backendType, name: e.name }))) continue
         try {
           await rmrf(oldDir)
           deleted.push(e.name)
@@ -2541,17 +2802,25 @@ export function getRunningProcessCount(): number {
 // ==========================================================================
 // IPC handlers
 // ==========================================================================
-// docs/engine-card-skill: the skill's SKILL.md, the checker and the examples.
+// docs/engine-card-skill: the card instructions and the checker. Its examples are resources/engine-cards.
 function cardSkillSourceDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-card-skill') : join(process.cwd(), 'docs', 'engine-card-skill')
 }
 
-function nativeCardsDir(): string {
+function shippedCardsDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-cards') : join(process.cwd(), 'resources', 'engine-cards')
 }
 
 function cardGuidePath(): string {
   return app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-cards.md') : join(process.cwd(), 'docs', 'engine-cards.md')
+}
+
+function cardSkillSources(): CardSkillSources {
+  return { skillSourceDir: cardSkillSourceDir(), guidePath: cardGuidePath(), cardsDir: shippedCardsDir() }
+}
+
+async function cardSkillMachine(): Promise<CardSkillMachine> {
+  return { cardsDir: customCardsDir(), enginesDir: await resolveMainBackendFolder(), platform: process.platform }
 }
 
 function broadcastEngineCards(): void {
@@ -2583,16 +2852,7 @@ export function registerIpcHandlers(): void {
     await fsPromises.mkdir(dir, { recursive: true })
     return shell.openPath(dir)
   })
-  // The skill that teaches an agent to write an engine card (Settings > Engine Cards).
-  ipcMain.handle('get-card-skill-state', () => ({ installed: cardSkillInstalled(), dir: cardSkillDir() }))
-  ipcMain.handle('add-card-skill', async () => {
-    const r = writeCardSkill(
-      { skillSourceDir: cardSkillSourceDir(), guidePath: cardGuidePath(), nativeCardsDir: nativeCardsDir() },
-      { cardsDir: customCardsDir(), enginesDir: await resolveMainBackendFolder(), platform: process.platform }
-    )
-    return r.success ? { success: true, dir: r.dir } : { success: false, error: r.error }
-  })
-  ipcMain.handle('remove-card-skill', () => { removeCardSkill(); return { success: true } })
+  // The skill that teaches an agent to write an engine card (Settings > Engines > Engine Cards).
   // Runs the installed build of a fork with --help and reports the card's
   // parameters it does not mention, so a flag the fork dropped or renamed shows.
   ipcMain.handle('check-fork-card', async (_e, cardId: string): Promise<{ checked: number; missing: string[]; build?: string; error?: string }> => {
@@ -2646,7 +2906,7 @@ export function registerIpcHandlers(): void {
         t.lastSessionFirstTps = summary.firstTps
         t.lastSessionAvgTps = summary.avgTps
         t.lastSessionAt = summary.endedAt
-        writeFileSync(fp, JSON.stringify(t, null, 2))
+        writeFileSyncAtomic(fp, JSON.stringify(t, null, 2))
         // Without this broadcast, the renderer's in-memory copy of this
         // Template never learns about the stats we just wrote — and the
         // very next save that goes through the renderer (any of
@@ -2678,6 +2938,31 @@ export function registerIpcHandlers(): void {
   }
 
   // ----- Models: smart grouped listing -----
+  // Points each stopped Template whose model is not among the detected ones (the card's "Missing
+  // File") at the detected model with the same file name, and its projector along with it.
+  async function reconnectMissingModels(groups: ModelGroup[]): Promise<void> {
+    if (!groups.some(g => g.models.length)) return
+    let changed = false
+    for (const t of listTemplatesImpl()) {
+      const modelPath = typeof t.modelPath === 'string' ? t.modelPath : ''
+      if (!modelPath || runningProcesses.has(t.id) || groups.some(g => g.models.some(m => modelEntryHasPath(m, modelPath)))) continue
+      const found = findSameNamedModel(modelPath, groups)
+      if (!found) continue
+      const next: Record<string, any> = { ...t, modelPath: found.path }
+      delete next._file
+      const mmproj = typeof t.args?.['--mmproj'] === 'string' ? t.args['--mmproj'] : ''
+      if (mmproj && !found.group.mmprojs.some(m => m.path === mmproj)) {
+        const moved = findSameNamedMmproj(mmproj, found.group)
+        if (moved) next.args = { ...t.args, '--mmproj': moved }
+      }
+      try {
+        writeFileSyncAtomic(join(TEMPLATES_DIR, `${t.id}.json`), JSON.stringify(next, null, 2))
+        changed = true
+      } catch { /* the Template keeps its old path */ }
+    }
+    if (changed) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('templates-changed') })
+  }
+
   async function listModelsImpl(): Promise<ModelGroup[]> {
     const settings = await loadSettings()
     // Build the ordered list of model roots: main (starred) folder first if it
@@ -2705,9 +2990,10 @@ export function registerIpcHandlers(): void {
         const key = resolve(g.folderPath)
         if (seenGroups.has(key)) continue
         seenGroups.add(key)
-        groups.push(g)
+        groups.push({ ...g, rootPath: root.dir })
       }
     }
+    await reconnectMissingModels(groups)
     // Prune the metadata cache — delete entries for model files that
     // are no longer detected (e.g. deleted / moved). mmproj files are never
     // cached (they're not models), so they're naturally absent.
@@ -2914,7 +3200,67 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('list-model-downloads', () => listModelDownloadsImpl())
 
   // ----- Backends: smart fork-aware listing -----
+  // ----- Engines put into the engines folder by hand -----
+  // Found, checked, classified and moved into the app's layout, inside the folder they were dropped
+  // in (see engineAdopt.ts), before the folders are listed, at most every 15 seconds. What was moved and what could not be is kept
+  // for the Settings > Engines page.
+  const adoptionNotes: AdoptReport & { identical: DuplicateGroup[] } = { adopted: [], conflicts: [], unchecked: [], identical: [] }
+  let lastIdenticalSignature = ''
+  // Every install found by the last listing, including the copies it hides.
+  let lastScan: BackendVersion[] = []
+  let adoptionAt = 0
+  let adoptionRun: Promise<void> | null = null
+  async function adoptLooseEnginesNow(force = false): Promise<void> {
+    if (adoptionRun) return adoptionRun
+    if (!force && Date.now() - adoptionAt < 15000) return
+    adoptionAt = Date.now()
+    adoptionRun = (async () => {
+      try {
+        const s = await loadSettings()
+        const roots = [await resolveMainBackendFolder(), ...s.externalBackendFolders.filter(f => existsSync(f))]
+        const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+        const tracked = s.trackedBackends.map(t => ({ folderName: t.folderName, engine: engineOf(t), kind: t.kind === 'git' ? 'git' as const : 'release' as const, repo: t.repo }))
+        const ignore = [STRATA_DATA_DIRNAME, ...activeEngineCards().map(c => c.engine.folder)]
+        const deps: AdoptDeps = {
+            discoverExe: dir => discoverBackendExe(dir),
+            isNative: dir => platformOfBuildDir(dir) === NATIVE_PLATFORM,
+            isStrataClone: dir => looksLikeStrataClone(dir),
+            // Nothing moves while an engine is being installed or built.
+            isInstalling: () => activeBuild !== null || cardInstalls.size > 0,
+            cloneOs: dir => cloneOsOf(dir),
+            isBusy: dir => Array.from(runningProcesses.values()).some(r => [r.cloneDir, r.proc.spawnfile].some(f => !!f && norm(f).startsWith(norm(dir) + '/') || (!!f && norm(f) === norm(dir)))),
+            probeVersion: (exe, cwd) => new Promise<string | null>(resolve => {
+              execFile(exe, ['--version'], { cwd, env: { ...process.env, ...(engineRuntimeEnv(cwd) ?? {}) }, timeout: 10000, windowsHide: true, maxBuffer: 1024 * 1024 },
+                (err, stdout, stderr) => { const text = `${stdout || ''}${stderr || ''}`; resolve(err && !text.trim() ? null : text) })
+            })
+        }
+        // Each engines folder is classified in place: an engine dropped into one stays in that one.
+        const report: AdoptReport = { adopted: [], conflicts: [], unchecked: [] }
+        for (const root of roots) {
+          // The llama.cpp engines of an earlier layout go into the llama.cpp folder first, so that what is
+          // dropped in next is placed with them.
+          const old = await adoptOldLayout(root, tracked, deps)
+          report.adopted.push(...old.adopted); report.conflicts.push(...old.conflicts); report.unchecked.push(...old.unchecked)
+          const r = await adoptLooseEngines(root, tracked, ignore, deps)
+          report.adopted.push(...r.adopted); report.conflicts.push(...r.conflicts); report.unchecked.push(...r.unchecked)
+        }
+        adoptionNotes.adopted = [...report.adopted, ...adoptionNotes.adopted].slice(0, 20)
+        adoptionNotes.conflicts = report.conflicts
+        adoptionNotes.unchecked = report.unchecked
+        for (const a of report.adopted) console.log(`[engines] adopted ${a.label}: ${a.from} -> ${a.to}`)
+        for (const c of report.conflicts) console.warn(`[engines] ${c.label} in ${c.from} is already installed at ${c.existing}`)
+        if (report.adopted.length) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+      } catch (err) {
+        console.warn('[engines] could not look for engines put in by hand:', err)
+      } finally { adoptionRun = null }
+    })()
+    return adoptionRun
+  }
+  ipcMain.handle('get-engine-adoption', () => adoptionNotes)
+  ipcMain.handle('scan-engines', async () => { await adoptLooseEnginesNow(true); return adoptionNotes })
+
   async function listBackendsImpl(): Promise<BackendVersion[]> {
+    await adoptLooseEnginesNow()
     const roots = await backendRoots()
     const all: BackendVersion[] = []
     for (let i = 0; i < roots.length; i++) {
@@ -2926,7 +3272,23 @@ export function registerIpcHandlers(): void {
       if (a.backendKey !== b.backendKey) return a.backendKey.localeCompare(b.backendKey)
       return compareBackendVersions(b.version, a.version)
     })
-    return all
+    // Copies of one version: identical ones are listed once, differing ones are told apart,
+    // and versions older than the tracker's latest are called old (shared/engineVariants.ts).
+    lastScan = all
+    const facts = new Map<string, VariantFacts>()
+    for (const group of variantGroups(all)) {
+      if (group.length < 2) continue
+      for (const b of group) facts.set(b.id, await installFacts(b))
+    }
+    const latest = (await loadSettings()).engineLatest ?? {}
+    const resolved = resolveVariants(all, facts, b => latest[b.backendKey])
+    adoptionNotes.identical = resolved.duplicates
+    const signature = JSON.stringify(resolved.duplicates)
+    if (signature !== lastIdenticalSignature) {
+      lastIdenticalSignature = signature
+      for (const d of resolved.duplicates) console.warn(`[engines] ${d.label} is installed more than once with identical files: ${[d.kept, ...d.hidden].join(', ')}. Only ${d.kept} is listed; delete the others.`)
+    }
+    return resolved.builds
   }
   ipcMain.handle('list-backends', async () => listBackendsImpl())
   ipcMain.handle('delete-backend', async (_e, backendId: string) => {
@@ -2942,8 +3304,8 @@ export function registerIpcHandlers(): void {
       const root = roots[rootIndex]
       if (!root) return { success: false, error: 'Backend root not found' }
       const versionDir = parts.length >= 4
-        ? join(root.dir, backendKey, parts[2], parts.slice(3).join('::'))
-        : join(root.dir, backendKey, parts.slice(2).join('::'))
+        ? join(engineDir(root.dir, backendKey), parts[2], parts.slice(3).join('::'))
+        : join(engineDir(root.dir, backendKey), parts.slice(2).join('::'))
       // Safety: must stay within this root.
       if (!isSafePath(root.dir, versionDir)) return { success: false, error: 'Access denied' }
       await rmrf(versionDir)
@@ -2964,7 +3326,7 @@ export function registerIpcHandlers(): void {
       const roots = await backendRoots()
       let deletedAny = false
       for (const root of roots) {
-        const typeDir = join(root.dir, opts.backendKey, opts.backendType)
+        const typeDir = join(engineDir(root.dir, opts.backendKey), opts.backendType)
         if (!isSafePath(root.dir, typeDir) || !existsSync(typeDir)) continue
         for (const v of readdirSync(typeDir, { withFileTypes: true })) {
           if (!v.isDirectory()) continue
@@ -2976,7 +3338,7 @@ export function registerIpcHandlers(): void {
         const left = readdirSync(typeDir, { withFileTypes: true }).some(v => v.isDirectory())
         if (!left) await rmrf(typeDir)
         // The CMake build tree of this type is only useful for rebuilding it.
-        if (platform === NATIVE_PLATFORM) await rmrf(workDirs(join(root.dir, opts.backendKey)).build(opts.backendType))
+        if (platform === NATIVE_PLATFORM) await rmrf(workDirs(engineDir(root.dir, opts.backendKey)).build(opts.backendType))
       }
       return { success: true, deleted: deletedAny }
     } catch (err) {
@@ -2996,6 +3358,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('set-main-backend-folder', async (_e, folder: string) => {
     const s = await loadSettings()
     s.mainBackendFolder = s.externalBackendFolders.includes(folder) ? folder : null
+    setAppCudaFolder(s.mainBackendFolder && existsSync(s.mainBackendFolder) ? s.mainBackendFolder : BACKEND_DIR)
     await saveSettings(s)
     return { success: true, mainBackendFolder: s.mainBackendFolder }
   })
@@ -3106,7 +3469,12 @@ export function registerIpcHandlers(): void {
     return s.trackedBackends
   }
   ipcMain.handle('list-tracked-backends', async () => listTrackedBackendsImpl())
-  ipcMain.handle('add-tracked-backend', async (_e, link: string, manualEngine?: string) => {
+  ipcMain.handle('add-tracked-backend', (_e, link: string, manualEngine?: string) => addTrackedFromLink(link, manualEngine))
+  // Every card the app can place an engine by: custom and card engines, and the cards of its own engines.
+  function cardsForEngines(): EngineCard[] {
+    return [...activeEngineCards(), nativeCardOf('strata'), nativeCardOf('llama.cpp')].filter((c): c is EngineCard => !!c)
+  }
+  async function addTrackedFromLink(link: string, manualEngine?: string): Promise<{ success: boolean; error?: string; tracked?: TrackedBackend }> {
     const trimmed = (link || '').trim()
     if (!trimmed) return { success: false, error: 'Empty link' }
     // Accept "owner/repo", "owner/repo@branch" or a full github URL (which may
@@ -3149,22 +3517,31 @@ export function registerIpcHandlers(): void {
     // The engine is the one named in the dialog, else the engine card whose
     // repository this is, else one recognised by the repo's files (Strata) or by
     // being a fork of a card's repository.
+    // An engine without a card could never be installed or started, and an entry for it would
+    // only litter the tracker and the engines folder, so a repository nothing recognises is refused.
+    if (manualEngine && !cardsForEngines().some(c => c.id === manualEngine)) {
+      return { success: false, error: `No engine card supports "${manualEngine}", so it cannot be tracked. Add an engine card for it first (Settings > Engines > Engine Cards).` }
+    }
     const cardOfRepo = activeEngineCards().find(c => c.source?.repo.toLowerCase() === repo.toLowerCase())
-    const probed = manualEngine || cardOfRepo ? null : await probeGitEngine(repo, branch)
+    const probed = manualEngine || cardOfRepo ? null : await probeRepoEngine(repo, branch, cardsForEngines())
     const forkOf = manualEngine || cardOfRepo || probed ? undefined : await cardOfForkParent(repo)
-    const engine: EngineId = manualEngine ? engineOf(manualEngine) : (cardOfRepo?.id ?? probed?.engine ?? forkOf?.id ?? 'llama.cpp')
+    const found = manualEngine ?? cardOfRepo?.id ?? probed?.engine ?? forkOf?.id
+    if (!found) {
+      return { success: false, error: `${repo} was not recognised: none of the engine cards (llama.cpp, Strata, your own) finds the files it identifies its engine by there, and it is not a GitHub fork of an engine that has a card. Only engines that have a card can be tracked. If it is a new engine, add a card for it first.` }
+    }
+    const engine: EngineId = engineOf(found)
     const displayName = trackedDisplayName(cardOfRepo?.label ?? (repo.split('/').pop() || repo), branch)
     const tracked: TrackedBackend = { id, repo, name: displayName, folderName, isDefault: false }
     if (branch) tracked.branch = branch
     if (engine !== 'llama.cpp') { tracked.engine = engine; tracked.kind = 'git' }
     // A branch of a built-in fork keeps that fork's parameter overrides.
-    const builtIn = DEFAULT_TRACKED.find(d => d.repo.toLowerCase() === repo.toLowerCase())
+    const builtIn = builtinForkCards().find(f => f.source.repo.toLowerCase() === repo.toLowerCase())
     if (builtIn?.defaultOptions) tracked.defaultOptions = builtIn.defaultOptions
-    if (builtIn?.extraCommands) tracked.extraCommands = builtIn.extraCommands
+    if (builtIn?.params) tracked.extraCommands = builtIn.params.categories
     s.trackedBackends.push(tracked)
     await saveSettings(s)
     return { success: true, tracked }
-  })
+  }
   // The engine card a repository is a GitHub fork of, when it is one.
   async function cardOfForkParent(repo: string): Promise<EngineCard | undefined> {
     try {
@@ -3175,7 +3552,8 @@ export function registerIpcHandlers(): void {
       return undefined
     }
   }
-  ipcMain.handle('remove-tracked-backend', async (_e, trackedId: string) => {
+  // Takes an entry out of the Engine Tracker; its files are not touched.
+  async function removeTrackerEntry(trackedId: string): Promise<{ success: true; tracked: TrackedBackend } | { success: false; error: string }> {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     if (t?.fromCard) return { success: false, error: 'This entry comes from an engine card. Remove the card to remove it.' }
@@ -3183,8 +3561,24 @@ export function registerIpcHandlers(): void {
     if (t.isDefault) return { success: false, error: 'Built-in backends cannot be removed' }
     s.trackedBackends = s.trackedBackends.filter(x => x.id !== trackedId)
     if (s.engineInstallModes) delete s.engineInstallModes[trackedId]
+    if (s.engineLatest) delete s.engineLatest[t.folderName]
     await saveSettings(s)
-    return { success: true }
+    return { success: true, tracked: t }
+  }
+  // Deletes what the app installed for an entry, unless a model is running from it.
+  async function removeEngineFilesChecked(t: TrackedBackend): Promise<{ success: boolean; error?: string; removed: number; kept: number; failed: string[] }> {
+    const running = (await listBackendsImpl()).find(b => b.backendKey === t.folderName && b.tracked && isEngineRunningFrom(b.path))
+    if (running) return { success: false, error: `A model is running from ${running.displayName}. Stop it first.`, removed: 0, kept: 0, failed: [] }
+    const files = await removeTrackedEngineFiles(t)
+    if (files.removed.length) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+    return { success: files.failed.length === 0, removed: files.removed.length, kept: files.kept.length, failed: files.failed, ...(files.failed.length ? { error: `Could not delete: ${files.failed.join(', ')}` } : {}) }
+  }
+  ipcMain.handle('remove-tracked-backend', async (_e, trackedId: string) => {
+    const r = await removeTrackerEntry(trackedId)
+    if (!r.success) return r
+    // Settings > Engines: the files the app installed go with the entry (on by default).
+    const files = ((await loadSettings()).engineCleanup ?? DEFAULT_ENGINE_CLEANUP).removeFilesWithTracker ? await removeEngineFilesChecked(r.tracked) : null
+    return { success: true, ...(files ? { removedFiles: files.removed, keptFiles: files.kept, failedFiles: files.failed } : {}) }
   })
 
   // ----- Backends: commands schema (per fork) -----
@@ -3279,7 +3673,7 @@ export function registerIpcHandlers(): void {
             const r2 = migrateCtxSizeDftArgs(r1.args)
             if (r1.changed || r2.changed) {
               template.args = r2.args
-              try { writeFileSync(join(TEMPLATES_DIR, f), JSON.stringify(template, null, 2)) } catch {}
+              try { writeFileSyncAtomic(join(TEMPLATES_DIR, f), JSON.stringify(template, null, 2)) } catch {}
             }
           }
           return { ...template, _file: f }
@@ -3298,7 +3692,7 @@ export function registerIpcHandlers(): void {
         t.order = nextOrder++
         try {
           const { _file, ...rest } = t
-          writeFileSync(join(TEMPLATES_DIR, _file), JSON.stringify(rest, null, 2))
+          writeFileSyncAtomic(join(TEMPLATES_DIR, _file), JSON.stringify(rest, null, 2))
         } catch {}
       }
     }
@@ -3319,7 +3713,7 @@ export function registerIpcHandlers(): void {
         const template = JSON.parse(readFileSync(fp, 'utf-8'))
         if (template.order === index) return
         template.order = index
-        writeFileSync(fp, JSON.stringify(template, null, 2))
+        writeFileSyncAtomic(fp, JSON.stringify(template, null, 2))
       } catch {}
     })
     return { success: true }
@@ -3335,7 +3729,7 @@ export function registerIpcHandlers(): void {
   })
   ipcMain.handle('save-template-folders', (_e, folders: unknown) => {
     if (!Array.isArray(folders)) return { success: false }
-    writeFileSync(FOLDERS_FILE, JSON.stringify(folders, null, 2))
+    writeFileSyncAtomic(FOLDERS_FILE, JSON.stringify(folders, null, 2))
     return { success: true }
   })
   // Sets only the folder of each Template file, then announces one change.
@@ -3346,7 +3740,7 @@ export function registerIpcHandlers(): void {
       try {
         const template = JSON.parse(readFileSync(fp, 'utf-8'))
         template.folderId = folderId
-        writeFileSync(fp, JSON.stringify(template, null, 2))
+        writeFileSyncAtomic(fp, JSON.stringify(template, null, 2))
       } catch {}
     }
     BrowserWindow.getAllWindows().forEach(win => {
@@ -3399,7 +3793,7 @@ export function registerIpcHandlers(): void {
             // Fresh star wins: dethrone the incumbent.
             other.mainForPort = false
             delete other.mainStarredAt
-            try { writeFileSync(otherPath, JSON.stringify(other, null, 2)) } catch {}
+            try { writeFileSyncAtomic(otherPath, JSON.stringify(other, null, 2)) } catch {}
           } else {
             // Port drifted into an occupied slot: this template loses its
             // own star instead, preserving the incumbent.
@@ -3412,7 +3806,7 @@ export function registerIpcHandlers(): void {
         if (dethroned) { /* handled above */ }
       }
     }
-    writeFileSync(fp, JSON.stringify(finalTemplate, null, 2))
+    writeFileSyncAtomic(fp, JSON.stringify(finalTemplate, null, 2))
     // Broadcast so any window whose Template list didn't originate this
     // write (in particular: MCP/skill-triggered template-create/-duplicate/
     // -edit, which write straight to disk with no renderer round-trip)
@@ -3439,8 +3833,19 @@ export function registerIpcHandlers(): void {
     if (!opts?.silentSync && Array.isArray((template as any).tags)) {
       (template as any).tags = (template as any).tags.filter((t: string) => t !== 'MCP-made')
     }
-    return saveTemplateImpl(template)
+    const saved = saveTemplateImpl(template)
+    void sweepAfterPinChange()
+    return saved
   })
+  // A Template that no longer pins an old engine version frees it for deletion.
+  async function sweepAfterPinChange(): Promise<void> {
+    try {
+      const c = (await loadSettings()).engineCleanup ?? DEFAULT_ENGINE_CLEANUP
+      if (!c.keepPinnedVersions || c.keepForManualCleanup) return
+      const deleted = await sweepOldEngineVersions()
+      if (deleted.length) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted }) })
+    } catch (err) { console.warn('[engines] cleanup after a Template change failed:', err) }
+  }
   function deleteTemplateImpl(id: string): { success: boolean; error?: string } {
     const fp = join(TEMPLATES_DIR, `${id}.json`)
     if (!isSafePath(TEMPLATES_DIR, fp)) return { success: false, error: 'Access denied' }
@@ -3450,6 +3855,7 @@ export function registerIpcHandlers(): void {
       unlinkSync(fp)
     }
     if (gone && (gone.engine === 'strata' || gone.engineValues?.strata)) void removeStrataScriptsOf(gone)
+    void sweepAfterPinChange()
     BrowserWindow.getAllWindows().forEach(win => {
       if (!win.isDestroyed()) win.webContents.send('templates-changed')
     })
@@ -3497,7 +3903,7 @@ export function registerIpcHandlers(): void {
     if (data.args && typeof data.args === 'object') {
       data.args = migrateCtxSizeDftArgs(migrateLoadModeArgs(data.args).args).args
     }
-    writeFileSync(join(TEMPLATES_DIR, `${id}.json`), JSON.stringify(data, null, 2))
+    writeFileSyncAtomic(join(TEMPLATES_DIR, `${id}.json`), JSON.stringify(data, null, 2))
     return data
   })
   ipcMain.handle('export-template', async (_e, template: Record<string, unknown>) => {
@@ -3506,9 +3912,27 @@ export function registerIpcHandlers(): void {
     writeFileSync(r.filePath, JSON.stringify(template, null, 2)); return { success: true }
   })
 
+  // A benchmark's Markdown, saved where the person chooses. The saved FILE is also put on the clipboard,
+  // so Ctrl+V in a file manager or a chat pastes it.
+  ipcMain.handle('save-benchmark-markdown', async (_e, markdown: unknown, fileName: unknown) => {
+    if (typeof markdown !== 'string' || markdown.trim() === '') return { success: false, error: 'There is nothing to save.' }
+    const name = (typeof fileName === 'string' && fileName.trim() ? fileName : 'benchmark.md').replace(/[\\/]/g, '-')
+    const win = BrowserWindow.getFocusedWindow()
+    const opts = { title: 'Save benchmark', defaultPath: name, filters: [{ name: 'Markdown', extensions: ['md'] }] }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return { success: false, cancelled: true }
+    try {
+      await fsPromises.writeFile(r.filePath, markdown, 'utf8')
+    } catch (err) {
+      return { success: false, error: `Could not write the file: ${(err as Error).message}` }
+    }
+    const copied = await copyFileToClipboard(r.filePath, clipboard, entries => new ClipboardItem(entries))
+    return { success: true, path: r.filePath, copied: copied.ok, copyError: copied.error }
+  })
+
   // ----- File pickers -----
   ipcMain.handle('pick-model-file', async () => {
-    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML / Strata Models', extensions: ['gguf', 'bin', 'ggml', 'strata'] }], properties: ['openFile'] })
+    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML / Strata / Basalt Models', extensions: ['gguf', 'bin', 'ggml', 'strata', 'basalt'] }], properties: ['openFile'] })
     if (r.canceled || !r.filePaths.length) return null
     return { name: basename(r.filePaths[0]), path: r.filePaths[0] }
   })
@@ -3549,6 +3973,21 @@ export function registerIpcHandlers(): void {
       return await job
     } catch { return [] }
   })
+  // What an installed engine says about itself through its card's launch.probe (the architectures an Ares build runs).
+  // Answered from the build's own file, so another build of the same engine can answer differently.
+  ipcMain.handle('get-engine-facts', async (_e, engineId: string, backendPath: string, exe: string): Promise<EngineFacts> => {
+    const none: EngineFacts = { architectures: null }
+    try {
+      const card = engineDef(String(engineId)).card
+      if (!card?.launch.probe) return none
+      const exePath = join(String(backendPath), String(exe))
+      const s = await loadSettings()
+      if (![BACKEND_DIR, ...s.externalBackendFolders].some(b => isSafePath(b, exePath)) || !existsSync(exePath)) return none
+      // An engine built with an SDK needs its libraries to start, as for a launch.
+      const sdk = card.engine.sdk ? cardSdk(card.engine.sdk, await resolveMainBackendFolder(), process.platform, card.engine.sdkMin) : null
+      return await probeEngine(exePath, card.launch.probe, sdk ? { ...process.env, ...sdk.runtimeEnv } : undefined)
+    } catch { return none }
+  })
   ipcMain.handle('read-text-file', async (_e, filePath: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
     try {
       if (typeof filePath !== 'string' || !isAbsolute(filePath)) return { ok: false, error: 'Use the full path of the file.' }
@@ -3576,7 +4015,7 @@ export function registerIpcHandlers(): void {
       system: buildSystemContext(process.platform, ram, vram as any, cpu),
       model: buildModelContext(o.modelPath, meta),
       args: o.args,
-      overrides: { port: o.port, host: o.host ?? null, apiKeySet: !!o.apiKey, engine: fieldValues },
+      overrides: { port: o.port, host: o.host ?? null, apiKeySet: !!o.apiKey, engine: fieldValues, defaultContext: defaultContextFor(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
       template: { name: o.name, port: o.port }
     }
     const globals = globalOverrideValues(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, cpu)
@@ -3589,7 +4028,7 @@ export function registerIpcHandlers(): void {
     const isLlama = engineId === 'llama.cpp'
     const card = isBuiltinEngine(engineId) ? null : engineCardOf(engineId)
     if (!isBuiltinEngine(engineId) && !card) {
-      return { success: false, error: `The engine card "${engineId}" is not loaded. Add its card in Settings > Engine Cards or pick another engine in the Template.` }
+      return { success: false, error: `The engine card "${engineId}" is not loaded. Add its card in Settings > Engines > Engine Cards or pick another engine in the Template.` }
     }
     if (runningProcesses.has(opts.id)) return { success: false, error: 'Already running' }
     // If base URL override is enabled, use the override port, ignoring
@@ -3704,7 +4143,9 @@ export function registerIpcHandlers(): void {
       const built = buildCardArgv(card, input)
       if ('error' in built) return { success: false, error: built.error }
       finalArgs = built.argv
-      cardEnvVars = cardEnv(card, input)
+      // An engine run with an SDK finds its libraries (the app's own SDK, else the system one).
+      const launchSdk = card.engine.sdk ? cardSdk(card.engine.sdk, await resolveMainBackendFolder(), process.platform, card.engine.sdkMin) : null
+      cardEnvVars = { ...(launchSdk?.runtimeEnv ?? {}), ...cardEnv(card, input) }
       // The engine needs to know where to keep checkpoints, when it has a flag for it.
       if (!opts.skipCheckpoint && card.checkpoints && resolveCheckpointEnabled(!!cs.kvCacheCheckpoints?.enabled, opts.checkpointMode)) {
         kvCheckpointsEnabled = true
@@ -3784,7 +4225,12 @@ export function registerIpcHandlers(): void {
       let strataSpawn: ReturnType<typeof buildStrataSpawn> | null = null
       if (isStrata) {
         const s3 = await loadSettings()
-        const strataSettings = s3.strata ?? { pullBeforeLaunch: true, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
+        const strataSettings = s3.strata ?? { pullBeforeLaunch: false, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
+        const buildingNow = strataBuildsInFlight.get(opts.backendPath)
+        if (buildingNow) {
+          emitAppLog(opts.id, opts.name, 'Waiting for the engine build after its update to finish ...')
+          await buildingNow.catch(() => {})
+        }
         // Update the clone first (independent of the tracker's auto-update).
         // A failure never blocks the launch.
         if (strataSettings.pullBeforeLaunch) {
@@ -3813,9 +4259,7 @@ export function registerIpcHandlers(): void {
         const valueAfter = (flag: string) => { const i = finalArgs.indexOf(flag); return i !== -1 ? finalArgs[i + 1] ?? '' : '' }
         let setupText: string | null = null
         try { setupText = readFileSync(join(strataSourceDir(opts.backendPath), 'setup.py'), 'utf8') } catch { /* tags stay empty */ }
-        const sendLine = (line: string) => BrowserWindow.getAllWindows().forEach(win => {
-          if (!win.isDestroyed()) win.webContents.send('server-log', { id: opts.id, name: opts.name, stream: 'stdout', line, ts: Date.now() })
-        })
+        const sendLine = (line: string) => sendServerLog({ id: opts.id, name: opts.name, stream: 'stdout', line, ts: Date.now() })
         await prepareDrafting({
           cloneDir: opts.backendPath, dataDir: data.dataDir, family: valueAfter('--family'), model: valueAfter('--model'),
           customSource: valueAfter('--custom-label') ? valueAfter('--gguf-dir') : null,
@@ -3846,9 +4290,7 @@ export function registerIpcHandlers(): void {
         // two pipes; whole lines go to the Logs view, one entry per line.
         const readyLine = isStrata ? /^ready: https?:\/\// : card?.launch.ready?.log ? new RegExp(card.launch.ready.log) : null
         const emitLine = (stream: 'stdout' | 'stderr') => (text: string) => {
-          BrowserWindow.getAllWindows().forEach(win => {
-            if (!win.isDestroyed()) win.webContents.send('server-log', { id: opts.id, name: opts.name, stream, line: text, ts: Date.now() })
-          })
+          sendServerLog({ id: opts.id, name: opts.name, stream, line: text, ts: Date.now() })
           if (isStrata) recordStrataLog(opts.id, text)
           if (!serverReadyFlags.get(opts.id) && readyLine?.test(text.trim())) {
             serverReadyFlags.set(opts.id, true)
@@ -3881,9 +4323,7 @@ export function registerIpcHandlers(): void {
         proc.stderr?.on('data', (d) => {
           const line = d.toString()
           console.error('[llama-server]', line)
-          BrowserWindow.getAllWindows().forEach(win => {
-            if (!win.isDestroyed()) win.webContents.send('server-log', { id: opts.id, name: opts.name, stream: 'stderr', line, ts: Date.now() })
-          })
+          sendServerLog({ id: opts.id, name: opts.name, stream: 'stderr', line, ts: Date.now() })
           // Surface important stderr events (errors/fatals) as
           // highlighted app-level logs so they aren't lost in the raw stream.
           try {
@@ -3898,9 +4338,7 @@ export function registerIpcHandlers(): void {
         proc.stdout?.on('data', (d) => {
           const line = d.toString()
           console.log('[llama-server]', line)
-          BrowserWindow.getAllWindows().forEach(win => {
-            if (!win.isDestroyed()) win.webContents.send('server-log', { id: opts.id, name: opts.name, stream: 'stdout', line, ts: Date.now() })
-          })
+          sendServerLog({ id: opts.id, name: opts.name, stream: 'stdout', line, ts: Date.now() })
           // Detect lifecycle / generation / chat-request markers in
           // the llama-server output and emit enriched app-level logs for them.
           try {
@@ -4265,6 +4703,11 @@ export function registerIpcHandlers(): void {
     return { success: true }
   }
   ipcMain.handle('stop-model', async (_e, id: string, opts?: { skipCheckpoint?: boolean }) => stopModelImpl(id, opts))
+  // A snapshot of the live processes, for a window that missed the model-started
+  // broadcasts: autostart at launch, like an MCP-triggered start, can fire while
+  // the renderer is still loading or before its window exists at all.
+  ipcMain.handle('get-running-templates', () =>
+    Array.from(runningProcesses.entries()).map(([id, r]) => ({ id, pid: r.proc.pid, port: r.port })))
 
   // ----- Backends: tracker (global check for updates across all tracked repos) -----
   let cancelBackendDl: (() => void) | null = null
@@ -4278,7 +4721,7 @@ export function registerIpcHandlers(): void {
   let activeDownloadTrackedId: string | null = null
   let activeDownloadAssetName: string | null = null
   interface QueuedDownload {
-    opts: { url: string; version: string; assetName: string; backendKey: string; trackedId?: string }
+    opts: { url: string; version: string; assetName: string; backendKey: string; trackedId?: string; rootDir?: string }
     sender: Electron.WebContents
     resolve: (result: { success: boolean; path?: string; error?: string; deletedOld?: string[] }) => void
   }
@@ -4337,7 +4780,8 @@ export function registerIpcHandlers(): void {
         backendKey: opts.backendKey,
         backendType,
         versionHint,
-        isTarGz
+        isTarGz,
+        rootDir: opts.rootDir
       })
       // An archive without the card's launcher is not an install of that engine.
       const card = cardEntry ? engineCardOf(engineOf(cardEntry)) : null
@@ -4351,6 +4795,8 @@ export function registerIpcHandlers(): void {
           return
         }
       }
+      const trackedEntry = opts.trackedId ? (await loadSettings()).trackedBackends.find(x => x.id === opts.trackedId) : undefined
+      await writeInstallMarker(versionDir, { via: 'release', repo: trackedEntry?.repo, version: basename(versionDir) })
       // Auto-delete outdated backend versions in the same fork+type folder.
       // Runs immediately after extraction so old versions are cleaned up
       // before the frontend re-reads the installed backends list.
@@ -4406,6 +4852,8 @@ export function registerIpcHandlers(): void {
     installTools: boolean
     gpuTarget?: string
     pull?: boolean
+    // The engines folder to build into; the main one when not given.
+    rootDir?: string
     sender: Electron.WebContents
     resolve: (result: { success: boolean; path?: string; error?: string }) => void
   }
@@ -4428,7 +4876,7 @@ export function registerIpcHandlers(): void {
     return { rootDir: await resolveMainBackendFolder(), gpuTarget, cudaSeries: type ? cudaTypeVersion(type) : undefined, rocmChannel: s.rocmChannel === 'nightly' ? 'nightly' : 'stable', rocmSource: s.rocmSource === 'pip' ? 'pip' : 'tarball' }
   }
 
-  function enqueueBuild(sender: Electron.WebContents, job: { trackedId: string; type: string; extraArgs: string[]; userInitiated?: boolean; installTools?: boolean; gpuTarget?: string; pull?: boolean }) {
+  function enqueueBuild(sender: Electron.WebContents, job: { trackedId: string; type: string; extraArgs: string[]; userInitiated?: boolean; installTools?: boolean; gpuTarget?: string; pull?: boolean; rootDir?: string }) {
     return new Promise<{ success: boolean; path?: string; error?: string }>(resolve => {
       if (isBuildPending(job.trackedId, job.type)) return resolve({ success: false, error: 'This build is already running or queued.' })
       buildQueue.push({ ...job, userInitiated: !!job.userInitiated, installTools: !!job.installTools, sender, resolve })
@@ -4443,9 +4891,7 @@ export function registerIpcHandlers(): void {
     const abort = new AbortController()
     activeBuild = { trackedId: q.trackedId, type: q.type, abort }
     const send = (name: string) => (line: string, app?: boolean) => {
-      BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) win.webContents.send('server-log', { id: buildLogId(q.trackedId, q.type), name, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
-      })
+      sendServerLog({ id: buildLogId(q.trackedId, q.type), name, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     }
     try {
       const t = (await loadSettings()).trackedBackends.find(x => x.id === q.trackedId)
@@ -4471,7 +4917,7 @@ export function registerIpcHandlers(): void {
         }
       }
       sendBuildProgress(q.sender, q.trackedId, q.type, 'cloning', 0)
-      const rootDir = await resolveMainBackendFolder()
+      const rootDir = q.rootDir ?? await resolveMainBackendFolder()
       // A ROCm SDK the app downloaded for this GPU's family is used for the build.
       const family = q.type === 'rocm' && q.gpuTarget ? rocmGpu(q.gpuTarget)?.family : undefined
       // The SDK the app downloaded for this GPU's family, else a usable one already on the machine.
@@ -4484,7 +4930,8 @@ export function registerIpcHandlers(): void {
           log,
           progress: (phase, percent) => sendBuildProgress(q.sender, q.trackedId, q.type, phase, percent),
           killTree,
-          signal: abort.signal
+          signal: abort.signal,
+          mayRemove: await engineDeletionGuard()
         }
       )
       log(res.ok ? `Build finished: ${res.version}` : res.cancelled ? 'Build cancelled.' : `Build failed: ${res.error}`, true)
@@ -4573,9 +5020,7 @@ export function registerIpcHandlers(): void {
     installingTools = true
     const abort = new AbortController()
     const log = (line: string, app?: boolean) => {
-      BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) win.webContents.send('server-log', { id: 'build:tools', name: 'Build tools', stream: app ? 'app' : 'stdout', line, ts: Date.now() })
-      })
+      sendServerLog({ id: BUILD_TOOLS_LOG_ID, name: 'Build tools', stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     }
     try {
       const ctx = await toolsContext(opts.gpuTarget, opts.type)
@@ -4602,7 +5047,7 @@ export function registerIpcHandlers(): void {
   const sendAll = (channel: string, payload: unknown) => BrowserWindow.getAllWindows().forEach(w => { if (!w.isDestroyed()) w.webContents.send(channel, payload) })
   async function runCardInstall(
     key: string, name: string, card: EngineCard,
-    where: { folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string } } = {}
+    where: { folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string }; rootDir?: string } = {}
   ): Promise<{ success: boolean; path?: string; error?: string }> {
     if (cardInstalls.has(key)) return { success: false, error: 'Already running' }
     if (!cardSupportsPlatform(card, process.platform)) return { success: false, error: cardUnsupportedMessage(card) }
@@ -4610,13 +5055,28 @@ export function registerIpcHandlers(): void {
     const ac = new AbortController()
     cardInstalls.set(key, ac)
     sendAll('engine-update-state', { trackedId: key, busy: true })
-    const log = (line: string, app?: boolean) => sendAll('server-log', { id: buildLogId(key, 'install'), name: `Install: ${name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
+    const log = (line: string, app?: boolean) => sendServerLog({ id: buildLogId(key, 'install'), name: `Install: ${name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     try {
-      const r = await installCardEngine(card, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, where)
+      const enginesFolder = where.rootDir ?? await resolveMainBackendFolder()
+      // An engine built with an SDK is built with it on the PATH, whether or not the PATH of the app has it.
+      let sdk: ReturnType<typeof cardSdk> | null = null
+      if (card.engine.sdk) {
+        const prepared = await prepareCardSdk(card.engine.sdk, card.engine.sdkMin, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal })
+        if (prepared.error) {
+          log(prepared.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${prepared.error}`, true)
+          return { success: false, error: prepared.error }
+        }
+        sdk = prepared.sdk
+        log(cardSdkNote(sdk), true)
+      }
+      const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...where, env: sdk?.buildEnv })
       if (!r.ok) log(r.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${r.error}`, true)
       if (r.ok) {
+        // This build is the engine's newest clone; older clones it leaves behind in
+        // the other engines folders go now (see the clone sweep in sweepOldEngineVersions).
+        const swept = await sweepOldEngineVersions().catch(() => [] as string[])
         sendAll('engine-cards-changed', null)
-        sendAll('backends-changed', { deleted: [] })
+        sendAll('backends-changed', { deleted: swept })
       }
       return r.ok ? { success: true, path: r.path } : { success: false, error: r.error }
     } finally {
@@ -4630,10 +5090,10 @@ export function registerIpcHandlers(): void {
     for (const r of runningProcesses.values()) if (r.engine === engine) return true
     return false
   }
-  async function runCardEntryInstall(t: TrackedBackend, pull = true): Promise<{ success: boolean; path?: string; error?: string }> {
+  async function runCardEntryInstall(t: TrackedBackend, pull = true, rootDir?: string): Promise<{ success: boolean; path?: string; error?: string }> {
     const card = engineCardOf(engineOf(t))
     if (!card) return { success: false, error: `The engine card "${engineOf(t)}" is not loaded.` }
-    return runCardInstall(t.id, t.name, card, { folder: t.folderName, source: { repo: t.repo, branch: t.branch }, pull, instance: await cardInstallInstance(t, card) })
+    return runCardInstall(t.id, t.name, card, { folder: t.folderName, source: { repo: t.repo, branch: t.branch }, pull, instance: await cardInstallInstance(t, card, rootDir), rootDir })
   }
   ipcMain.handle('install-card-engine', async (_e, cardId: string) => {
     const card = engineCardOf(cardId)
@@ -4651,33 +5111,33 @@ export function registerIpcHandlers(): void {
 
   // Where a card engine is installed: its clone, which for a per-OS engine is the one of this
   // OS, made from the clone another OS left when there is one.
-  async function cardInstallInstance(t: TrackedBackend, card: EngineCard): Promise<{ dest: string; copyFrom?: string } | undefined> {
+  async function cardInstallInstance(t: TrackedBackend, card: EngineCard, rootDir?: string): Promise<{ dest: string; copyFrom?: string } | undefined> {
     if (!card.source?.perOs) return undefined
     const repoName = t.repo.split('/')[1]
-    for (const root of await backendRoots()) {
-      const forkDir = join(root.dir, t.folderName)
+    for (const root of rootDir ? [{ dir: rootDir }] : await mainFirstBackendRoots()) {
+      const forkDir = engineDir(root.dir, t.folderName)
       const instances = cardCloneInstances(forkDir)
       const own = instanceForOs(instances)
       if (own) return { dest: own.path }
       const source = instanceToCopy(instances)
       if (source) return { dest: join(forkDir, instanceNameFor(forkDir, repoName)), copyFrom: source.path }
     }
-    return { dest: join(await resolveMainBackendFolder(), t.folderName, repoName) }
+    return { dest: join(engineDir(rootDir ?? await resolveMainBackendFolder(), t.folderName), repoName) }
   }
 
   async function findGitEngineClone(tracked: TrackedBackend): Promise<string | null> {
     if (isCardGit(tracked)) {
       const perOs = !!engineCardOf(engineOf(tracked))?.source?.perOs
-      for (const root of await backendRoots()) {
-        const instances = cardCloneInstances(join(root.dir, tracked.folderName))
+      for (const root of await mainFirstBackendRoots()) {
+        const instances = cardCloneInstances(engineDir(root.dir, tracked.folderName))
         // A per-OS engine has a clone for each system; this one's is the one in use.
         const found = perOs ? instanceForOs(instances) : instances[0]
         if (found) return found.path
       }
       return null
     }
-    for (const root of await backendRoots()) {
-      const found = instanceForOs(gitEngineInstances(join(root.dir, tracked.folderName)))
+    for (const root of await mainFirstBackendRoots()) {
+      const found = instanceForOs(gitEngineInstances(engineDir(root.dir, tracked.folderName)))
       if (found) return found.path
     }
     return null
@@ -4686,22 +5146,27 @@ export function registerIpcHandlers(): void {
   // Makes this OS's instance of a git engine: from the instance another OS left in
   // the engines folder when there is one (a local copy, nothing fetched, and the
   // environment and build output of the other system stay behind), else cloned.
-  async function createGitEngineInstance(t: TrackedBackend): Promise<{ success: boolean; path?: string; error?: string; copiedFrom?: string }> {
+  async function markCloneInstall(dest: string, repo: string): Promise<void> {
+    try { await writeInstallMarker(dest, { via: 'clone', repo, version: await gitVersionLabel(dest), commit: readHeadCommit(dest) }) } catch { /* the install still works, it is just not marked */ }
+  }
+  async function createGitEngineInstance(t: TrackedBackend, rootDir?: string): Promise<{ success: boolean; path?: string; error?: string; copiedFrom?: string }> {
     if (!(await gitAvailable())) return { success: false, error: 'git was not found. Install git and make sure it is on PATH.' }
     const repoName = t.repo.split('/')[1]
-    for (const root of await backendRoots()) {
-      const forkDir = join(root.dir, t.folderName)
+    for (const root of rootDir ? [{ dir: rootDir }] : await backendRoots()) {
+      const forkDir = engineDir(root.dir, t.folderName)
       const instances = gitEngineInstances(forkDir)
       if (instanceForOs(instances)) return { success: false, error: 'Already installed' }
       const source = instanceToCopy(instances)
       if (!source) continue
       const dest = join(forkDir, instanceNameFor(forkDir, repoName))
       const r = await cloneGitEngineFrom(source.path, dest, t.repo)
+      if (r.ok) await markCloneInstall(dest, t.repo)
       return r.ok ? { success: true, path: dest, copiedFrom: source.path } : { success: false, error: r.error }
     }
-    const dest = join(await resolveMainBackendFolder(), t.folderName, repoName)
+    const dest = join(engineDir(rootDir ?? await resolveMainBackendFolder(), t.folderName), repoName)
     mkdirSync(dirname(dest), { recursive: true })
     const r = await cloneGitEngine(t.repo, dest, t.branch)
+    if (r.ok) await markCloneInstall(dest, t.repo)
     return r.ok ? { success: true, path: dest } : { success: false, error: r.error }
   }
 
@@ -4764,10 +5229,8 @@ export function registerIpcHandlers(): void {
     const roots = (await backendRoots()).map(r => r.dir)
     // Removals, and folders that could not be removed, go to the Logs view.
     await pruneSupersededBuilds(roots, tracked.folderName, line => {
-      BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) win.webContents.send('server-log', { id: buildLogId(tracked.id, 'cleanup'), name: `Cleanup: ${tracked.name}`, stream: 'app', line, ts: Date.now() })
-      })
-    })
+      sendServerLog({ id: buildLogId(tracked.id, 'cleanup'), name: `Cleanup: ${tracked.name}`, stream: 'app', line, ts: Date.now() })
+    }, false, await engineDeletionGuard())
     const builds = scanSourceBuilds(roots, tracked.folderName, remote.commit)
     return {
       ...base,
@@ -4795,7 +5258,7 @@ export function registerIpcHandlers(): void {
     if (!unsupported && !card.source?.perOs) return []
     const found: { os: string | null; version: string }[] = []
     for (const root of await backendRoots()) {
-      const forkDir = join(root.dir, t.folderName)
+      const forkDir = engineDir(root.dir, t.folderName)
       for (const clone of cardCloneInstances(forkDir)) {
         if (unsupported || (clone.os && clone.os !== NATIVE_PLATFORM)) found.push({ os: clone.os, version: await gitEngineVersionLabel(clone.path) })
       }
@@ -4819,7 +5282,7 @@ export function registerIpcHandlers(): void {
     const candidates = cardLauncherCandidates(card, process.platform)
     const fsApi = { exists: (p: string) => existsSync(p), list: (p: string) => { try { return readdirSync(p) } catch { return [] } } }
     for (const root of await backendRoots()) {
-      const forkDir = join(root.dir, t.folderName)
+      const forkDir = engineDir(root.dir, t.folderName)
       let entries: import('fs').Dirent[]
       try { entries = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
       for (const d of entries) {
@@ -4851,7 +5314,7 @@ export function registerIpcHandlers(): void {
       // Downloads are laid out like llama.cpp's: <folder>/<type>/<tag>/, with one type.
       const installed: string[] = []
       for (const root of await backendRoots()) {
-        const typeDir = join(root.dir, tracked.folderName, CARD_RELEASE_TYPE)
+        const typeDir = join(engineDir(root.dir, tracked.folderName), CARD_RELEASE_TYPE)
         try {
           for (const v of readdirSync(typeDir, { withFileTypes: true })) {
             if (v.isDirectory() && !v.name.startsWith('.')) installed.push(v.name)
@@ -4877,7 +5340,28 @@ export function registerIpcHandlers(): void {
     }
   }
 
+  // Remembers what the tracker found to be newest, so installs can be called old
+  // later without another check (see resolveVariants).
   async function fetchTrackedRelease(tracked: TrackedBackend): Promise<TrackedBackendRelease> {
+    const r = await fetchTrackedReleaseRaw(tracked)
+    try {
+      const info: LatestInfo = r.git
+        ? { tag: r.git.latestTag, commit: r.git.latestCommit ?? null }
+        : r.source ? { tag: null, commit: r.source.remoteCommit ?? null }
+        : { tag: 'error' in r || r.unsupportedOs !== undefined || r.needsSource ? null : (r.tagName || null), commit: null }
+      if (info.tag || info.commit) {
+        const s = await loadSettings()
+        const before = s.engineLatest?.[tracked.folderName]
+        if (before?.tag !== info.tag || before?.commit !== info.commit) {
+          s.engineLatest = { ...(s.engineLatest ?? {}), [tracked.folderName]: info }
+          await saveSettings(s)
+          BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+        }
+      }
+    } catch { /* the label is a convenience */ }
+    return r
+  }
+  async function fetchTrackedReleaseRaw(tracked: TrackedBackend): Promise<TrackedBackendRelease> {
     const base: TrackedBackendRelease = {
       trackedId: tracked.id,
       folderName: tracked.folderName,
@@ -4937,7 +5421,7 @@ export function registerIpcHandlers(): void {
       function installedVersionsForType(type: string): string[] {
         const versions: string[] = []
         for (const root of roots) {
-          const typeDir = join(root.dir, tracked.folderName, type)
+          const typeDir = join(engineDir(root.dir, tracked.folderName), type)
           if (!existsSync(typeDir)) continue
           try {
             for (const v of readdirSync(typeDir, { withFileTypes: true })) {
@@ -4968,7 +5452,7 @@ export function registerIpcHandlers(): void {
       // be seen and removed, never counted as installed for this machine.
       const otherPlatform: InstalledOtherPlatform[] = []
       for (const root of roots) {
-        const forkDir = join(root.dir, tracked.folderName)
+        const forkDir = engineDir(root.dir, tracked.folderName)
         let typeEntries: import('fs').Dirent[]
         try { typeEntries = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
         for (const t of typeEntries) {
@@ -5012,6 +5496,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('check-all-backends', async () => {
     const s = await loadSettings()
     const results = await Promise.all(s.trackedBackends.map(t => fetchTrackedRelease(t)))
+    if (s.autoUpdateTrackedEngines && results.some(isOutdatedRelease)) autoUpdateOutdated().catch(() => {})
     return { results }
   })
 
@@ -5065,7 +5550,9 @@ export function registerIpcHandlers(): void {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     if (!t) return { error: 'Not tracked' }
-    return fetchTrackedRelease(t)
+    const r = await fetchTrackedRelease(t)
+    if (s.autoUpdateTrackedEngines && isOutdatedRelease(r)) autoUpdateOutdated().catch(() => {})
+    return r
   })
 
   // Git engines are pulled in parallel, so two requests for the same clone
@@ -5086,6 +5573,48 @@ export function registerIpcHandlers(): void {
     const run = updateGitEngine(dir).finally(() => { gitUpdatesInFlight.delete(dir); announce(false) })
     gitUpdatesInFlight.set(dir, run)
     return run
+  }
+
+  // A launch waits for a build of the same clone: two setups must not run in one folder.
+  const strataBuildsInFlight = new Map<string, Promise<unknown>>()
+  // Strata's launcher builds the engine (its Python environment and compiled parts) as part of a run, so an
+  // update that was only pulled stays unbuilt until a Template starts. Setup with --no-start is what a first
+  // launch runs beforehand (see prepareDrafting), so it runs now, with the first Strata Template that names a
+  // model on this engine. With no such Template the build still happens at the first launch. Never throws;
+  // the output goes to the engine's log in the Logs tab.
+  async function buildStrataNow(clone: string, t: TrackedBackend): Promise<string | null> {
+    const run = buildStrataNowOnce(clone, t)
+    strataBuildsInFlight.set(clone, run)
+    try { return await run } finally { strataBuildsInFlight.delete(clone) }
+  }
+  async function buildStrataNowOnce(clone: string, t: TrackedBackend): Promise<string | null> {
+    const logId = buildLogId(t.id, 'build')
+    const log = (line: string, app?: boolean) => sendServerLog({ id: logId, name: `Build: ${t.name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
+    try {
+      const template = listTemplatesImpl().find(x =>
+        engineOf(x as never) === 'strata' && typeof x.modelPath === 'string' && x.modelPath && existsSync(x.modelPath) &&
+        (!x.backendKey || x.backendKey === t.folderName))
+      if (!template) return null
+      const settings = await loadSettings()
+      const strataSettings = settings.strata ?? { pullBeforeLaunch: false, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
+      const meta = await getGgufMetadataImpl(template.modelPath)
+      const info = strataInfoFor(meta, template.backendKey)
+      const args = (template.args || {}) as Record<string, string | number | boolean | null>
+      const built = buildStrataArgv({ ...strataLaunchSource(template.modelPath, info, args), family: info?.family, model: info?.model, port: template.serverPort || 8080, args })
+      if ('error' in built) return null
+      const data = resolveStrataData(strataSettings.data, dirname(dirname(clone)))
+      const argv = built.argv.includes('--data-dir') ? built.argv : [...built.argv, '--data-dir', data.dataDir]
+      const spawnSpec = buildStrataSpawn(clone, [...argv, '--no-start'], data.env)
+      if ('error' in spawnSpec) return spawnSpec.error
+      log(`Building ${t.name} after the update (setup for "${template.name}", without starting it) ...`, true)
+      const code = await runStep(spawnSpec.command, spawnSpec.args, spawnSpec.options, { log })
+      if (code === 0) { log('Build finished.', true); return null }
+      log(`Build did not finish (exit ${code ?? 'none'}); it is tried again when a Template starts.`, true)
+      return `the build after the update did not finish (exit ${code ?? 'none'}), see its log`
+    } catch (err) {
+      log(`Build skipped: ${(err as Error).message}`, true)
+      return null
+    }
   }
 
   // When an engine last finished an update, so a startup check that began
@@ -5134,7 +5663,12 @@ export function registerIpcHandlers(): void {
       }
       const r = await updateGitEngineOnce(clone, t.id)
       if (r.error) errors.push(`${t.name}: ${r.error}`)
-      else if (r.updated) { updated.push(t.name); void refreshStrataVerdicts() }
+      else if (r.updated) {
+        updated.push(t.name)
+        void refreshStrataVerdicts()
+        const failed = await buildStrataNow(clone, t)
+        if (failed) errors.push(`${t.name}: ${failed}`)
+      }
       if (r.error || r.updated) await settled(t)
     }))
     const binaryLane = (async () => {
@@ -5171,12 +5705,189 @@ export function registerIpcHandlers(): void {
       }
     })()
     await Promise.all([gitLane, binaryLane])
+    // Whatever this run made newest also frees what it superseded, including
+    // outdated clones in engines folders the tracker no longer updates.
+    let swept: string[] = []
+    try { swept = await sweepOldEngineVersions() } catch { /* cleanup is never the point of an update */ }
     BrowserWindow.getAllWindows().forEach(win => {
-      if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] })
+      if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: swept })
     })
     return { updated, errors }
   }
+  // The auto-update switch is honored outside startup too: when the tracker
+  // finds engines outdated during a session, the same updater startup and
+  // "Update all" use runs right then instead of waiting for the next start.
+  // Overlapping requests share one run so a periodic tick and a user's check
+  // cannot stack up downloads; the run re-verifies each engine and skips
+  // running ones itself.
+  let autoUpdateRun: Promise<unknown> | null = null
+  function isOutdatedRelease(r: TrackedBackendRelease): boolean {
+    return r.isNewer === true || r.git?.updateAvailable === true
+  }
+  function autoUpdateOutdated(): Promise<unknown> {
+    if (autoUpdateRun) return autoUpdateRun
+    const win = BrowserWindow.getAllWindows().find(w => !w.isDestroyed())
+    autoUpdateRun = updateTrackedEnginesImpl(win ? win.webContents : null)
+      .finally(() => { autoUpdateRun = null })
+    return autoUpdateRun
+  }
   ipcMain.handle('update-tracked-engines', (e) => updateTrackedEnginesImpl(e.sender))
+
+  // Installs the newest of a tracker entry without asking anything: a download for a
+  // repository that has releases, a build when it has none, a clone for a git engine.
+  // `type` picks the backend type (release asset or build type); left out, the one that suits this GPU.
+  async function installTrackedEngineImpl(trackedId: string, opts: { type?: string; mode?: 'releases-download' | 'build'; withTools?: boolean; folder?: string } = {}): Promise<{ success: boolean; error?: string; message: string }> {
+    const fail = (error: string) => ({ success: false, error, message: error })
+    let s = await loadSettings()
+    const t = s.trackedBackends.find(x => x.id === trackedId)
+    if (!t) return fail('That engine is not in the Engine Tracker.')
+    const engine = engineOf(t)
+    // Only engines that have a card can be installed and started; anything else would leave a
+    // folder nothing can use.
+    if (!cardsForEngines().some(c => c.id === engine)) return fail(`No engine card supports ${t.name}, so it cannot be installed.`)
+    if (isUnsupportedHere(t)) return fail(cardUnsupportedMessage(engineCardOf(engine)!))
+    const notes: string[] = []
+    let rootDir: string | undefined
+    if (opts.folder?.trim()) {
+      const f = await ensureEngineFolder(opts.folder)
+      if (!f.success) return fail(f.error ?? 'The folder cannot be used.')
+      rootDir = f.dir
+      if (f.added) notes.push(`Added ${f.dir} to the engines folders.`)
+    }
+    const changed = (): void => BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+    if (opts.mode) {
+      const can = t.kind !== 'git' || (isCardGit(t) && !!engineCardOf(engine)?.release)
+      if (!can) return fail(`${t.name} is installed by cloning its repository; it has no ${opts.mode === 'build' ? 'build' : 'release download'} choice.`)
+      await setEngineInstallModeImpl(t.id, opts.mode === 'build' ? 'source' : 'binary')
+      s = await loadSettings()
+    }
+    let mode = installModeOf(s, t)
+    // A clone: Strata, and a card engine that is not downloaded.
+    if (t.kind === 'git' && !(isCardGit(t) && mode === 'binary')) {
+      if (!(await gitAvailable())) {
+        if (!opts.withTools) return fail(`${t.name} is installed by cloning its repository and git was not found. Call again with withTools set to install it (this installs software on the machine, and on Linux may ask for a password).`)
+        const log = (line: string, app?: boolean): void => sendServerLog({ id: buildLogId(t.id, 'install'), name: `Install: ${t.name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
+        log('git was not found. Installing it ...', true)
+        const res = await installBuildTools(['git'], 'install', { log, killTree: proc => killProcessTree(proc), signal: new AbortController().signal }, await toolsContext())
+        if (!res.ok || !(await gitAvailable())) return fail(res.error ?? 'git was installed but is not visible yet. Restart XLM Studio and try again.')
+      }
+      if (isCardGit(t)) {
+        const done = await runCardEntryInstall(t, true, rootDir)
+        changed()
+        return done.success ? { success: true, message: [...notes, `${t.name} installed${done.path ? ` at ${done.path}` : ''}.`].join(' ') } : fail(done.error ?? 'Install failed.')
+      }
+      const r = await createGitEngineInstance(t, rootDir)
+      changed()
+      if (r.success) void refreshStrataVerdicts()
+      return r.success ? { success: true, message: [...notes, `${t.name} installed at ${r.path}.`].join(' ') } : fail(r.error ?? 'Install failed.')
+    }
+    const sender = BrowserWindow.getAllWindows().find(w => !w.isDestroyed())?.webContents
+    if (!sender) return fail('The app window is needed to run installs; it is not open.')
+    const rel = await fetchTrackedRelease(t)
+    if (rel.error && !rel.assets?.length && !rel.needsSource && !rel.source) return fail(rel.error)
+    if (mode === 'binary' && (rel.needsSource || !(rel.assets?.length))) {
+      // Nothing to download: a repository with no releases, or none for this system.
+      await setEngineInstallModeImpl(t.id, 'source')
+      mode = 'source'
+      notes.push(`${t.name} has no release for this system, so it was switched to build mode and is being built.`)
+    }
+    const vendor = (await getVramInfoImpl().catch(() => null))?.vendor ?? null
+    if (mode === 'source') {
+      const types = sourceBuildTypesFor(process.platform).map(x => x.id)
+      const type = opts.type ? matchEngineType(types, opts.type) : pickEngineType(types, vendor, process.platform)
+      if (!type) return fail(`"${opts.type}" is not a build type here. Available: ${types.join(', ')}.`)
+      // Without withTools a build never installs software, so a machine that lacks the toolchain is told what is missing.
+      if (!opts.withTools) {
+        const missing = (await buildToolsStatus(type, await toolsContext(undefined, type))).tools.filter(x => !x.present)
+        if (missing.length) return fail(`${notes.join(' ')} Building ${type} needs ${missing.map(x => x.label).join(', ')}. Call again with withTools set to install them (this installs software on the machine, and on Linux may ask for a password).`.trim())
+      }
+      const res = await enqueueBuild(sender, { trackedId: t.id, type, extraArgs: [], userInitiated: true, installTools: !!opts.withTools, rootDir })
+      changed()
+      if (!res.success) return fail(`${notes.join(' ')} Build of ${type} failed: ${res.error}`.trim())
+      return { success: true, message: [...notes, `Built ${t.name} (${type})${res.path ? ` at ${res.path}` : ''}.`].join(' ') }
+    }
+    const assets = rel.assets ?? []
+    const names = assets.map(a => a.type || a.name)
+    const chosen = opts.type ? matchEngineType(names, opts.type) : pickEngineType(names, vendor, process.platform)
+    const asset = chosen ? assets.find(a => (a.type || a.name) === chosen) : undefined
+    if (!asset) return fail(`"${opts.type}" is not offered by ${t.name}. Available: ${names.join(', ')}.`)
+    const res = await new Promise<{ success: boolean; error?: string }>(resolve => {
+      downloadQueue.push({
+        opts: { url: asset.downloadUrl, version: rel.tagName || asset.name.replace(/\.(zip|tar\.gz|tgz)$/i, ''), assetName: asset.name, backendKey: t.folderName, trackedId: t.id, rootDir },
+        sender, resolve
+      })
+      broadcastQueuePositions()
+      processDownloadQueue()
+    })
+    changed()
+    return res.success ? { success: true, message: [...notes, `Installed ${t.name} ${rel.tagName ?? ''} (${asset.type || asset.name}).`.replace(/\s+\(/, ' (')].join(' ') } : fail(res.error ?? 'Download failed.')
+  }
+
+  // The tracker entry an engine named by id, repository, folder or name stands for.
+  async function findTrackedEntry(wanted: string): Promise<{ tracked?: TrackedBackend; candidates: string[] }> {
+    const s = await loadSettings()
+    const w = wanted.trim().toLowerCase().replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '')
+    const hits = s.trackedBackends.filter(t => [t.id, t.repo, t.folderName, t.name].some(v => v.toLowerCase() === w))
+    return { tracked: hits.length === 1 ? hits[0] : undefined, candidates: (hits.length ? hits : s.trackedBackends).map(t => `${t.name} (${t.repo})`) }
+  }
+
+  // The folder an install is asked to go into: created when missing, and listed among the engines
+  // folders (without becoming the main one) so the engines in it are found afterwards.
+  async function ensureEngineFolder(raw: string): Promise<{ success: boolean; error?: string; dir?: string; added?: boolean }> {
+    const given = raw.trim()
+    if (!isAbsolute(given)) return { success: false, error: `"folder" must be an absolute path, not "${given}".` }
+    const dir = resolve(given)
+    try {
+      if (existsSync(dir) && !statSync(dir).isDirectory()) return { success: false, error: `${dir} exists and is not a folder.` }
+      mkdirSync(dir, { recursive: true })
+    } catch (err) {
+      return { success: false, error: `Could not use ${dir}: ${(err as Error).message}` }
+    }
+    const s = await loadSettings()
+    if (dir === BACKEND_DIR || s.externalBackendFolders.includes(dir)) return { success: true, dir, added: false }
+    s.externalBackendFolders.push(dir)
+    await saveSettings(s)
+    BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+    return { success: true, dir, added: true }
+  }
+
+  // Folders by path, for the MCP tool (the Settings buttons pick them with a dialog instead).
+  type FolderKind = 'models' | 'engines'
+  async function folderOpsImpl(kind: FolderKind, action: 'list' | 'add' | 'delete' | 'star', rawPath?: string): Promise<{ success: boolean; error?: string; folders: string[]; main: string; message?: string }> {
+    const s = await loadSettings()
+    const key = kind === 'models' ? 'externalModelFolders' : 'externalBackendFolders'
+    const mainKey = kind === 'models' ? 'mainModelFolder' : 'mainBackendFolder'
+    const fallback = kind === 'models' ? MODELS_DIR : BACKEND_DIR
+    const state = async (r: { success: boolean; error?: string; message?: string }) => {
+      const fresh = await loadSettings()
+      const main = kind === 'models' ? await resolveMainModelFolder() : await resolveMainBackendFolder()
+      return { ...r, folders: [fallback, ...sortExternalFolders(fresh[key], fresh[mainKey])], main }
+    }
+    if (action === 'list') return state({ success: true })
+    if (!rawPath?.trim()) return state({ success: false, error: `"path" is required to ${action} a folder.` })
+    const folder = resolve(rawPath.trim())
+    const isDefault = folder === fallback
+    if (action === 'add') {
+      if (isDefault || s[key].includes(folder)) return state({ success: true, message: 'That folder is already in the list.' })
+      if (!existsSync(folder) || !statSync(folder).isDirectory()) return state({ success: false, error: `${folder} is not an existing folder.` })
+      // The first folder added becomes the main (starred) one, as in Settings.
+      if (s[key].length === 0) s[mainKey] = folder
+      s[key].push(folder)
+      await saveSettings(s)
+    } else if (action === 'delete') {
+      if (isDefault) return state({ success: false, error: 'The default folder cannot be removed.' })
+      if (!s[key].includes(folder)) return state({ success: false, error: `${folder} is not one of the added folders.` })
+      s[key] = s[key].filter((f: string) => f !== folder)
+      if (s[mainKey] === folder) s[mainKey] = null
+      await saveSettings(s)
+    } else {
+      if (!isDefault && !s[key].includes(folder)) return state({ success: false, error: `${folder} is not in the list. Add it first.` })
+      s[mainKey] = isDefault ? null : folder
+      await saveSettings(s)
+    }
+    if (kind === 'engines') BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+    return state({ success: true, message: action === 'delete' ? 'Removed from the list. Nothing on disk was deleted.' : undefined })
+  }
 
   ipcMain.handle('install-git-engine', async (_e, trackedId: string) => {
     const s = await loadSettings()
@@ -5208,10 +5919,15 @@ export function registerIpcHandlers(): void {
       if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] })
     })
     if (!r.error) void refreshStrataVerdicts()
+    if (!r.error && r.updated) {
+      const failed = await buildStrataNow(clone, t)
+      if (failed) return { success: false, error: failed }
+    }
     return r.error ? { success: false, error: r.error } : { success: true, updated: r.updated, skipped: r.skipped }
   })
 
   ipcMain.handle('open-folder', (_e, folderPath: string) => shell.openPath(folderPath))
+  ipcMain.handle('clear-logs', () => { clearLogStore() })
   ipcMain.handle('get-paths', async () => ({
     models: MODELS_DIR,
     templates: TEMPLATES_DIR,
@@ -5248,7 +5964,7 @@ export function registerIpcHandlers(): void {
         const m = String(res.headers.link || '').match(/<([^>]+)>\s*;\s*rel="next"/)
         next = m && new URL(m[1]).hostname === 'huggingface.co' ? m[1] : null
       }
-      return entries.filter((f: any) => f.type === 'file' && /\.(gguf|strata)$/i.test(f.path)).map((f: any) => ({
+      return entries.filter((f: any) => f.type === 'file' && /\.(gguf|strata|basalt)$/i.test(f.path)).map((f: any) => ({
         name: f.path,
         size: f.size || 0,
         downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${f.path}`
@@ -5416,6 +6132,32 @@ export function registerIpcHandlers(): void {
   // are the sum of all of them, so a size cached while some were missing would
   // stay too small after the rest arrive (and every memory estimate with it).
   // The keys are in the first shard, so only the size and the count are redone.
+  // The per-layer token embedding table of a GGUF in MB (0 when it has none), from the tensor tables of all its
+  // shards; undefined while a shard is missing or the file cannot be read.
+  async function perLayerEmbdMBOf(modelPath: string): Promise<number | undefined> {
+    try {
+      if (isStrataPackFile(modelPath) || isBasaltFile(modelPath)) return undefined
+      const fp = await fingerprintCached(modelPath)
+      return fp ? Math.round((fp.pleBytes ?? 0) / (1024 * 1024)) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  // Metadata cached before the table size was recorded, or while a shard was missing, gets it now.
+  async function withPerLayerEmbd(modelPath: string, meta: any) {
+    if (meta.perLayerEmbdMB !== undefined || !existsSync(modelPath)) return meta
+    const mb = await perLayerEmbdMBOf(modelPath)
+    if (mb === undefined) return meta
+    const next = { ...meta, perLayerEmbdMB: mb }
+    metadataCache[modelPath] = next
+    saveMetadataCache()
+    BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) win.webContents.send('gguf-metadata-updated', { modelPath, meta: next })
+    })
+    return next
+  }
+
   async function refreshShardedSize(modelPath: string, meta: any) {
     if (!parseShardName(basename(modelPath)) || !existsSync(modelPath)) return meta
     const set = await ggufSetSize(modelPath)
@@ -5466,6 +6208,52 @@ export function registerIpcHandlers(): void {
     return result
   }
 
+  // A .basalt pack carries the source GGUF's keys in its meta section, so the facts are read
+  // from there. Its size is the parts together; the engine checks the rest when it starts.
+  async function extractBasaltMetadata(modelPath: string, result: any) {
+    const fn = basename(modelPath)
+    const tell = (status: 'done' | 'error') => BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) win.webContents.send('metadata-extracting', { modelPath, name: fn, status })
+    })
+    const pack = await readBasaltPack(modelPath)
+    // Not cached: a download in progress becomes readable later.
+    if (!pack.header || !pack.meta) { tell('error'); return { ...result, error: `Not a usable .basalt file: ${pack.problem ?? 'unreadable'}` } }
+    const facts = basaltFacts(pack.meta, pack.header.sections.map(x => x.name))
+    let bytes = pack.size
+    let present = 1
+    const total = pack.header.extraParts + 1
+    if (total > 1) {
+      const part = parseBasaltPartName(fn)
+      present = 0
+      bytes = 0
+      for (let i = 1; i <= total; i++) {
+        const p = part ? join(dirname(modelPath), `${part.prefix}-${String(i).padStart(2, '0')}${part.ext}`) : modelPath
+        try { bytes += (await fsPromises.stat(p)).size; present++ } catch {}
+      }
+      result.shardsPresent = present
+      result.shardsTotal = total
+    }
+    Object.assign(result, {
+      fileSizeMB: Math.round(bytes / (1024 * 1024)),
+      architecture: facts.architecture, modelName: facts.modelName, chatTemplate: facts.chatTemplate,
+      blockCount: facts.blockCount, contextLength: facts.contextLength, expertCount: facts.expertCount,
+      expertUsedCount: facts.expertUsedCount, hiddenSize: facts.hiddenSize, headCount: facts.headCount,
+      headCountKv: facts.kvHeads, kvHeads: facts.kvHeads, vocabSize: facts.vocabSize,
+      isMoe: (facts.expertCount ?? 0) > 0, hasNativeMtp: facts.hasNativeMtp,
+      fileType: 'Basalt pack'
+    })
+    result.schemaVersion = METADATA_SCHEMA_VERSION
+    metadataCache[modelPath] = result
+    saveMetadataCache()
+    BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('gguf-metadata-updated', { modelPath, meta: result })
+        win.webContents.send('metadata-extracting', { modelPath, name: fn, status: 'done' })
+      }
+    })
+    return result
+  }
+
   async function extractGgufMetadataImpl(modelPath: string) {
     // Check the persistent cache first — metadata is stable for a given
     // file (it's read from the GGUF header), so caching avoids re-parsing on
@@ -5475,9 +6263,10 @@ export function registerIpcHandlers(): void {
     // or any other field added since) fall through and get re-extracted —
     // otherwise a stale cache silently masks any fix to the extraction logic.
     // A pack cached before packs carried their weights is read again.
-    const stalePack = (m: any) => isStrataPackFile(modelPath) && m.strataWeights === undefined
+    // A .basalt pack cached while a part was still downloading is read again once all are there.
+    const stalePack = (m: any) => (isStrataPackFile(modelPath) && m.strataWeights === undefined) || (isBasaltFile(modelPath) && !!m.shardsTotal && m.shardsPresent !== m.shardsTotal)
     if (modelPath && metadataCache[modelPath] && metadataCache[modelPath].schemaVersion === METADATA_SCHEMA_VERSION && !stalePack(metadataCache[modelPath])) {
-      return await refreshShardedSize(modelPath, metadataCache[modelPath])
+      return await withPerLayerEmbd(modelPath, await refreshShardedSize(modelPath, metadataCache[modelPath]))
     }
     // Broadcast that extraction is starting (for the renderer notification).
     if (modelPath) {
@@ -5520,10 +6309,12 @@ export function registerIpcHandlers(): void {
         return { ...result, error: 'File not found' }
       }
       if (isStrataPackFile(modelPath)) return await extractStrataPackMetadata(modelPath, result)
+      if (isBasaltFile(modelPath)) return await extractBasaltMetadata(modelPath, result)
       // The weights of a split model are spread over all its shards.
       const set = await ggufSetSize(modelPath)
       result.fileSizeMB = Math.round(set.bytes / (1024 * 1024))
       if (set.total > 1) { result.shardsPresent = set.present; result.shardsTotal = set.total }
+      result.perLayerEmbdMB = await perLayerEmbdMBOf(modelPath)
       // The keys of a split model are in its first shard; a template may name another.
       const readPath = ggufFirstShard(modelPath)
 
@@ -6156,7 +6947,7 @@ export function registerIpcHandlers(): void {
   // verdict per installed engine, recomputed only for an engine whose table
   // changed since (a Strata update) and for engines installed since.
   function withStrataInfo(modelPath: string, meta: any, engines?: StrataEngineData[]): Promise<any> {
-    if (!modelPath || !meta || meta.error || isMmprojFile(basename(modelPath))) return Promise.resolve(meta)
+    if (!modelPath || !meta || meta.error || isMmprojFile(basename(modelPath)) || isBasaltFile(modelPath)) return Promise.resolve(meta)
     const run = strataQueue.then(() => computeStrataInfo(modelPath, meta, engines))
     strataQueue = run.catch(() => {})
     return run
@@ -6171,19 +6962,28 @@ export function registerIpcHandlers(): void {
     return plan ? strataVerdictFromPlan(plan) : baseline
   }
 
+  // The file table lists the files of the architectures it was made from. A model-specific family
+  // (Qwen4, Hy4, ...) is not in it, or shares an architecture name with one that is, so a file whose
+  // name matches a variant of a family the engine's own setup.py declares is placed by that name.
+  async function verdictWithNames(fp: StrataFingerprint, e: StrataEngineData, modelPath: string): Promise<StrataVerdict> {
+    const v = strataVerdict(fp, e.table as StrataTable)
+    if (v.kind === 'known') return v
+    return strataVerdictWithName(v, basename(modelPath), (await strataCatalogFor(e.key)).families)
+  }
+
   async function computeStrataInfo(modelPath: string, meta: any, given?: StrataEngineData[]): Promise<any> {
     try {
       const engines = given ?? await installedStrataEngines()
       const have: Record<string, StrataModelInfo> = meta.strataEngines ?? {}
       // A pack is judged by the engine itself, so its verdict goes stale with the engine, not with the table.
       const pack = isStrataPackFile(modelPath)
-      const stampOf = (e: StrataEngineData) => (pack ? `${e.hash}:pack:${e.epoch}` : e.hash) + (e.custom ? '+custom' : '')
+      const stampOf = (e: StrataEngineData) => (pack ? `${e.hash}:pack:${e.epoch}` : `${e.hash}:${e.epoch}`) + (e.custom ? '+custom' : '')
       const upToDate = engines.length === Object.keys(have).length && engines.every(e => have[e.key]?.tableHash === stampOf(e))
       // What the model weighs, for the memory estimate: a pack's comes with its metadata; a GGUF's
       // comes from the tensor tables of all its shards, so it waits (null) for a set that is still
       // downloading and is looked at again once every shard is there.
       const setComplete = !meta.shardsTotal || meta.shardsPresent === meta.shardsTotal
-      const needWeights = !pack && (meta.strataWeights === undefined || (meta.strataWeights === null && setComplete))
+      const needWeights = !pack && (meta.strataWeights === undefined || (meta.strataWeights === null && setComplete) || (meta.strataWeights?.source === 'gguf' && meta.strataWeights.pleBytes === undefined))
       if (upToDate && meta.strata && !needWeights) return meta
       const next: Record<string, StrataModelInfo> = {}
       let fp: StrataFingerprint | null | undefined
@@ -6200,7 +7000,7 @@ export function registerIpcHandlers(): void {
         if (!e.table) { next[e.key] = { ...STRATA_NO_TABLE, tableHash: stampOf(e), customBuilds: e.custom }; continue }
         if (fp === undefined) fp = await fingerprintCached(modelPath)
         next[e.key] = fp
-          ? { ...strataVerdict(fp, e.table), tableHash: stampOf(e), customBuilds: e.custom }
+          ? { ...(await verdictWithNames(fp, e, modelPath)), tableHash: stampOf(e), customBuilds: e.custom }
           // The marker makes the next request look again: the shards may have arrived.
           : { kind: 'unverified', detail: 'Some shards of this model are missing next to this file, so it cannot be checked.', tableHash: `${e.hash}:incomplete` }
       }
@@ -6556,6 +7356,12 @@ export function registerIpcHandlers(): void {
       parallelOverrideValue: Math.max(1, Math.floor(Number(defaults.parallelOverrideValue)) || 4),
       parallelOverrideValueDense: Math.max(1, Math.floor(Number(defaults.parallelOverrideValueDense)) || 4),
       parallelOverrideValueMoe: Math.max(1, Math.floor(Number(defaults.parallelOverrideValueMoe)) || 4),
+      defaultContextDense: Math.max(0, Math.min(1048576, Math.floor(Number(defaults.defaultContextDense ?? 32768)) || 0)),
+      defaultContextDenseMax: !!(defaults.defaultContextDenseMax ?? false),
+      defaultContextMoe: Math.max(0, Math.min(1048576, Math.floor(Number(defaults.defaultContextMoe ?? 65536)) || 0)),
+      defaultContextMoeMax: !!(defaults.defaultContextMoeMax ?? true),
+      defaultContextDense2x: !!defaults.defaultContextDense2x,
+      defaultContextMoe2x: !!defaults.defaultContextMoe2x,
       perfMaxSessions: Math.max(1, Math.min(500, Number(defaults.perfMaxSessions) || 20)),
       autoOpenChatUI: !!defaults.autoOpenChatUI
     }
@@ -6585,10 +7391,11 @@ export function registerIpcHandlers(): void {
   // ----- Engine settings (tracker auto-update, Strata) -----
   ipcMain.handle('get-engine-settings', async () => {
     const s = await loadSettings()
-    const strata = s.strata ?? { pullBeforeLaunch: true, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
+    const strata = s.strata ?? { pullBeforeLaunch: false, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
     const resolved = resolveStrataData(strata.data, await resolveMainBackendFolder())
     return {
       autoUpdateTrackedEngines: !!s.autoUpdateTrackedEngines,
+      engineCleanup: s.engineCleanup ?? { ...DEFAULT_ENGINE_CLEANUP },
       engineInstallModes: s.engineInstallModes ?? {},
       autoUpdateBuildTools: s.autoUpdateBuildTools !== false,
       buildToolsOnPath: s.buildToolsOnPath === true,
@@ -6602,13 +7409,99 @@ export function registerIpcHandlers(): void {
       gitAvailable: await gitAvailable()
     }
   })
+  // The Template menu's Benchmark and Custom Benchmark: the same run as the benchmark tool, one at a time.
+  let benchmarkAbort: AbortController | null = null
+  ipcMain.handle('run-benchmark', async (_e, templateId: string, opts?: { prompts?: string[]; promptTokens?: number }) => {
+    if (benchmarkAbort) return { success: false, error: 'A benchmark is already running.' }
+    const template = listTemplatesImpl().find(t => t.id === templateId)
+    if (!template) return { success: false, error: 'That Template no longer exists.' }
+    const abort = new AbortController()
+    benchmarkAbort = abort
+    try {
+      const r = await toolBenchmark({ template: template.name, prompts: opts?.prompts, promptTokens: opts?.promptTokens, signal: abort.signal })
+      return { success: true, ...r }
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) }
+    } finally {
+      benchmarkAbort = null
+    }
+  })
+  // Stops the running benchmark: the model it started is stopped and what ran before comes back.
+  ipcMain.handle('cancel-benchmark', () => { benchmarkAbort?.abort(); return { success: !!benchmarkAbort } })
+
+  // Settings > Installed Engines: hands an install to the tracker or keeps it by hand.
+  //  - To manual: the app never deletes it, and when it is outdated an update installs a new
+  //    version beside it.
+  //  - To tracked: if the tracker already has a copy of the engine, an unmodified manual copy is
+  //    redundant and is deleted; a modified one is refused (nothing of the user's is overwritten);
+  //    with no tracked copy it is simply marked, and updates treat it like any other.
+  async function setEngineTrackedImpl(buildId: string, tracked: boolean): Promise<{ success: boolean; error?: string; notice?: string; deleted?: boolean }> {
+    await listBackendsImpl()
+    const b = lastScan.find(x => x.id === buildId)
+    if (!b?.installDir || !existsSync(b.installDir)) return { success: false, error: 'That engine is not installed any more.' }
+    const changed = (): void => BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] }) })
+    if (!tracked) {
+      await setInstallTracking(b.installDir, false)
+      changed()
+      return { success: true }
+    }
+    if (isAppInstall(b.installDir)) return { success: true }
+    const same = (x: BackendVersion): boolean => x.id !== b.id && !!x.tracked && x.engine === b.engine && x.backendKey === b.backendKey && (x.backendType ?? null) === (b.backendType ?? null)
+    const peers = lastScan.filter(same)
+    if (peers.length > 0) {
+      const facts = await installFacts(b)
+      const isClone = existsSync(join(b.installDir, '.git'))
+      let redundant: boolean
+      if (isClone) {
+        if (facts.dirty) return { success: false, error: `${b.displayName} has changes of its own (git status is not empty), so it is a custom engine and was left as it is. Commit or discard its changes, or delete the tracked copy (${peers[0].path}), then try again.` }
+        redundant = true
+      } else {
+        const twin = peers.find(x => x.version === b.version)
+        if (twin && (await installFacts(twin)).fingerprint !== facts.fingerprint) {
+          return { success: false, error: `${b.displayName} differs from the tracked copy of the same version (${twin.path}), so it is a custom engine and was left as it is.` }
+        }
+        redundant = !!twin
+      }
+      if (redundant) {
+        if (isEngineRunningFrom(b.path)) return { success: false, error: 'A model is running from this install. Stop it first.' }
+        if (!isSafePath(b.rootDir, b.installDir)) return { success: false, error: 'Refusing to delete a folder outside the engines folder.' }
+        await rmrf(b.installDir)
+        changed()
+        return { success: true, deleted: true, notice: `${b.displayName} had no changes and the tracker already has ${peers[0].displayName}, so the copy was deleted and the tracked one is used.` }
+      }
+    }
+    await setInstallTracking(b.installDir, true)
+    const deleted = await sweepOldEngineVersions()
+    changed()
+    const s = await loadSettings()
+    const notice = !s.trackedBackends.some(t => t.folderName === b.backendKey)
+      ? `${b.backendKey} is not in the Engine Tracker yet, so nothing updates it. Add its repository there.`
+      : deleted.some(d => d.endsWith(`/${b.name}`)) ? `${b.displayName} is older than the newest installed version and was removed the way an outdated tracked engine is.` : undefined
+    return { success: true, deleted: deleted.some(d => d.endsWith(`/${b.name}`)), notice }
+  }
+  ipcMain.handle('set-engine-tracked', (_e, buildId: string, tracked: boolean) => setEngineTrackedImpl(buildId, tracked))
+  ipcMain.handle('set-engine-cleanup', async (_e, patch: Partial<EngineCleanupSettings>) => {
+    const s = await loadSettings()
+    const before = s.engineCleanup ?? { ...DEFAULT_ENGINE_CLEANUP }
+    const next: EngineCleanupSettings = { ...before }
+    for (const key of ['removeFilesWithTracker', 'keepPinnedVersions', 'keepForManualCleanup'] as const) {
+      if (typeof patch?.[key] === 'boolean') next[key] = patch[key]!
+    }
+    s.engineCleanup = next
+    await saveSettings(s)
+    // Turning a keep switch off hands what it kept back to the general cleanup.
+    const relaxed = (before.keepPinnedVersions && !next.keepPinnedVersions) || (before.keepForManualCleanup && !next.keepForManualCleanup)
+    const deleted = relaxed ? await sweepOldEngineVersions() : []
+    if (deleted.length) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted }) })
+    return { success: true, settings: next, deleted }
+  })
   ipcMain.handle('set-auto-update-tracked-engines', async (_e, enabled: boolean) => {
     const s = await loadSettings()
     s.autoUpdateTrackedEngines = !!enabled
     await saveSettings(s)
     return { success: true }
   })
-  ipcMain.handle('set-engine-install-mode', async (_e, trackedId: string, mode: string) => {
+  async function setEngineInstallModeImpl(trackedId: string, mode: string): Promise<{ success: boolean }> {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     // A git engine has no choice, except a card engine whose card offers releases.
@@ -6616,7 +7509,8 @@ export function registerIpcHandlers(): void {
     s.engineInstallModes = { ...s.engineInstallModes, [trackedId]: mode === 'source' ? 'source' : 'binary' }
     await saveSettings(s)
     return { success: true }
-  })
+  }
+  ipcMain.handle('set-engine-install-mode', (_e, trackedId: string, mode: string) => setEngineInstallModeImpl(trackedId, mode))
   ipcMain.handle('set-rocm-channel', async (_e, channel: string) => {
     const s = await loadSettings()
     s.rocmChannel = channel === 'nightly' ? 'nightly' : 'stable'
@@ -6646,7 +7540,7 @@ export function registerIpcHandlers(): void {
   })
   ipcMain.handle('set-strata-settings', async (_e, patch: Partial<StrataSettings> & { data?: Partial<StrataSettings['data']> }) => {
     const s = await loadSettings()
-    const cur = s.strata ?? { pullBeforeLaunch: true, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
+    const cur = s.strata ?? { pullBeforeLaunch: false, parallelOverride: null, data: { ...DEFAULT_STRATA_DATA } }
     s.strata = migrateStrataSettings({
       pullBeforeLaunch: patch?.pullBeforeLaunch ?? cur.pullBeforeLaunch,
       parallelOverride: patch && 'parallelOverride' in patch ? patch.parallelOverride : cur.parallelOverride,
@@ -6824,7 +7718,7 @@ export function registerIpcHandlers(): void {
           const key = `${t.id}:${NATIVE_PLATFORM}`
           if (!isStrataGit(t) || seeded.has(key)) continue
           const hasOwn = (await findGitEngineClone(t)) !== null
-          const hasOther = (await backendRoots()).some(r => instanceToCopy(gitEngineInstances(join(r.dir, t.folderName))))
+          const hasOther = (await backendRoots()).some(r => instanceToCopy(gitEngineInstances(engineDir(r.dir, t.folderName))))
           if (hasOwn || !hasOther) continue
           const made = await createGitEngineInstance(t)
           if (made.success) { seeded.add(key); seededAny = true; console.log(`[engines] made ${t.name} for ${NATIVE_PLATFORM} from ${made.copiedFrom}`) }
@@ -6857,6 +7751,152 @@ export function registerIpcHandlers(): void {
     } catch {}
   })
 
+  // ----- XLM Studio's own update -----
+  // A newer commit on the branch this app was built from is built here from source (see appUpdate.ts)
+  // and the installer waits until the user installs it. Every few hours, and at start, the branch is
+  // looked at; with the switch on, a newer commit is built without asking.
+  const appBuildInfo = () => readBuildInfo(app.isPackaged ? join(process.resourcesPath, 'resources', 'build-info.json') : join(process.cwd(), 'resources', 'build-info.json'), app.getVersion())
+  type AppUpdatePhase = 'idle' | 'checking' | 'building' | 'ready' | 'error'
+  const appUpdate: { phase: AppUpdatePhase; latest: string | null; ready: { commit: string; installer: string } | null; error: string | null; checkedAt: number | null } =
+    { phase: 'idle', latest: null, ready: null, error: null, checkedAt: null }
+  let appUpdateAbort: AbortController | null = null
+  const appUpdateView = async () => {
+    const info = appBuildInfo()
+    const s = await loadSettings()
+    return {
+      version: info.version, repo: info.repo, branch: info.branch, current: info.commit,
+      latest: appUpdate.latest, behind: !!appUpdate.latest && appUpdate.latest !== info.commit,
+      phase: appUpdate.phase, error: appUpdate.error, checkedAt: appUpdate.checkedAt,
+      ready: appUpdate.ready && appUpdate.ready.commit !== info.commit ? { commit: appUpdate.ready.commit } : null,
+      auto: !!s.appUpdateAuto, canInstall: process.platform !== 'linux' || !!process.env.APPIMAGE
+    }
+  }
+  const announceAppUpdate = async () => sendAllAppUpdate(await appUpdateView())
+  const sendAllAppUpdate = (view: unknown) => BrowserWindow.getAllWindows().forEach(w => { if (!w.isDestroyed()) w.webContents.send('app-update-changed', view) })
+  const appUpdateLog = (line: string, isApp?: boolean) => sendServerLog({ id: buildLogId('app', 'update'), name: 'XLM Studio update', stream: isApp ? 'app' : 'stdout', line, ts: Date.now() })
+  async function loadReadyAppUpdate(): Promise<void> {
+    const s = await loadSettings()
+    appUpdate.ready = s.appUpdateReady && existsSync(s.appUpdateReady.installer) ? s.appUpdateReady : null
+    if (appUpdate.ready) appUpdate.phase = 'ready'
+  }
+  async function checkAppUpdate(): Promise<void> {
+    if (appUpdate.phase === 'checking' || appUpdate.phase === 'building') return
+    const info = appBuildInfo()
+    appUpdate.phase = 'checking'; appUpdate.error = null
+    await announceAppUpdate()
+    const r = await latestCommit(info.repo, info.branch)
+    appUpdate.checkedAt = Date.now()
+    if (r.commit) appUpdate.latest = r.commit
+    else appUpdate.error = r.error ?? 'Could not look up the latest commit.'
+    appUpdate.phase = appUpdate.ready && appUpdate.ready.commit === appUpdate.latest ? 'ready' : 'idle'
+    await announceAppUpdate()
+  }
+  async function buildAppUpdate(): Promise<{ success: boolean; error?: string }> {
+    if (appUpdate.phase === 'building') return { success: false, error: 'Already building.' }
+    const info = appBuildInfo()
+    const ac = new AbortController()
+    appUpdateAbort = ac
+    appUpdate.phase = 'building'; appUpdate.error = null
+    await announceAppUpdate()
+    appUpdateLog(`Building the newest commit of ${info.repo} (${info.branch}) ...`, true)
+    const r = await buildAppFromSource(
+      {
+        repo: info.repo, branch: info.branch, baseDir: join(app.getPath('userData'), 'app-update'),
+        // git and Node.js are installed here when the machine has none; nothing to do by hand.
+        prepare: async hooks => {
+          if (!(await gitAvailable())) {
+            hooks.log('git was not found. Installing it ...', true)
+            const res = await installBuildTools(['git'], 'install', hooks, await toolsContext())
+            if (!res.ok || !(await gitAvailable())) return { ok: false as const, error: res.error ?? 'git was installed but is not visible yet. Restart XLM Studio and try again.' }
+          }
+          const node = await ensureNode(join(app.getPath('userData'), 'app-update', 'toolchain'), hooks)
+          return node.ok ? { ok: true as const, pathFront: node.pathFront } : node
+        }
+      },
+      { log: appUpdateLog, killTree: proc => killProcessTree(proc), signal: ac.signal }
+    )
+    appUpdateAbort = null
+    if (r.ok) {
+      appUpdate.ready = r.built
+      appUpdate.phase = 'ready'
+      appUpdate.latest = r.built.commit
+      appUpdateLog(`Built ${r.built.commit.slice(0, 7)}: ${r.built.installer}`, true)
+      await saveSettings({ ...(await loadSettings()), appUpdateReady: r.built })
+    } else {
+      appUpdate.phase = 'idle'
+      appUpdate.error = r.error === 'Cancelled' ? null : r.error
+      appUpdateLog(r.error === 'Cancelled' ? 'Build cancelled.' : `Build failed: ${r.error}`, true)
+    }
+    await announceAppUpdate()
+    return r.ok ? { success: true } : { success: false, error: r.error }
+  }
+  async function appUpdateTick(): Promise<void> {
+    await checkAppUpdate()
+    const info = appBuildInfo()
+    const s = await loadSettings()
+    if (!s.appUpdateAuto || !appUpdate.latest || appUpdate.latest === info.commit || appUpdate.ready?.commit === appUpdate.latest) return
+    await buildAppUpdate()
+  }
+  void loadReadyAppUpdate().then(announceAppUpdate)
+  // A minute after start (the window is up and the engine check has its network first), then every 6 hours.
+  setTimeout(() => { void appUpdateTick().catch(() => {}) }, 60 * 1000)
+  setInterval(() => { void appUpdateTick().catch(() => {}) }, 6 * 60 * 60 * 1000)
+  // Engines get the same periodic look at upstream the app gives itself:
+  // with the auto-update switch on, one updated upstream while XLM Studio
+  // is running is found and installed without a restart.
+  setInterval(() => {
+    loadSettings().then(s => s.autoUpdateTrackedEngines ? autoUpdateOutdated() : undefined).catch(() => {})
+  }, 60 * 60 * 1000)
+  ipcMain.handle('get-app-update', () => appUpdateView())
+  ipcMain.handle('check-app-update', async () => { await checkAppUpdate(); return appUpdateView() })
+  ipcMain.handle('build-app-update', () => buildAppUpdate())
+  ipcMain.handle('cancel-app-update', () => { appUpdateAbort?.abort(); return { success: true } })
+  ipcMain.handle('set-app-update-auto', async (_e, on: boolean) => {
+    await saveSettings({ ...(await loadSettings()), appUpdateAuto: !!on })
+    if (on) void appUpdateTick().catch(() => {})
+    return appUpdateView()
+  })
+  // Starts the built installer without a window and quits; the new version opens by itself when the
+  // installer is done (see silentInstallPlan).
+  async function startSilentInstall(installer: string): Promise<{ success: boolean; error?: string }> {
+    const plan = silentInstallPlan(process.platform, installer, { appImage: process.env.APPIMAGE, execPath: process.execPath, pid: process.pid })
+    if ('error' in plan) return { success: false, error: plan.error }
+    try {
+      const detached = (cmd: string, args: string[]) => spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref()
+      if (plan.kind === 'replace-file') {
+        await fsPromises.copyFile(plan.from, `${plan.to}.new`)
+        await fsPromises.chmod(`${plan.to}.new`, 0o755)
+        await fsPromises.rename(`${plan.to}.new`, plan.to)
+        detached(plan.then.cmd, plan.then.args)
+      } else {
+        detached(plan.cmd, plan.args)
+      }
+      setTimeout(() => app.quit(), 300)
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: (err as Error).message }
+    }
+  }
+  // With "Update automatically" on, an update that was built is installed the next time XLM Studio
+  // starts, as GitHub Desktop does: the app starts, swaps itself for the new version and opens that.
+  async function applyReadyAppUpdateAtStart(): Promise<void> {
+    if (!app.isPackaged) return
+    const s = await loadSettings()
+    const ready = s.appUpdateReady
+    if (!s.appUpdateAuto || !ready || !existsSync(ready.installer)) return
+    if (ready.commit === appBuildInfo().commit || ready.commit === s.appUpdateTried) return
+    await saveSettings({ ...s, appUpdateTried: ready.commit })
+    const r = await startSilentInstall(ready.installer)
+    if (!r.success) { appUpdate.error = `The update could not be installed: ${r.error}`; await announceAppUpdate() }
+  }
+  ipcMain.handle('install-app-update', async () => {
+    const ready = appUpdate.ready
+    if (!ready || !existsSync(ready.installer)) return { success: false, error: 'There is no built update to install.' }
+    if (runningProcesses.size > 0) return { success: false, error: 'A model is running. Stop it first.' }
+    return startSilentInstall(ready.installer)
+  })
+  void applyReadyAppUpdateAtStart().catch(() => {})
+
   // ----- Harness Manager -----
   const harnessManager = initHarnessManager({
     loadSettings,
@@ -6870,9 +7910,7 @@ export function registerIpcHandlers(): void {
     },
     templatesDir: TEMPLATES_DIR,
     log: ({ id, name, line, app }) => {
-      BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) win.webContents.send('server-log', { id, name, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
-      })
+      sendServerLog({ id, name, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     }
   })
   harnessSync = () => harnessManager.scheduleSync()
@@ -6891,6 +7929,47 @@ export function registerIpcHandlers(): void {
     listModels: listModelsImpl,
     listBackends: listBackendsImpl,
     listTrackedBackends: listTrackedBackendsImpl,
+    engineOps: {
+      install: async (link, opts) => {
+        const found = await findTrackedEntry(link)
+        let t = found.tracked
+        if (!t) {
+          // A link that is not in the tracker yet is added first; one no engine card recognises is refused.
+          const added = await addTrackedFromLink(link)
+          if (!added.success || !added.tracked) return { success: false, error: added.error ?? 'Could not add that repository.', message: added.error ?? '' }
+          t = added.tracked
+        }
+        return installTrackedEngineImpl(t.id, opts)
+      },
+      remove: async (wanted, scope) => {
+        const found = await findTrackedEntry(wanted)
+        if (!found.tracked) return { success: false, error: `No tracked engine matches "${wanted}". Tracked: ${found.candidates.join('; ') || 'none'}.`, message: '' }
+        const t = found.tracked
+        const parts: string[] = []
+        if (scope === 'disk' || scope === 'both') {
+          const files = await removeEngineFilesChecked(t)
+          if (!files.success) return { success: false, error: files.error, message: '' }
+          parts.push(`Deleted ${files.removed} folder(s) the app installed${files.kept ? `; kept ${files.kept} that were placed by hand or belong to another system` : ''}.`)
+        }
+        if (scope === 'tracker' || scope === 'both') {
+          const r = await removeTrackerEntry(t.id)
+          if (!r.success) return { success: false, error: r.error, message: parts.join(' ') }
+          parts.push(`Removed ${t.name} from the Engine Tracker.`)
+        }
+        return { success: true, message: parts.join(' ') }
+      },
+      setTracking: async (buildId, tracked) => {
+        const r = await setEngineTrackedImpl(buildId, tracked)
+        return { success: r.success, error: r.error, message: r.notice ?? (r.deleted ? 'The copy was deleted.' : `Now ${tracked ? 'tracked: the Engine Tracker keeps it up to date' : 'manual: it is never deleted automatically'}.`) }
+      },
+      setMode: async (wanted, mode) => {
+        const found = await findTrackedEntry(wanted)
+        if (!found.tracked) return { success: false, error: `No tracked engine matches "${wanted}". Tracked: ${found.candidates.join('; ') || 'none'}.`, message: '' }
+        const r = await setEngineInstallModeImpl(found.tracked.id, mode === 'build' ? 'source' : 'binary')
+        return r.success ? { success: true, message: `${found.tracked.name} now installs by ${mode === 'build' ? 'building from source' : 'downloading releases'}.` } : { success: false, error: `${found.tracked.name} has no choice of install method.`, message: '' }
+      }
+    },
+    folderOps: folderOpsImpl,
     getCpuInfo: getCpuInfoImpl,
     getVramInfo: getVramInfoImpl,
     getSystemRam: getSystemRamImpl,
@@ -6908,6 +7987,9 @@ export function registerIpcHandlers(): void {
       return entry ? { running: true, port: entry.port } : { running: false }
     },
     getOverridePort,
+    readCardGuide: async (example?: string) => readCardGuide(cardSkillSources(), await cardSkillMachine(), example),
+    cardMaterial: async () => ({ sources: cardSkillSources(), machine: await cardSkillMachine() }),
+    readLogs: allLogs,
     getSessionSpeeds: (templateId: string) => {
       try {
         const fp = join(TEMPLATES_DIR, `${templateId}.json`)

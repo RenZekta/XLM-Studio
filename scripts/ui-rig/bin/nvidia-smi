@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "20000, 24576, NVIDIA Fake GPU 0"
+echo "20000, 24576, NVIDIA Fake GPU 1"

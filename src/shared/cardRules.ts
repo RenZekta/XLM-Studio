@@ -3,10 +3,10 @@
 // cannot disagree. Stored arguments are never changed by it: forced and default
 // values exist only in the resolved view.
 
-import type { CommandParam } from './types'
+import type { CommandCategory, CommandParam } from './types'
 import type { EngineCard } from './engineCard'
 import type { CardContext } from './cardContext'
-import type { CardBlock, CardEffect, CardPreset, CardTone } from './cardLogic'
+import type { CardBlock, CardEffect, CardPreset, CardTone, SpeculationMethod } from './cardLogic'
 import { evalExpr, interpolate, parseExpr, truthyValue, type Ast } from './cardExpr'
 
 export interface ResolvedCard {
@@ -200,7 +200,65 @@ export function renderBlock(b: CardBlock, ctx: CardContext): RenderedBlock | nul
     const v = b.value !== undefined ? evalCardExpr(b.value, ctx) : null
     return { block: b, tone: b.tone ?? 'muted', text: v === null || v === undefined ? '-' : typeof v === 'number' && !Number.isInteger(v) ? String(Math.round(v * 100) / 100) : String(v) }
   }
+  if (b.kind === 'context') return { block: b, tone: b.tone ?? 'muted', text: b.note ? interpolate(b.note, ctx) : '' }
   return { block: b, tone: b.tone ?? 'muted', text: b.label ?? '' }
+}
+
+// The ways of a speculation block that are on offer now.
+export function speculationMethods(b: CardBlock, ctx: CardContext): SpeculationMethod[] {
+  return (b.methods ?? []).filter(m => m.when === undefined || truthyValue(evalCardExpr(m.when, ctx)))
+}
+
+const sameValue = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '')
+
+// The method whose values are all set as it says, or null (off, or a mix the user made). What a
+// method lists in `fields` is the user's to tune, so it is applied when the method is chosen but
+// does not decide whether the method is the one in use.
+export function speculationActive(b: CardBlock, params: Map<string, CommandParam>, args: Record<string, unknown>, ctx: CardContext): string | null {
+  for (const m of speculationMethods(b, ctx)) {
+    const all = Object.entries(m.args)
+    const identity = all.filter(([arg]) => !(m.fields ?? []).includes(arg))
+    const entries = identity.length > 0 ? identity : all
+    if (entries.length === 0) continue
+    const ok = entries.every(([arg, raw]) => {
+      const p = params.get(arg)
+      if (!p) return false
+      const c = coerceParamValue(p, dyn(raw, { ...ctx, args }))
+      return 'value' in c && sameValue(args[arg], c.value)
+    })
+    if (ok) return m.id
+  }
+  return null
+}
+
+// Chooses a method (null: none). What any method sets is cleared first, so two methods never mix.
+export function applySpeculationMethod(card: EngineCard, b: CardBlock, methodId: string | null, args: Record<string, unknown>, ctx: CardContext): Record<string, unknown> {
+  const params = cardParamMap(card)
+  let next: Record<string, unknown> = { ...args }
+  for (const m of b.methods ?? []) for (const arg of Object.keys(m.args)) next = setArgValue(params.get(arg) ?? null, next, arg, null)
+  const chosen = methodId ? speculationMethods(b, ctx).find(m => m.id === methodId) : undefined
+  if (!chosen) return next
+  for (const [arg, raw] of Object.entries(chosen.args)) {
+    const p = params.get(arg)
+    if (!p) continue
+    const c = coerceParamValue(p, dyn(raw, { ...ctx, args: next }))
+    next = setArgValue(p, next, arg, 'value' in c ? c.value : null)
+  }
+  return next
+}
+
+// A sampling preset's values put onto the parameters a `sampling` block maps them to.
+export function applySamplingValues(params: Map<string, CommandParam>, b: CardBlock, values: Record<string, unknown>, args: Record<string, unknown>): Record<string, unknown> {
+  let next: Record<string, unknown> = { ...args }
+  for (const [key, arg] of Object.entries(b.map ?? {})) {
+    const p = params.get(arg)
+    if (!p) continue
+    const v = values[key]
+    if (v === undefined || v === null) continue
+    const c = coerceParamValue(p, v)
+    next = setArgValue(p, next, arg, 'value' in c ? c.value : null)
+  }
+  return next
 }
 
 export function findPreset(card: Pick<EngineCard, 'params'>, idOrName: string): CardPreset | null {
@@ -208,25 +266,52 @@ export function findPreset(card: Pick<EngineCard, 'params'>, idOrName: string): 
   return card.params?.presets?.find(p => p.id.toLowerCase() === key || p.name.toLowerCase() === key) ?? null
 }
 
-// The Template arguments after a preset. "replace" first clears every declared
-// parameter except internal switches; arguments the card does not declare (host,
-// key, internal bookkeeping) always stay.
-export function applyPreset(card: EngineCard, preset: CardPreset, args: Record<string, unknown>, ctx: CardContext): Record<string, unknown> {
-  const params = cardParamMap(card)
+// The preset and the ones it extends, the extended first.
+function presetChain(presets: CardPreset[], preset: CardPreset): CardPreset[] {
+  const chain: CardPreset[] = [preset]
+  for (let i = 0; i < 8 && chain[0].extends; i++) {
+    const parent = presets.find(p => p.id === chain[0].extends)
+    if (!parent || chain.includes(parent)) break
+    chain.unshift(parent)
+  }
+  return chain
+}
+
+// The Template arguments after a preset. "replace" first clears every declared parameter except internal
+// switches and the preset's `keep`; arguments the card does not declare (host, key, internal bookkeeping)
+// always stay. A name starting with "__" in a preset's args is internal bookkeeping the card sets without
+// declaring it as a parameter.
+export function applyPresetTo(categories: CommandCategory[], presets: CardPreset[], preset: CardPreset, args: Record<string, unknown>, ctx: CardContext): Record<string, unknown> {
+  const params = new Map<string, CommandParam>()
+  const catOf = new Map<string, string>()
+  for (const c of categories) for (const p of c.commands) { params.set(p.arg, p); catOf.set(p.arg, c.name) }
+  const keep = new Set(preset.keep ?? [])
+  const kept = (arg: string) => keep.has(arg) || keep.has(`category:${catOf.get(arg)}`)
   let next: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(args)) {
     const p = params.get(k)
-    if (preset.mode !== 'replace' || !p || p.internal) next[k] = v
+    if (preset.mode !== 'replace' || !p || p.internal || kept(k)) next[k] = v
   }
-  for (const [arg, raw] of Object.entries(preset.args)) {
-    const p = params.get(arg)
-    if (!p) continue
-    const value = dyn(raw, { ...ctx, args: next })
-    const c = coerceParamValue(p, value)
-    next = setArgValue(p, next, arg, 'value' in c ? c.value : null)
+  for (const link of presetChain(presets, preset)) {
+    for (const [arg, raw] of Object.entries(link.args)) {
+      const value = dyn(raw, { ...ctx, args: next })
+      const p = params.get(arg)
+      if (!p) {
+        if (!arg.startsWith('__')) continue
+        if (value === null || value === undefined) delete next[arg]
+        else next[arg] = value
+        continue
+      }
+      const c = coerceParamValue(p, value)
+      next = setArgValue(p, next, arg, 'value' in c ? c.value : null)
+    }
   }
   next.__lastPreset = preset.id
   return next
+}
+
+export function applyPreset(card: EngineCard, preset: CardPreset, args: Record<string, unknown>, ctx: CardContext): Record<string, unknown> {
+  return applyPresetTo(card.params?.categories ?? [], card.params?.presets ?? [], preset, args, ctx)
 }
 
 // Parameters forced by engine override fields and by the app's global settings.
@@ -241,6 +326,7 @@ export function overrideArgsFor(card: EngineCard, fieldValues: Record<string, un
   }
   for (const section of card.overrides?.sections ?? []) {
     for (const f of section.fields) {
+      if (!f.applyTo) continue
       const v = fieldValues?.[f.id]
       if (isUnsetValue(v) || (f.type === 'boolean' && v === false && !cardParamMap(card).get(f.applyTo)?.offArg)) continue
       out[f.applyTo] = f.value !== undefined ? evalCardExpr(f.value, { ...own, args: { ...ctx.args, [f.id]: v } }) ?? v : v

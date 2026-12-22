@@ -2,8 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
   ModelGroup, BackendVersion, TrackedBackend,
-  TrackedBackendRelease, ThemePref, ReleaseInfo, CpuInfo, SpecDetectionResult, StrataSettings, EngineInstallMode
+  TrackedBackendRelease, ThemePref, ReleaseInfo, CpuInfo, SpecDetectionResult, StrataSettings, EngineInstallMode, EngineAdoption, AppUpdateView, BenchmarkRunResult
 } from '../shared/types'
+import type { EngineCleanupSettings } from '../shared/engineCleanup'
 import type { EngineId } from '../shared/engines'
 import type { EngineCardInfo } from '../shared/engineCard'
 import type { HarnessSettings, HarnessState } from '../shared/harnesses'
@@ -34,6 +35,19 @@ const api = {
 
   // ----- Backends -----
   listBackends: () => ipcRenderer.invoke('list-backends') as Promise<BackendVersion[]>,
+  getAppUpdate: () => ipcRenderer.invoke('get-app-update') as Promise<AppUpdateView>,
+  checkAppUpdate: () => ipcRenderer.invoke('check-app-update') as Promise<AppUpdateView>,
+  buildAppUpdate: () => ipcRenderer.invoke('build-app-update') as Promise<{ success: boolean; error?: string }>,
+  cancelAppUpdate: () => ipcRenderer.invoke('cancel-app-update') as Promise<{ success: boolean }>,
+  setAppUpdateAuto: (on: boolean) => ipcRenderer.invoke('set-app-update-auto', on) as Promise<AppUpdateView>,
+  installAppUpdate: () => ipcRenderer.invoke('install-app-update') as Promise<{ success: boolean; error?: string; manual?: boolean }>,
+  onAppUpdateChanged: (cb: (view: AppUpdateView) => void) => {
+    const handler = (_e: unknown, view: AppUpdateView) => cb(view)
+    ipcRenderer.on('app-update-changed', handler)
+    return () => ipcRenderer.removeListener('app-update-changed', handler)
+  },
+  getEngineAdoption: () => ipcRenderer.invoke('get-engine-adoption') as Promise<EngineAdoption>,
+  scanEngines: () => ipcRenderer.invoke('scan-engines') as Promise<EngineAdoption>,
   deleteBackend: (backendId: string) => ipcRenderer.invoke('delete-backend', backendId),
   deleteBackendType: (backendKey: string, backendType: string, platform?: string) => ipcRenderer.invoke('delete-backend-type', { backendKey, backendType, platform }) as Promise<{ success: boolean; deleted?: boolean; error?: string }>,
   getCommands: (backendKey: string, engine?: string) => ipcRenderer.invoke('get-commands', backendKey, engine),
@@ -74,6 +88,8 @@ const api = {
   deleteTemplate: (id: string) => ipcRenderer.invoke('delete-template', id),
   importTemplate: () => ipcRenderer.invoke('import-template'),
   exportTemplate: (template: object) => ipcRenderer.invoke('export-template', template),
+  getEngineFacts: (engineId: string, backendPath: string, exe: string) => ipcRenderer.invoke('get-engine-facts', engineId, backendPath, exe),
+  saveBenchmarkMarkdown: (markdown: string, fileName: string) => ipcRenderer.invoke('save-benchmark-markdown', markdown, fileName),
 
   // ----- File pickers -----
   pickModelFile: () => ipcRenderer.invoke('pick-model-file'),
@@ -85,6 +101,7 @@ const api = {
   // ----- Run model -----
   runModel: (opts: object) => ipcRenderer.invoke('run-model', opts),
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => ipcRenderer.invoke('stop-model', id, opts),
+  getRunningTemplates: () => ipcRenderer.invoke('get-running-templates') as Promise<{ id: string; pid: number; port: number }[]>,
   onModelError: (cb: (data: { id: string; error: string }) => void) => {
     ipcRenderer.removeAllListeners('model-error')
     ipcRenderer.on('model-error', (_e, data) => cb(data))
@@ -107,9 +124,7 @@ const api = {
   refreshEngineCards: () => ipcRenderer.invoke('refresh-engine-cards') as Promise<void>,
   openEngineCardsFolder: () => ipcRenderer.invoke('open-engine-cards-folder') as Promise<string>,
   openEngineFolder: (cardId: string) => ipcRenderer.invoke('open-engine-folder', cardId) as Promise<string>,
-  getCardSkillState: () => ipcRenderer.invoke('get-card-skill-state') as Promise<{ installed: boolean; dir: string }>,
-  addCardSkill: () => ipcRenderer.invoke('add-card-skill') as Promise<{ success: boolean; dir?: string; error?: string }>,
-  removeCardSkill: () => ipcRenderer.invoke('remove-card-skill') as Promise<{ success: boolean }>,
+  getSkillState: () => ipcRenderer.invoke('get-skill-state') as Promise<{ installed: boolean; dir: string }>,
   checkForkCard: (cardId: string) => ipcRenderer.invoke('check-fork-card', cardId) as Promise<{ checked: number; missing: string[]; build?: string; error?: string }>,
   onEngineCardsChanged: (cb: () => void) => {
     ipcRenderer.removeAllListeners('engine-cards-changed')
@@ -217,7 +232,11 @@ const api = {
   updateTrackedEngines: () => ipcRenderer.invoke('update-tracked-engines') as Promise<{ updated: string[]; errors: string[] }>,
   installGitEngine: (trackedId: string) => ipcRenderer.invoke('install-git-engine', trackedId) as Promise<{ success: boolean; error?: string; path?: string }>,
   updateGitEngine: (trackedId: string, opts?: { pull?: boolean }) => ipcRenderer.invoke('update-git-engine', trackedId, opts) as Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>,
-  getEngineSettings: () => ipcRenderer.invoke('get-engine-settings') as Promise<{ autoUpdateTrackedEngines: boolean; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>,
+  getEngineSettings: () => ipcRenderer.invoke('get-engine-settings') as Promise<{ autoUpdateTrackedEngines: boolean; engineCleanup: EngineCleanupSettings; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>,
+  runBenchmark: (templateId: string, opts?: { prompts?: string[]; promptTokens?: number }) => ipcRenderer.invoke('run-benchmark', templateId, opts) as Promise<BenchmarkRunResult>,
+  cancelBenchmark: () => ipcRenderer.invoke('cancel-benchmark') as Promise<{ success: boolean }>,
+  setEngineTracked: (buildId: string, tracked: boolean) => ipcRenderer.invoke('set-engine-tracked', buildId, tracked) as Promise<{ success: boolean; error?: string; notice?: string; deleted?: boolean }>,
+  setEngineCleanup: (patch: Partial<EngineCleanupSettings>) => ipcRenderer.invoke('set-engine-cleanup', patch) as Promise<{ success: boolean; settings: EngineCleanupSettings; deleted: string[] }>,
   setAutoUpdateTrackedEngines: (enabled: boolean) => ipcRenderer.invoke('set-auto-update-tracked-engines', enabled) as Promise<{ success: boolean }>,
   setEngineInstallMode: (trackedId: string, mode: EngineInstallMode) => ipcRenderer.invoke('set-engine-install-mode', trackedId, mode) as Promise<{ success: boolean }>,
   buildFromSource: (opts: { trackedId: string; type: string; extraArgs?: string; installTools?: boolean; gpuTarget?: string; pull?: boolean }) => ipcRenderer.invoke('build-from-source', opts) as Promise<{ success: boolean; path?: string; error?: string }>,
@@ -299,6 +318,7 @@ const api = {
     ipcRenderer.on('server-log', (_e, data) => cb(data))
   },
   removeServerLogListener: () => ipcRenderer.removeAllListeners('server-log'),
+  clearLogs: () => ipcRenderer.invoke('clear-logs'),
 
   // Backends list changed (e.g. after auto-cleanup of outdated versions).
   onBackendsChanged: (cb: (data: { deleted: string[] }) => void) => {

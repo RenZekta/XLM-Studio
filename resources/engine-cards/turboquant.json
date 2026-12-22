@@ -1,0 +1,68 @@
+{
+  "cardVersion": 1,
+  "id": "turboquant",
+  "label": "atomic-llama-cpp-turboquant",
+  "description": "AtomicBot-ai fork of llama.cpp with TurboQuant KV cache types (turbo2, turbo3, turbo4). Its parameters are llama.cpp's; only the KV cache type lists differ.",
+  "extends": "llama.cpp",
+  "source": {
+    "repo": "AtomicBot-ai/atomic-llama-cpp-turboquant"
+  },
+  "defaultOptions": {
+    "--cache-type-k": [
+      "f32",
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1",
+      "turbo2",
+      "turbo3",
+      "turbo4"
+    ],
+    "--cache-type-v": [
+      "f32",
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1",
+      "turbo2",
+      "turbo3",
+      "turbo4"
+    ],
+    "--spec-draft-type-k": [
+      "f32",
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1",
+      "turbo2",
+      "turbo3",
+      "turbo4"
+    ],
+    "--spec-draft-type-v": [
+      "f32",
+      "f16",
+      "bf16",
+      "q8_0",
+      "q4_0",
+      "q4_1",
+      "iq4_nl",
+      "q5_0",
+      "q5_1",
+      "turbo2",
+      "turbo3",
+      "turbo4"
+    ]
+  }
+}

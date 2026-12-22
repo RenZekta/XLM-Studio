@@ -41,7 +41,7 @@ async function main() {
   check('nothing found is null', Card.findLauncher(D, ['x.exe', 'y/*/z.exe'], mkFs(new Set())) === null)
   check('dots in a pattern are literal', Card.findLauncher(D, ['a.b*'], mkFs(new Set([`${D}/aXb1`]))) === null)
 
-  const base = { cardVersion: 1, id: 'multi', label: 'Multi', engine: { folder: 'Multi' }, launch: { file: ['run.sh', 'bin/*/run.sh'], argv: ['{params}'] } }
+  const base = { cardVersion: 1, id: 'multi', label: 'Multi', engine: { detect: { files: ['run'] }, folder: 'Multi' }, launch: { file: ['run.sh', 'bin/*/run.sh'], argv: ['{params}'] } }
   const v = Card.validateEngineCard(base)
   check('a list of launcher candidates is valid', !!v.card && v.errors.length === 0, v.errors.join('; '))
   check('candidates per platform', (() => {
@@ -78,7 +78,7 @@ async function main() {
   const hooks = { log: l => lines.push(l), killTree: async p => { try { p.kill('SIGKILL') } catch {} }, signal: new AbortController().signal }
   const node = process.execPath
   const card = Card.validateEngineCard({
-    ...base, id: 'inst', engine: { folder: 'Inst' }, source: { repo: 'owner/engine', branch: 'main' },
+    ...base, id: 'inst', engine: { detect: { files: ['run'] }, folder: 'Inst' }, source: { repo: 'owner/engine', branch: 'main' },
     install: { steps: [
       { run: [node, '-e', "require('fs').writeFileSync('built.txt', 'ok')"] },
       { run: [node, '-e', "require('fs').writeFileSync('onlywin.txt', 'x')"], platform: ['windows'] },
@@ -94,6 +94,16 @@ async function main() {
   check('{engineDir} is replaced in a step', fs.existsSync(path.join(dest, 'dir.txt')))
   check('output reaches the log', lines.some(l => /Cloning owner\/engine/.test(l)) && lines.some(l => /is ready/.test(l)))
 
+  // An SDK's environment reaches the install steps, in front of the PATH (a compiler the app's own PATH lacks).
+  const sdkCard = Card.validateEngineCard({
+    ...base, id: 'sdkinst', engine: { detect: { files: ['run'] }, folder: 'SdkInst', sdk: 'rocm' }, source: { repo: 'owner/engine', branch: 'main' },
+    install: { steps: [{ run: [node, '-e', "const fs = require('fs'); fs.writeFileSync('env.txt', [process.env.ROCM_PATH, process.env.PATH.split(require('path').delimiter)[0]].join('|'))"] }] }
+  }).card
+  r = await Inst.installCardEngine(sdkCard, path.join(tmp, 'engines-sdk'), hooks, { cloneUrl: repo, platform: 'linux', env: { ROCM_PATH: '/opt/fake', PATH: '/opt/fake/bin' + path.delimiter + process.env.PATH } })
+  check('install steps run with the SDK environment the app gives them', r.ok && fs.readFileSync(path.join(tmp, 'engines-sdk', 'SdkInst', 'engine', 'env.txt'), 'utf8') === '/opt/fake|/opt/fake/bin', r.error)
+  check('a card with an SDK is valid and keeps it', sdkCard.engine.sdk === 'rocm')
+  fs.rmSync(path.join(tmp, 'engines-sdk'), { recursive: true, force: true })
+
   fs.writeFileSync(path.join(repo, 'run.sh'), '#!/bin/sh\necho two\n')
   git(['commit', '-qam', 'two'], repo)
   r = await Inst.installCardEngine(card, rootDir, hooks, { cloneUrl: repo, platform: 'linux' })
@@ -103,7 +113,7 @@ async function main() {
   check('source.perOs is accepted', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine', perOs: true } }).card?.source?.perOs === true)
   check('source.perOs must be true or false', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine', perOs: 'yes' } }).errors.some(e => /perOs/.test(e)))
   check('without perOs the key is absent from the card', Card.validateEngineCard({ ...base, source: { repo: 'owner/engine' } }).card?.source?.perOs === undefined)
-  const dual = Card.validateEngineCard({ ...base, id: 'dual', engine: { folder: 'Dual' }, source: { repo: 'owner/engine', branch: 'main', perOs: true },
+  const dual = Card.validateEngineCard({ ...base, id: 'dual', engine: { detect: { files: ['run'] }, folder: 'Dual' }, source: { repo: 'owner/engine', branch: 'main', perOs: true },
     install: { steps: [{ run: [node, '-e', "require('fs').writeFileSync('built.txt', 'ok')"] }] } }).card
   const forkDir = path.join(rootDir, 'Dual')
   const first = path.join(forkDir, 'engine')
@@ -123,16 +133,16 @@ async function main() {
   r = await Inst.installCardEngine(dual, rootDir, hooks, { platform: 'linux', pull: false, instance: { dest: path.join(forkDir, 'broken'), copyFrom: path.join(tmp, 'nowhere') } })
   check('per OS: a copy that fails is an error and leaves no folder', !r.ok && /copy/i.test(r.error) && !fs.existsSync(path.join(forkDir, 'broken')), r.error)
 
-  const failing = Card.validateEngineCard({ ...base, id: 'bad', engine: { folder: 'Bad' }, install: { steps: [{ run: [node, '-e', 'process.exit(3)'] }, { run: [node, '-e', "require('fs').writeFileSync('after.txt','x')"] }] } }).card
+  const failing = Card.validateEngineCard({ ...base, id: 'bad', engine: { detect: { files: ['run'] }, folder: 'Bad' }, install: { steps: [{ run: [node, '-e', 'process.exit(3)'] }, { run: [node, '-e', "require('fs').writeFileSync('after.txt','x')"] }] } }).card
   r = await Inst.installCardEngine(failing, rootDir, hooks, { platform: 'linux' })
   check('a failing step stops the install and names the step', !r.ok && /Step 1/.test(r.error) && !fs.existsSync(path.join(rootDir, 'Bad', 'local', 'after.txt')), r.error)
 
-  const missing = Card.validateEngineCard({ ...base, id: 'nogit', engine: { folder: 'NoSuch' }, install: { steps: [{ run: ['definitely-not-a-program-xyz'] }] } }).card
+  const missing = Card.validateEngineCard({ ...base, id: 'nogit', engine: { detect: { files: ['run'] }, folder: 'NoSuch' }, install: { steps: [{ run: ['definitely-not-a-program-xyz'] }] } }).card
   r = await Inst.installCardEngine(missing, rootDir, hooks, { platform: 'linux' })
   check('a missing program is reported, not thrown', !r.ok && /not found/i.test(r.error), r.error)
 
   const ac = new AbortController()
-  const slow = Card.validateEngineCard({ ...base, id: 'slow', engine: { folder: 'Slow' }, install: { steps: [{ run: [node, '-e', 'setTimeout(()=>{}, 30000)'] }] } }).card
+  const slow = Card.validateEngineCard({ ...base, id: 'slow', engine: { detect: { files: ['run'] }, folder: 'Slow' }, install: { steps: [{ run: [node, '-e', 'setTimeout(()=>{}, 30000)'] }] } }).card
   const p = Inst.installCardEngine(slow, rootDir, { ...hooks, signal: ac.signal }, { platform: 'linux' })
   setTimeout(() => ac.abort(), 400)
   r = await p

@@ -1,25 +1,30 @@
-import React, { useMemo, useRef } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Box, Cpu, Database, GitBranch, Image as ImageIcon, Lock, Server, SlidersHorizontal, Wind, Wrench, Zap } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import CommandPreview, { type PreviewToken } from './CommandPreview'
 import type { CommandParam, Template } from '../../../shared/types'
 import { engineDef, type EngineId } from '../../../shared/engines'
-import { buildCardArgv, cardLauncherFile } from '../../../shared/engineCard'
-import type { CardBlock } from '../../../shared/cardLogic'
-import { applyPreset, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
+import { buildCardArgv, cardLauncherFile, cardReservedFlags, commonArgsOf } from '../../../shared/engineCard'
+import { blockBoundArgs, blockInCommon, type CardBlock } from '../../../shared/cardLogic'
+import { SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
+import { applyPreset, cardParamMap, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
 import { globalOverrideValues } from '../../../shared/cardGlobals'
-import { CUSTOM_ARGS_KEY } from '../../../shared/customArgs'
+import { CUSTOM_ARGS_KEY, importSupportedArgs } from '../../../shared/customArgs'
+import { buildParamSections } from '../../../shared/paramSections'
 import { resolveEngineBackend } from '../utils/engineBackends'
 import { markTemplateSavePending, markTemplateSaveDone } from '../utils/templateSync'
 import { activeServerOverrides, findPortConflict } from '../utils/templatePort'
 import { useCardContext } from '../hooks/useCardContext'
+import { useEngineFacts } from '../hooks/useEngineFacts'
 import { useVramBudget } from '../hooks/useVramBudget'
 import ServerParamsBlock from './ServerParamsBlock'
 import SegmentedToggle from './SegmentedToggle'
 import LayoutSections, { type LayoutSection } from './LayoutSections'
-import CardPresetBar from './CardPresetBar'
-import { Banner, ParamControl, ParamRow } from './paramParts'
+import CardPresetBar, { PresetRoleToggle } from './CardPresetBar'
+import { Banner, ParamControl, ParamRow, ParamSearchBox } from './paramParts'
+import CustomArgsEditor from './CustomArgsEditor'
+import { BLOCK_COMPONENTS } from './CardBlocks'
 
 // Parameter editor for engines defined by a card. Rows, rules, blocks and
 // presets all come from the card; the editor knows nothing else about the
@@ -55,7 +60,8 @@ export default function CardParamsEditor({
   engine, templateId, args, onChange, modelPathFallback, serverPortFallback, onServerPortChange,
   disabled: disabledProp, backendKey: backendKeyProp, headerPortalTarget, layoutEditing = false
 }: Props) {
-  const { updateCard, cards, backends, activeBackend, engineGlobals, baseUrlOverride, engineOverrides, modelDefaults, cpuInfo, ggufMetadata } = useStore()
+  const { paramViewMode, setParamViewMode } = useStore()
+  const { updateCard, cards, backends, activeBackend, engineGlobals, baseUrlOverride, engineOverrides, modelDefaults, cpuInfo, ggufMetadata, samplingPresets } = useStore()
   const card = templateId ? cards.find(c => c.template.id === templateId) : null
   const disabled = disabledProp || card?.status === 'running'
   const modelPath = modelPathFallback ?? card?.template.modelPath ?? ''
@@ -100,9 +106,10 @@ export default function CardParamsEditor({
   const overrideOn = serverOverrides.port !== null
   const effectivePort = serverOverrides.port ?? port
 
+  const engineFacts = useEngineFacts(engine, build)
   const ctx = useCardContext({
     engine, args, modelPath, templateName, port: effectivePort,
-    host: serverOverrides.host, apiKeySet: !!serverOverrides.apiKey
+    host: serverOverrides.host, apiKeySet: !!serverOverrides.apiKey, engineFacts
   })
   const meta = modelPath ? ggufMetadata[modelPath] : null
   const isMoe = !!meta?.isMoe || (meta?.expertCount || 0) > 0
@@ -113,6 +120,54 @@ export default function CardParamsEditor({
     : {}), [engineCard, engineOverrides, engine, modelDefaults, isMoe, cpuInfo, ctx])
   const resolved = useMemo(() => (engineCard ? resolveCard(engineCard, args, ctx, overrideArgs) : null), [engineCard, args, ctx, overrideArgs])
   const viewCtx = useMemo(() => ({ ...ctx, args: resolved?.args ?? args }), [ctx, resolved, args])
+
+  // A new Template starts on the card's Quick preset, as a new llama.cpp Template does, once the model is read (its kind
+  // and context set what Quick asks for). The sampling values the Template was seeded with do not count as values.
+  const quickPreset = engineCard?.params?.presets?.find(p => p.role === 'quick')
+  const samplingBlock = engineCard?.params?.blocks?.find(b => b.kind === 'sampling')
+  const samplingField = useMemo(() => new Map(Object.entries(samplingBlock?.map ?? {}).map(([field, arg]) => [arg as string, field])), [samplingBlock])
+  const hasValues = Object.keys(args).some(k => !k.startsWith('__') && !samplingField.has(k))
+  const seededQuick = useRef(false)
+  useEffect(() => {
+    if (seededQuick.current || disabled || !engineCard || !quickPreset) return
+    if (templateId || args.__lastPreset !== undefined || hasValues) { seededQuick.current = true; return }
+    if (!modelPath || ctx.model?.arch == null) return
+    seededQuick.current = true
+    commit(applyPreset(engineCard, quickPreset, args, ctx))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [disabled, engineCard, quickPreset, templateId, args.__lastPreset, hasValues, modelPath, ctx.model?.arch])
+
+  // The preset in use: the one the Template remembers, Quick for a new Template that has none yet.
+  const activePresetId: string | undefined = args.__lastPreset ?? (!templateId && !hasValues ? quickPreset?.id : undefined)
+  const activePreset = (engineCard?.params?.presets ?? []).find(p => p.id === activePresetId)
+  // What the preset in use gives an empty Template: a row that differs from it is marked, and can be put back.
+  let presetBaseline: Record<string, unknown> | null = null
+  if (activePreset && engineCard) { try { presetBaseline = applyPreset(engineCard, activePreset, {}, ctx) } catch { presetBaseline = null } }
+  const unsetV = (v: unknown) => v === undefined || v === null || v === '' || v === false
+  const samplingTarget = (field: string): unknown => {
+    const sel = (samplingPresets ?? []).find((p: any) => p.id === args[SAMPLING_PRESET_MARKER]) ?? (samplingPresets ?? []).find((p: any) => p.isStarred) ?? samplingPresets?.[0]
+    return sel?.values?.[field]
+  }
+  const baseOf = (cmd: CommandParam): unknown => {
+    const field = samplingField.get(cmd.arg)
+    if (field) return samplingTarget(field)
+    if (!presetBaseline) return undefined
+    return cmd.arg in presetBaseline ? presetBaseline[cmd.arg] : (cmd.default === -1 ? undefined : cmd.default)
+  }
+  function isChanged(cmd: CommandParam, val: unknown): boolean {
+    if (cmd.internal) return false
+    const field = samplingField.get(cmd.arg)
+    if (!field && !presetBaseline) return false
+    const base = baseOf(cmd)
+    // A sampling value is compared with the sampling preset only where there is one and the value is set.
+    if (field && (base === undefined || unsetV(val))) return false
+    if (unsetV(val) && unsetV(base)) return false
+    if (unsetV(val) !== unsetV(base)) return true
+    return String(val) !== String(base)
+  }
+  function resetRow(cmd: CommandParam) {
+    commit(setArgValue(cmd, args, cmd.arg, baseOf(cmd)))
+  }
 
   const preview = useMemo((): { tokens: PreviewToken[]; error?: string } => {
     if (!engineCard || !modelPath) return { tokens: [] }
@@ -138,23 +193,30 @@ export default function CardParamsEditor({
   const mem = engineCard?.memory
   const mapped = (field: keyof NonNullable<typeof mem>['map']) => (mem?.map[field] && resolved ? resolved.args[mem.map[field] as string] : undefined)
   const isGguf = /\.gguf$/i.test(modelPath)
+  // The per-layer embedding table (the n-gram table) is read from the file, not held with the weights.
+  const perLayerEmbdMB = Math.min(meta?.perLayerEmbdMB ?? 0, meta?.fileSizeMB ?? 0)
   const budget = useVramBudget({
-    modelPath, modelSizeMB: meta?.fileSizeMB ?? 0, maxLayers: meta?.blockCount ?? 0,
+    modelPath, modelSizeMB: (meta?.fileSizeMB ?? 0) - perLayerEmbdMB, maxLayers: meta?.blockCount ?? 0,
     contextSize: Number(mapped('contextLength')) || 0, mmprojEnabled: false, mmprojSizeMB: 0,
     kvQuantType: String(mapped('cacheTypeK') || 'f16'), kvQuantTypeV: mapped('cacheTypeV') ? String(mapped('cacheTypeV')) : undefined,
     ignoreCtxOverride: true
   })
+
+  const paramMap = useMemo(() => (engineCard ? cardParamMap(engineCard) : new Map<string, CommandParam>()), [engineCard])
+  // What the blocks show themselves is not listed a second time.
+  const blockArgs = useMemo(() => blockBoundArgs(engineCard?.params?.blocks), [engineCard])
 
   const renderRow = (cmd: CommandParam) => {
     if (!resolved) return null
     const view = paramView(cmd, viewCtx)
     const lock = resolved.locked.get(cmd.arg)
     const value = lock ? resolved.args[cmd.arg] : args[cmd.arg]
-    const inRowBlocks = (engineCard?.params?.blocks ?? []).filter(b => (b.at && typeof b.at === 'object' && b.at.after === cmd.arg) || (b.at === 'end' && lastArgOf(b.section) === cmd.arg))
+    const inRowBlocks = (engineCard?.params?.blocks ?? []).filter(b => !BLOCK_COMPONENTS[b.kind] && (b.at && typeof b.at === 'object' && b.at.after === cmd.arg) || (b.at === 'end' && lastArgOf(b.section) === cmd.arg))
     const warns = resolved.warnings.filter(w => w.at === cmd.arg)
     return (
       <React.Fragment key={cmd.arg}>
-        <ParamRow label={view.label} description={view.description} arg={cmd.arg} note={lock ? lock.reason : undefined}>
+        <ParamRow label={view.label} description={view.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${cmd.arg}`} note={lock ? lock.reason : undefined} hybrid={cmd.widget === 'slider'}
+          changed={!lock && isChanged(cmd, value)} onReset={!lock && isChanged(cmd, value) ? () => resetRow(cmd) : undefined} resetDisabled={disabled} resetTitle="Reset to this preset's value">
           <ParamControl cmd={cmd} view={view} value={value} disabled={disabled || !!lock || resolved.disabled.has(cmd.arg)} onChange={v => update(cmd, cmd.arg, v)} />
         </ParamRow>
         {warns.map((w, i) => <Banner key={i} tone={w.tone}>{w.text}</Banner>)}
@@ -172,6 +234,16 @@ export default function CardParamsEditor({
   function blockNode(b: CardBlock): React.ReactNode {
     const r = renderBlock(b, viewCtx)
     if (!r) return null
+    const Composite = BLOCK_COMPONENTS[b.kind]
+    if (Composite && engineCard && resolved) {
+      return (
+        <Composite
+          block={b} card={engineCard} params={paramMap} shown={resolved.args} args={args} ctx={viewCtx} disabled={disabled}
+          isDisabled={arg => !!resolved.locked.get(arg) || resolved.disabled.has(arg)}
+          update={update} commit={next => commit(next)} argsRef={argsRef} rowChanged={isChanged} rowReset={resetRow} renderField={renderRow} text={r.text}
+        />
+      )
+    }
     if (b.kind === 'banner') return <Banner tone={r.tone}>{r.text}</Banner>
     if (b.kind === 'stat') return <ParamRow label={b.label ?? ''}><span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{r.text}</span></ParamRow>
     if (b.kind === 'divider' || b.kind === 'group') return <div className="text-sm" style={{ color: 'var(--text-muted)', fontWeight: 600, margin: '8px 0 4px' }}>{b.label}</div>
@@ -183,7 +255,7 @@ export default function CardParamsEditor({
       const over = budget.freeVRAMMB > 0 && total > budget.freeVRAMMB
       return (
         <Banner tone={over ? 'warning' : 'info'}>
-          {b.label ? `${b.label}: ` : 'Estimated memory: '}{gb(total)} GB (weights {gb(budget.weightMB)}, KV cache {gb(budget.vramKV)}, buffers {gb(budget.computeBufferMB + budget.overheadMB)}) of {gb(budget.freeVRAMMB)} GB VRAM. Modelled on llama.cpp.
+          {b.label ? `${b.label}: ` : 'Estimated memory: '}{gb(total)} GB (weights {gb(budget.weightMB)}, KV cache {gb(budget.vramKV)}, buffers {gb(budget.computeBufferMB + budget.overheadMB)}) of {gb(budget.freeVRAMMB)} GB VRAM{perLayerEmbdMB > 0 ? `, plus ${gb(perLayerEmbdMB)} GB n-gram table read from disk` : ''}. Modelled on llama.cpp.
         </Banner>
       )
     }
@@ -207,12 +279,24 @@ export default function CardParamsEditor({
     />
   )
 
+  // Custom Arguments: the flags the card lists move into their own controls on import, the flags the launch
+  // gives Template values to are left out of the command, and the rest stay as typed.
+  const customArgsText = typeof args[CUSTOM_ARGS_KEY] === 'string' ? (args[CUSTOM_ARGS_KEY] as string) : ''
+  const customSchema = useMemo(() => engineCard ? { version: '1', categories: engineCard.params?.categories ?? [] } : null, [engineCard])
+  const customReserved = useMemo(() => engineCard ? cardReservedFlags(engineCard) : undefined, [engineCard])
+  function importCustomArgs() {
+    const res = importSupportedArgs(customArgsText, args, customSchema, true, customReserved)
+    if (res.imported.length === 0) return
+    const next = { ...res.args }
+    if (res.text === '') delete next[CUSTOM_ARGS_KEY]
+    else next[CUSTOM_ARGS_KEY] = res.text
+    commit(next)
+  }
   const customArgsBlock = (
-    <textarea
-      className="custom-args-input" rows={2} spellCheck={false} disabled={disabled}
-      placeholder="Flags the list above does not have, as typed on a command line"
-      value={String(args[CUSTOM_ARGS_KEY] ?? '')}
-      onChange={e => update(null, CUSTOM_ARGS_KEY, e.target.value)}
+    <CustomArgsEditor
+      value={customArgsText} schema={customSchema} disabled={disabled} onChange={v => update(null, CUSTOM_ARGS_KEY, v)} onImport={importCustomArgs}
+      reserved={customReserved}
+      reservedNote={customReserved && customReserved.size > 0 ? ` Flags marked in orange (${[...customReserved].join(', ')}) are set by the Template itself and left out of the command.` : undefined}
     />
   )
 
@@ -226,11 +310,18 @@ export default function CardParamsEditor({
     />
   )
 
+  // Common view: the parameters the card marks common (with none marked there is no such view).
+  const commonArgs = useMemo(() => (engineCard ? commonArgsOf(engineCard) : new Set<string>()), [engineCard])
+  const hasCommon = commonArgs.size > 0
+  const commonOnly = hasCommon && paramViewMode === 'common' && !layoutEditing
+
   const blocksFor = (section: string): { id: string; title: string; node: React.ReactNode }[] => {
     const out: { id: string; title: string; node: React.ReactNode }[] = []
     ;(engineCard?.params?.blocks ?? []).forEach(b => {
-      const at = b.at ?? 'start'
+      // A composite block takes the place of parameters the list hides, so "after" one of them has no row to follow.
+      const at = BLOCK_COMPONENTS[b.kind] && typeof b.at === 'object' ? 'start' : (b.at ?? 'start')
       if (at !== 'start' || (b.section ?? firstCategory) !== section) return
+      if (commonOnly && BLOCK_COMPONENTS[b.kind] && !blockInCommon(b, commonArgs)) return
       const node = blockNode(b)
       if (node) out.push({ id: `card:${b.id}`, title: b.label ?? b.id, node })
     })
@@ -240,14 +331,18 @@ export default function CardParamsEditor({
     return out
   }
 
-  const visibleCategories = (engineCard?.params?.categories || [])
-    .map(cat => ({ ...cat, commands: cat.commands.filter(c => !SERVER_ARGS.includes(c.arg)) }))
-    .filter(cat => cat.commands.length > 0)
+  // Sections as the card groups them (params.sections; left out, one per category), minus the rows it hides.
+  const [searchQuery, setSearchQuery] = useState('')
+  const query = layoutEditing ? '' : searchQuery.trim().toLowerCase()
+  const visibleSections = buildParamSections(
+    (engineCard?.params?.categories || []).map(cat => ({ ...cat, commands: cat.commands.filter(c => !SERVER_ARGS.includes(c.arg)) })),
+    { query: '', full: true, common: commonArgs, sections: engineCard?.params?.sections, hidden: engineCard?.params?.hidden }
+  ).filter(sec => sec.rows.length > 0 || (engineCard?.params?.blocks ?? []).some(b => (b.section ?? firstCategory) === sec.key))
   const layoutSections: LayoutSection<CommandParam>[] = [
     { key: 'card-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }], hideTitle: true },
-    ...visibleCategories.map(cat => ({ key: cat.name, title: cat.name, icon: CATEGORY_ICONS[cat.icon] ?? CATEGORY_ICONS.Sliders, rows: cat.commands, blocks: blocksFor(cat.name) })),
+    ...visibleSections.map(sec => ({ key: sec.key, title: sec.title, icon: CATEGORY_ICONS[sec.icon] ?? CATEGORY_ICONS.Sliders, rows: sec.rows, blocks: blocksFor(sec.key).filter(b => !query || b.title.toLowerCase().includes(query)) })),
     ...(engineCard?.checkpoints ? [{ key: 'card-checkpoints', title: 'KV Cache Checkpoints', icon: CATEGORY_ICONS.Database, rows: [] as CommandParam[], blocks: [{ id: 'checkpoints', title: 'KV Cache Checkpoints', node: checkpointBlock }] }] : []),
-    { key: 'card-custom-args', title: 'Custom Arguments', icon: CATEGORY_ICONS.Wrench, rows: [], blocks: [{ id: 'custom-args', title: 'Custom Arguments', node: customArgsBlock }] }
+    { key: 'card-custom-args', title: 'Custom Arguments', icon: CATEGORY_ICONS.Wrench, hideTitle: true, rows: [], blocks: [{ id: 'custom-args', title: 'Custom Arguments', node: customArgsBlock }] }
   ]
 
   const header = disabled && card?.status === 'running' ? (
@@ -259,26 +354,45 @@ export default function CardParamsEditor({
 
   const launcher = engineCard ? cardLauncherFile(engineCard, /win/i.test(navigator.platform) ? 'win32' : 'linux') : null
   const presets = engineCard?.params?.presets ?? []
+  const hiddenRows = useMemo(() => {
+    const out = new Set<string>([...(resolved?.hidden ?? []), ...blockArgs])
+    for (const cat of engineCard?.params?.categories ?? []) for (const c of cat.commands) {
+      if (commonOnly && !commonArgs.has(c.arg)) out.add(c.arg)
+      if (query && ![c.label, c.arg, c.short ?? ''].some(t => t.toLowerCase().includes(query))) out.add(c.arg)
+    }
+    return out
+  }, [resolved, blockArgs, commonOnly, commonArgs, engineCard, query])
   const topWarnings = (resolved?.warnings ?? []).filter(w => !w.at)
   return (
     <div>
       {headerPortalTarget ? createPortal(header, headerPortalTarget) : header}
       {def.missing && (
         <div className="cpu-info-banner" style={{ color: 'var(--warning)' }}>
-          The engine card for "{engine}" is not loaded, so this Template cannot start. Add the card in Settings &gt; Engine Cards, or pick another engine for the Template.
+          The engine card for "{engine}" is not loaded, so this Template cannot start. Add the card in Settings &gt; Engines &gt; Engine Cards, or pick another engine for the Template.
         </div>
       )}
       {!def.missing && !build && (
         <div className="cpu-info-banner" style={{ color: 'var(--warning)' }}>
-          {def.label} is not installed. Put the engine in the "{engineCard?.engine.folder}" folder inside the engines folder (Settings &gt; Engine Cards &gt; Open engine folder).
+          {def.label} is not installed. Put the engine in the "{engineCard?.engine.folder}" folder inside the engines folder (Settings &gt; Engines &gt; Engine Cards &gt; Open engine folder).
         </div>
       )}
       {presets.length > 0 && engineCard && (
-        <CardPresetBar presets={presets} active={args.__lastPreset} disabled={disabled} onApply={p => commit(applyPreset(engineCard, p, args, ctx))} />
+        <PresetRoleToggle presets={presets} active={activePresetId} disabled={disabled} onApply={p => commit(applyPreset(engineCard, p, args, ctx))} />
+      )}
+      {hasCommon && !layoutEditing && (
+        <SegmentedToggle
+          label="Parameters:" disabled={disabled} value={paramViewMode}
+          options={[{ value: 'common', label: 'Common' }, { value: 'full', label: 'Full' }]}
+          onChange={v => setParamViewMode(v as 'common' | 'full')}
+        />
+      )}
+      {presets.some(p => !p.role) && engineCard && (
+        <CardPresetBar presets={presets.filter(p => !p.role)} active={activePresetId} disabled={disabled} onApply={p => commit(applyPreset(engineCard, p, args, ctx))} />
       )}
       {topWarnings.map((w, i) => <Banner key={i} tone={w.tone}>{w.text}</Banner>)}
       {(resolved?.missing ?? []).map(m => <Banner key={m.arg} tone="warning">{m.message}</Banner>)}
-      <LayoutSections engine={engine} sections={layoutSections} editing={layoutEditing} hiddenRows={resolved?.hidden ?? new Set<string>()} renderRow={renderRow} />
+      <ParamSearchBox value={searchQuery} onChange={setSearchQuery} disabled={layoutEditing} />
+      <LayoutSections engine={engine} sections={layoutSections} editing={layoutEditing} hiddenRows={hiddenRows} renderRow={renderRow} />
       {preview.error && <div className="cpu-info-banner" style={{ color: 'var(--warning)' }}>{preview.error}</div>}
       {preview.tokens.length > 0 && <CommandPreview program={launcher ?? 'launcher'} tokens={preview.tokens} />}
     </div>

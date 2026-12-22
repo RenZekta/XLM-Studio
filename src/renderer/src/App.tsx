@@ -19,6 +19,7 @@ import { phrases } from './utils/phrases'
 import { useTheme } from './hooks/useTheme'
 import type { Template } from '../../shared/types'
 import { engineOf } from '../../shared/engines'
+import { restoreGlobalBackend } from './utils/engineBackends'
 import { loadEngineCards } from './utils/engineCards'
 
 export default function App() {
@@ -57,6 +58,21 @@ export default function App() {
     setTrackerResult,
     setGgufMetadataBulk, setGgufMetadata, setMetadataExtraction, clearMetadataExtraction
   } = useStore()
+
+  // The Harnesses page opens with what it shows already read: the look for installed harnesses runs
+  // here, in the background, at launch and again whenever the main process says they changed.
+  useEffect(() => {
+    let newest = 0
+    const load = async () => {
+      const mine = ++newest
+      try {
+        const next = await window.api.getHarnessState()
+        if (mine === newest) useStore.getState().setHarnessState(next)
+      } catch { /* main process not ready; the page asks again when opened */ }
+    }
+    void load()
+    window.api.onHarnessesChanged(() => { void load() })
+  }, [])
 
   useEffect(() => {
     async function init() {
@@ -100,20 +116,13 @@ export default function App() {
           let initialBackend = llamaBackends[0]
           try {
             const persisted = await window.api.getGlobalBackend()
-            if (persisted) {
-              // backendKey+version alone is no longer a unique identity: with
-              // multi-backend-type support, the SAME fork+version can exist
-              // under several type folders at once (e.g. vulkan AND rocm
-              // builds of "b10269-1.6.0"), so without also matching
-              // backendType this could silently restore the wrong variant
-              // whenever it happened to sort earlier in the list.
-              const match = llamaBackends.find(b =>
-                b.backendKey === persisted.backendKey &&
-                b.name === persisted.backendVersion &&
-                (b.backendType ?? null) === (persisted.backendType ?? null)
-              )
-              if (match) initialBackend = match
-            }
+            // Match on repo, type and version (the same fork+version can exist
+            // under several type folders at once, e.g. vulkan AND rocm builds
+            // of one release, so type must be part of the identity); when the
+            // selected build is gone, as after every update, follow the
+            // selection to the newest build of the same repo and type.
+            const match = restoreGlobalBackend(persisted, llamaBackends)
+            if (match) initialBackend = match
           } catch {}
           // Keep settings.globalBackend in sync even when nothing was
           // persisted yet (fresh install, or the persisted backend is gone)
@@ -137,6 +146,15 @@ export default function App() {
             expanded: false
           }))
         )
+        // A Main Template autostarted at launch (or an MCP-triggered start) can
+        // broadcast model-started before this window existed or subscribed, so
+        // the event alone is not enough: mark the cards the processes are
+        // already running for.
+        try {
+          for (const r of await window.api.getRunningTemplates()) {
+            useStore.getState().setCardStatus(r.id, 'running', r.pid, r.port)
+          }
+        } catch {}
         useStore.getState().setTemplateFolders(await window.api.listTemplateFolders())
       } catch (e) {
         console.error('Init error:', e)

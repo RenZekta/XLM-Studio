@@ -10,11 +10,16 @@ export const EXPR_MAX_LENGTH = 500
 export const EXPR_MAX_NODES = 200
 const MAX_DEPTH = 32
 
-export const EXPR_ROOTS = ['args', 'system', 'model', 'overrides', 'template'] as const
+export const EXPR_ROOTS = ['args', 'system', 'model', 'overrides', 'template', 'engine'] as const
 export const EXPR_FUNCTIONS = [
   'min', 'max', 'round', 'floor', 'ceil', 'abs', 'clamp', 'len', 'has', 'isSet', 'arg',
-  'contains', 'startsWith', 'endsWith', 'lower', 'upper', 'coalesce'
+  'contains', 'startsWith', 'endsWith', 'lower', 'upper', 'coalesce', 'join'
 ] as const
+// Functions the app supplies: they read what only the app knows (the engine's fork, the thread
+// override, the memory estimator). Their values come from `ctx.app`; a context without them (a launch
+// built in the main process, a card checker) gets null, so a preset value that uses one is skipped there.
+export const EXPR_APP_FUNCTIONS = ['recommendedThreads', 'kvQuantK', 'kvQuantV', 'vramOverheadMB', 'ramOverheadMB', 'fitContext', 'engineFamily'] as const
+export type ExprAppFunction = typeof EXPR_APP_FUNCTIONS[number]
 
 export type Ast =
   | { t: 'num'; v: number }
@@ -172,7 +177,7 @@ class Parser {
       if (t.v === 'true' || t.v === 'false') return this.node({ t: 'bool', v: t.v === 'true' })
       if (t.v === 'null') return this.node({ t: 'null' })
       if (this.isOp('(')) {
-        if (!(EXPR_FUNCTIONS as readonly string[]).includes(t.v)) throw new ParseError(`unknown function "${t.v}" (use ${EXPR_FUNCTIONS.join(', ')})`, t.at)
+        if (!(EXPR_FUNCTIONS as readonly string[]).includes(t.v) && !(EXPR_APP_FUNCTIONS as readonly string[]).includes(t.v)) throw new ParseError(`unknown function "${t.v}" (use ${[...EXPR_FUNCTIONS, ...EXPR_APP_FUNCTIONS].join(', ')})`, t.at)
         this.pos++
         const args: Ast[] = []
         if (!this.isOp(')')) {
@@ -264,12 +269,17 @@ function callFn(name: string, a: unknown[], ctx: CardContext): unknown {
     case 'contains':
       if (typeof a[0] === 'string' && typeof a[1] === 'string') return a[0].includes(a[1])
       return Array.isArray(a[0]) ? a[0].some(x => x === a[1]) : false
+    // join(list, ", "): the items of a list as one text (a banner that names them); null for anything but a list.
+    case 'join': return Array.isArray(a[0]) ? a[0].map(x => String(x)).join(typeof a[1] === 'string' ? a[1] : ', ') : null
     case 'startsWith': return typeof a[0] === 'string' && typeof a[1] === 'string' ? a[0].startsWith(a[1]) : false
     case 'endsWith': return typeof a[0] === 'string' && typeof a[1] === 'string' ? a[0].endsWith(a[1]) : false
     case 'lower': return typeof a[0] === 'string' ? a[0].toLowerCase() : null
     case 'upper': return typeof a[0] === 'string' ? a[0].toUpperCase() : null
     case 'coalesce': return a.find(x => x !== null && x !== undefined && x !== '') ?? null
-    default: return null
+    default: {
+      const fn = (EXPR_APP_FUNCTIONS as readonly string[]).includes(name) ? ctx.app?.[name as ExprAppFunction] : undefined
+      return fn ? fn(...a) ?? null : null
+    }
   }
 }
 

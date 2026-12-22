@@ -72,6 +72,22 @@ const part = C.partitionImportedArgs({ '--ctx-size': 1, '--weird': true, '--host
 check('unknown flags routed to custom', eq(Object.keys(part.custom), ['--weird']) && eq(Object.keys(part.known), ['--ctx-size', '--host']))
 check('append formats one flag per line', C.appendCustomArgs('--a 1', { '--b': 'x y', '--c': true }) === '--a 1\n--b "x y"\n--c')
 
+// Strata: the flags it has controls for are supported (importable), the ones the launch writes itself are reserved.
+{
+  const S = bundle('src/shared/strata.ts', 'strata')
+  const card = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf8'))
+  const sschema = { version: '1', categories: card.params.categories }
+  const reserved = S.strataReservedFor(sschema)
+  const typed = '--kv q4_0 --family qwen4-35b-a3b --foo bar --port 1 --setup --host 0.0.0.0'
+  const kinds = Object.fromEntries(C.classifyCustomArgs(typed, sschema, reserved).map(e => [e.flag, e.kind]))
+  check('strata: flags with controls are supported, the app\'s own are reserved, the rest custom',
+    kinds['--kv'] === 'supported' && kinds['--family'] === 'supported' && kinds['--host'] === 'supported' && kinds['--port'] === 'reserved' && kinds['--setup'] === 'reserved' && kinds['--foo'] === 'custom', JSON.stringify(kinds))
+  check('strata: the llama.cpp reserved set would hide the variant flag the card lists', C.classifyCustomArgs('--model UD-Q4_K_XL', sschema).find(e => e.flag === '--model').kind === 'reserved' && C.classifyCustomArgs('--model UD-Q4_K_XL', sschema, reserved).find(e => e.flag === '--model').kind === 'supported')
+  const imp = C.importSupportedArgs(typed, { '--context': 8192 }, sschema, true, reserved)
+  check('strata: import moves the supported flags into the args and leaves the custom and reserved ones in the box',
+    imp.args['--kv'] === 'q4_0' && imp.args['--family'] === 'qwen4-35b-a3b' && imp.args['--host'] === '0.0.0.0' && imp.args['--context'] === 8192 && imp.text === '--foo bar --port 1 --setup', JSON.stringify({ a: imp.args, t: imp.text }))
+}
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed')
 process.exit(failed ? 1 : 0)

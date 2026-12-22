@@ -62,8 +62,8 @@ check('Strata clears both on switching off and back at native', !has(syncYarnAut
 
 // Both editors and the MCP edit use it, and the old inline writes are gone
 const read = f => fs.readFileSync(path.join(root, f), 'utf8')
-const llama = read('src/renderer/src/components/CmdParamsEditor.tsx')
-const strata = read('src/renderer/src/components/EngineParamsEditor.tsx')
+const llama = read('src/renderer/src/hooks/useCmdEditor.tsx')
+const strata = read('src/renderer/src/hooks/useStrataEditor.ts')
 const mcp = read('src/main/mcpControl.ts')
 check('the llama.cpp editor, the Strata editor and MCP all go through syncYarnAuto', /syncYarnAuto\(argsRef\.current/.test(llama) && /syncYarnAuto\(cur/.test(strata) && /syncYarnAuto\(newArgs/.test(mcp))
 check('no editor writes the YaRN flags itself any more', !/'--rope-scaling': 'yarn'/.test(llama) && !/next\['--rope-scaling'\] = 'yarn'/.test(strata))

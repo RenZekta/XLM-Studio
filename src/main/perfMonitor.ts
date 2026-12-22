@@ -27,6 +27,8 @@ import * as http from 'http'
 import { BrowserWindow, ipcMain, dialog } from 'electron'
 import { engineDef, type EngineId } from '../shared/engines'
 import { parseStrataMetrics, parseStrataLogLine } from './strataMetrics'
+import { syncAresMetrics, type AresSyncState } from '../shared/aresMetrics'
+import { basaltToLlamaMetrics } from '../shared/basaltMetrics'
 
 export interface PerfGenPoint { ts: number; contextTokens: number; genTps: number }
 export interface PerfPrefillPoint { ts: number; promptSize: number; promptTps: number; cached: boolean }
@@ -63,6 +65,8 @@ const active = new Map<string, {
   engine: EngineId
   apiKey?: string
   timer: NodeJS.Timeout
+  // Where the poll-to-poll translation of Ares's metrics stands (shared/aresMetrics.ts).
+  ares: AresSyncState | null
   // Last raw counters read from /metrics, for delta computation.
   lastPromptTokens: number
   lastPromptSeconds: number
@@ -112,7 +116,7 @@ function pruneHistory() {
   saveIndex(index)
 }
 
-function parsePrometheusMetrics(text: string): Record<string, number> {
+export function parsePrometheusMetrics(text: string): Record<string, number> {
   const out: Record<string, number> = {}
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
@@ -171,8 +175,11 @@ function poll(templateId: string) {
     const stillActive = active.get(templateId)
     if (!stillActive) return  // stopped mid-flight
     if (!m) {
-      // A server that is not up yet refuses connections; that only matters once it says it is ready.
-      if (problem && problem !== stillActive.problem && (isServerReady(templateId) || !problem.startsWith('unreachable'))) {
+      // Engines answer 503 on their routes while they load (llama.cpp from bind
+      // time to model loaded, Strata's front end while its engine downloads), so
+      // an answer read from the port before the server says ready says nothing
+      // about Monitoring; only a problem seen after that mark is the user's.
+      if (problem && problem !== stillActive.problem && isServerReady(templateId)) {
         stillActive.problem = problem
         onNote?.(templateId, stillActive.session.templateNameSnapshot,
           `Monitoring: /metrics on port ${stillActive.port} ${problem}.${stillActive.engine === 'strata' ? ` Speeds are read from this log instead.${problem.includes('401') ? ' Strata also enforces an API key saved in its own config or in STRATA_API_KEY: put the same key in the Template.' : ''}` : ''}`)
@@ -181,10 +188,19 @@ function poll(templateId: string) {
     }
     stillActive.problem = null
 
-    const promptTokens = m['llamacpp:prompt_tokens_total'] ?? stillActive.lastPromptTokens
-    const promptSeconds = m['llamacpp:prompt_seconds_total'] ?? stillActive.lastPromptSeconds
-    const predTokens = m['llamacpp:tokens_predicted_total'] ?? stillActive.lastPredTokens
-    const predSeconds = m['llamacpp:tokens_predicted_seconds_total'] ?? stillActive.lastPredSeconds
+    // An engine that serves its own names is read through its translation into llama.cpp's.
+    let counters = m
+    if (engineDef(stillActive.engine).card?.launch.metrics?.format === 'ares') {
+      const synced = syncAresMetrics(m, stillActive.ares)
+      stillActive.ares = synced.state
+      counters = synced.metrics
+    } else if (engineDef(stillActive.engine).card?.launch.metrics?.format === 'basalt') {
+      counters = basaltToLlamaMetrics(m)
+    }
+    const promptTokens = counters['llamacpp:prompt_tokens_total'] ?? stillActive.lastPromptTokens
+    const promptSeconds = counters['llamacpp:prompt_seconds_total'] ?? stillActive.lastPromptSeconds
+    const predTokens = counters['llamacpp:tokens_predicted_total'] ?? stillActive.lastPredTokens
+    const predSeconds = counters['llamacpp:tokens_predicted_seconds_total'] ?? stillActive.lastPredSeconds
     const now = Date.now()
 
     // Generation-speed data point: fires whenever new tokens were predicted
@@ -276,7 +292,7 @@ export function initPerfMonitor(appRoot: string, opts: {
 export function startTracking(templateId: string, port: number, templateName: string, engine: EngineId = 'llama.cpp', apiKey?: string) {
   // A card engine is polled only when its card says it serves metrics.
   const cardMetrics = engineDef(engine).card?.launch.metrics
-  if (engineDef(engine).card && cardMetrics?.format !== 'prometheus') return
+  if (engineDef(engine).card && cardMetrics?.format !== 'prometheus' && cardMetrics?.format !== 'ares' && cardMetrics?.format !== 'basalt') return
   if (active.has(templateId)) stopTracking(templateId)  // shouldn't happen, but stay safe
   const session: PerfSessionData = {
     id: randomUUID(),
@@ -289,7 +305,7 @@ export function startTracking(templateId: string, port: number, templateName: st
   }
   const timer = setInterval(() => poll(templateId), POLL_INTERVAL_MS)
   active.set(templateId, {
-    session, port, engine, apiKey, timer,
+    session, port, engine, apiKey, timer, ares: null,
     lastPromptTokens: 0, lastPromptSeconds: 0, lastPredTokens: 0, lastPredSeconds: 0,
     coldThroughputSamples: [], polling: false, httpPoints: 0, problem: null, logPrompt: null
   })

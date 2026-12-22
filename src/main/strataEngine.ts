@@ -9,7 +9,8 @@ import https from 'https'
 import type { EngineId, InstallKind } from '../shared/engines'
 import type { StrataDataSettings } from '../shared/types'
 import { cleanPathArg } from '../shared/strata'
-import { GIT_ENGINE_MARKERS, looksLikeStrataClone, strataSourceDir } from './strataLayout'
+import { looksLikeStrataClone, strataSourceDir } from './strataLayout'
+import { cardRepoDetect, detectionMet, type EngineCard } from '../shared/engineCard'
 
 export { GIT_ENGINE_MARKERS, looksLikeStrataClone, strataSourceDir } from './strataLayout'
 
@@ -275,15 +276,23 @@ function urlExists(url: string): Promise<boolean> {
   })
 }
 
-// Clone-installed engines are recognised by their files, not their names, so
-// forks that rename the project are still found. Anything else is left to the
-// release-asset detection the caller already has.
-export async function probeGitEngine(slug: string, branch = 'HEAD'): Promise<{ engine: EngineId; kind: InstallKind } | null> {
+// A repository is recognised by its files, not its name, so forks that rename the
+// project are still found: each engine card says which files identify its engine
+// (engine.detect). Null when no card's files are all there, or when GitHub cannot be
+// reached; the caller refuses what it cannot place, because an entry for an engine the
+// app has no card for could never be installed or started.
+export async function probeRepoEngine(
+  slug: string, branch = 'HEAD', cards: Array<Pick<EngineCard, 'id' | 'engine'>>
+): Promise<{ engine: EngineId; kind: InstallKind } | null> {
   if (!githubCloneUrl(slug)) return null
-  // The same markers local discovery uses, at the root (older layout) or in terminal/.
-  for (const prefix of ['', 'terminal/']) {
-    const checks = await Promise.all(GIT_ENGINE_MARKERS.map(m => urlExists(`https://raw.githubusercontent.com/${slug}/${branch}/${prefix}${m}`)))
-    if (checks.every(Boolean)) return { engine: 'strata', kind: 'git' }
+  for (const card of cards) {
+    const d = cardRepoDetect(card)
+    for (const root of d.roots) {
+      const prefix = root ? `${root.replace(/\/+$/, '')}/` : ''
+      if (await detectionMet(d.files, p => urlExists(`https://raw.githubusercontent.com/${slug}/${branch}/${prefix}${p}`))) {
+        return { engine: card.id, kind: card.id === 'llama.cpp' ? 'release' : 'git' }
+      }
+    }
   }
   return null
 }

@@ -40,6 +40,19 @@ export function ladderUpTo(max: number, steps: number[] = CONTEXT_POWER_OF_TWO_S
   return ladder
 }
 
+// The stops of a slider that moves along the 2x ladder. 0 is a value of its own (an engine reads it as
+// "the model's own" or "left to the engine"), so a slider whose minimum allows it has 0 as its first stop.
+export function ladderStops(max: number, steps: number[] = CONTEXT_POWER_OF_TWO_STEPS, min = 0): number[] {
+  const ladder = ladderUpTo(max, steps, min)
+  return min <= 0 ? [0, ...ladder.filter(s => s > 0)] : ladder
+}
+
+// A number typed in the field while the 2x ladder is on goes to the nearest stop, except 0, which is no
+// stop to snap to but a value of its own.
+export function snapTypedContext(value: number, steps: number[] = CONTEXT_POWER_OF_TWO_STEPS): number {
+  return value === 0 ? 0 : snapToNearestPowerOfTwo(value, steps)
+}
+
 // Snap an arbitrary context value to the nearest step on the 2x ladder.
 export function snapToNearestPowerOfTwo(value: number, steps: number[] = CONTEXT_POWER_OF_TWO_STEPS): number {
   let closest = steps[0]

@@ -8,7 +8,8 @@ import { existsSync, mkdirSync } from 'fs'
 import { dirname, join } from 'path'
 import type { EngineCard } from '../shared/engineCard'
 import { run, BuildFailed, type RunHooks } from './runLogged'
-import { cloneGitEngineFrom, githubCloneUrl } from './strataEngine'
+import { cloneGitEngineFrom, githubCloneUrl, gitVersionLabel, readHeadCommit } from './strataEngine'
+import { writeInstallMarker } from './installMarker'
 
 const PLATFORM = { win32: 'windows', darwin: 'macos', linux: 'linux' } as const
 
@@ -23,7 +24,7 @@ export async function installCardEngine(
   hooks: RunHooks,
   // `folder` and `source` are those of the tracker entry being installed: a
   // branch or fork of the engine lives in a folder and repository of its own.
-  opts: { cloneUrl?: string; platform?: string; folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string } } = {}
+  opts: { cloneUrl?: string; platform?: string; folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string }; env?: Record<string, string> } = {}
 ): Promise<InstallResult> {
   const source = opts.source ?? card.source
   if (!source && !card.install) return { ok: false, error: `${card.label} has no source or install steps in its card.` }
@@ -70,10 +71,11 @@ export async function installCardEngine(
       const [cmd, ...rest] = step.run.map(t => t.replace(/\{engineDir\}/g, dest))
       hooks.log(`Step ${i + 1}: ${step.run.join(' ')}`, true)
       const shell = (opts.platform ?? process.platform) === 'win32' && NEEDS_SHELL.has(cmd.toLowerCase())
-      const code = await run(cmd, rest, hooks, { cwd: dest, shell, heartbeat: { everyMs: 30000 } })
+      const code = await run(cmd, rest, hooks, { cwd: dest, shell, heartbeat: { everyMs: 30000 }, env: opts.env })
       if (code === null) return { ok: false, error: 'Cancelled' }
       if (code !== 0) return { ok: false, error: `Step ${i + 1} (${cmd}) failed with exit code ${code}. See the log for details.` }
     }
+    if (existsSync(join(dest, '.git'))) await writeInstallMarker(dest, { via: 'clone', repo: source?.repo, version: await gitVersionLabel(dest), commit: readHeadCommit(dest) })
     hooks.log(`${card.label} is ready.`, true)
     return { ok: true, path: dest }
   } catch (err) {

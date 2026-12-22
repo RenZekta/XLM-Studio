@@ -8,41 +8,36 @@
 // mirroring the dependency-injection pattern perfMonitor.ts already uses for
 // startTracking/stopTracking.
 import { buildQuickEngineBaseline, SAMPLING_KEYS, SAMPLING_PRESET_MARKER, seedSamplingArgsFromPreset } from '../shared/presetBaselines'
-import { COMMON_PARAM_FLAGS } from '../shared/commonParams'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens, classifyCustomArgs, importSupportedArgs } from '../shared/customArgs'
 import { applyNgramModifierToggle, getNgramModifierState, NGRAM_MAP_K4V_FLAGS, NGRAM_MOD_FLAGS } from '../shared/specToggles'
-import type { Template, CheckpointMode, CommandsSchema } from '../shared/types'
-import { applyMmprojOffloadFlag, MMPROJ_OFFLOAD_MODE_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
+import { DEFAULT_BENCHMARK_PROMPTS, BENCHMARK_PROMPT_COUNT_MAX, buildBenchmarkPrompt, refineCharsPerToken, describeGeneratedPrompt, clampPromptTokens, CHARS_PER_TOKEN } from '../shared/benchmarkPrompt'
+import type { Template, CheckpointMode, CommandsSchema, BenchmarkRecord } from '../shared/types'
+import { applyMmprojOffloadFlag, MMPROJ_OFFLOAD_MODE_KEY, MMPROJ_PINNED_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
 import { applySpecDraftKvDefaults } from '../shared/specDraftKv'
 import { resolvePinned } from '../shared/backendPin'
 import { engineOf, engineDef, type EngineId } from '../shared/engines'
 import { syncYarnAuto } from '../shared/yarnAuto'
 import { applyPreset } from '../shared/cardRules'
+import { modelNameOfPath } from '../shared/ggufShards'
+import type { CardSkillMachine, CardSkillSources } from './cardSkill'
+import { listLogSources, logSourceKind, sourceInCategory, takeLines, formatLogLine, type LogCategory, type LogLine } from '../shared/logSources'
+import { defaultContextFor } from '../shared/cardGlobals'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { applyCardChange, cardCatalog, findPreset } from './cardTools'
 import { engineCardOf } from './engineCards'
-import { buildStrataArgv, buildStrataQuickBaseline, strataInfoFor, strataIsCommon, strataLaunchSource } from '../shared/strata'
+import { cardReservedFlags, commonArgsOf, validateEngineCard } from '../shared/engineCard'
+import { cardWarnings, formatCardReport } from '../shared/cardReport'
+import { SPEC_TIER_DEFS, type SpecTierDef } from '../shared/specTiers'
+import { buildStrataArgv, buildStrataQuickBaseline, strataInfoFor, strataLaunchSource, strataReservedFor } from '../shared/strata'
 
-// Speculative-decoding tier table — mirrors src/main/ipc.ts's own
-// SPEC_TIER_DEFS/classifySidecarFilename (and CmdParamsEditor.tsx's
-// identical copy). Duplicated here rather than imported: mcpControl.ts
-// intentionally never imports from ipc.ts directly (see ControlDeps above)
-// since ipc.ts -> mcpServer.ts -> mcpControl.ts already forms one edge of
-// the dependency graph, and importing back from here to ipc.ts would make
-// it circular. Kept in sync manually — the tier numbers, methods, and
-// flags are a stable, rarely-changing reference table.
-type SpecMethod = 'off' | 'native-mtp' | 'draft-model' | 'eagle3' | 'dspark2' | 'dflash2' | 'lilicorr'
-interface SpecTierDef { tier: number; method: SpecMethod; label: string; flag: string | null; draftMax: number; draftMin: number; draftPMin: number }
-const SPEC_TIER_DEFS: SpecTierDef[] = [
-  { tier: 0, method: 'off', label: 'Off', flag: null, draftMax: 0, draftMin: 0, draftPMin: 0 },
-  { tier: 1, method: 'native-mtp', label: 'Native MTP', flag: 'draft-mtp', draftMax: 3, draftMin: 0, draftPMin: 0.75 },
-  { tier: 2, method: 'draft-model', label: 'Draft Model', flag: 'draft-simple', draftMax: 5, draftMin: 0, draftPMin: 0.00 },
-  { tier: 3, method: 'eagle3', label: 'EAGLE3', flag: 'draft-eagle3', draftMax: 4, draftMin: 0, draftPMin: 0.50 },
-  { tier: 4, method: 'dspark2', label: 'DSpark2', flag: 'draft-dspark', draftMax: 6, draftMin: 0, draftPMin: 0.75 },
-  { tier: 5, method: 'dflash2', label: 'DFlash2', flag: 'draft-dflash', draftMax: 5, draftMin: 0, draftPMin: 0.80 },
-  // Needs a build with the draft-lilicorr type (llama.cpp b12377 and later); builds and forks without it run a LiliCorr draft as DFlash2.
-  { tier: 6, method: 'lilicorr', label: 'LiliCorr', flag: 'draft-lilicorr', draftMax: 7, draftMin: 0, draftPMin: 0 }
-]
+// The flags the Custom Arguments of a Template leave out because the launch gives them values itself: Strata's
+// list, a card engine's from its launch, llama.cpp's (the default) otherwise.
+function customReservedFor(t: Template, schema: CommandsSchema | null): ReadonlySet<string> | undefined {
+  const engine = engineOf(t)
+  if (engine === 'strata') return strataReservedFor(schema)
+  const card = engineCardOf(engine)
+  return card && !card.native ? cardReservedFlags(card) : undefined
+}
 
 export interface ControlDeps {
   loadSettings: () => Promise<any>
@@ -67,8 +62,25 @@ export interface ControlDeps {
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => Promise<{ success: boolean; error?: string }>
   isRunning: (templateId: string) => { running: boolean; port?: number }
   getOverridePort: () => Promise<number | null>
+  // The material for writing an engine card (see cardSkill.ts readCardGuide).
+  readCardGuide: (example?: string) => Promise<Record<string, unknown>>
+  // Where the card material for the skill comes from and the folders of this machine.
+  cardMaterial: () => Promise<{ sources: CardSkillSources; machine: CardSkillMachine }>
   getSessionSpeeds: (templateId: string) => { firstTps: number | null; avgTps: number | null }
+  // Every line the Logs view has received, in arrival order.
+  readLogs: () => LogLine[]
+  // The `engine` tool: what it does to engines (see toolEngine).
+  engineOps: {
+    install: (link: string, opts: { type?: string; mode?: 'releases-download' | 'build'; withTools?: boolean; folder?: string }) => Promise<EngineOpResult>
+    remove: (engine: string, scope: 'tracker' | 'disk' | 'both') => Promise<EngineOpResult>
+    setMode: (engine: string, mode: 'releases-download' | 'build') => Promise<EngineOpResult>
+    setTracking: (buildId: string, tracked: boolean) => Promise<EngineOpResult>
+  }
+  // The `folder` tool: the models or engines folders, by path.
+  folderOps: (kind: 'models' | 'engines', action: 'list' | 'add' | 'delete' | 'star', path?: string) => Promise<{ success: boolean; error?: string; folders: string[]; main: string; message?: string }>
 }
+
+export interface EngineOpResult { success: boolean; error?: string; message: string }
 
 let deps: ControlDeps | null = null
 export function initControlLayer(d: ControlDeps) {
@@ -338,10 +350,11 @@ function newId(): string {
 // Large models can legitimately take minutes to load, hence the generous
 // default timeout; this only prolongs the tool call, it never blocks the
 // rest of the app.
-async function waitForServerReady(port: number, timeoutMs = 10 * 60 * 1000, pollMs = 500): Promise<{ ready: boolean; waitedMs: number }> {
+async function waitForServerReady(port: number, timeoutMs = 10 * 60 * 1000, pollMs = 500, signal?: AbortSignal): Promise<{ ready: boolean; waitedMs: number }> {
   const http = await import('http')
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
+    if (signal?.aborted) return { ready: false, waitedMs: Date.now() - started }
     const ok = await new Promise<boolean>(resolve => {
       const req = http.get({ hostname: '127.0.0.1', port, path: '/health', timeout: 2000 }, res => {
         res.resume()
@@ -466,16 +479,25 @@ export async function toolInfoModels() {
   }
 }
 
-export async function toolInfoBackends() {
+export async function toolInfoEngines() {
   const backends = await D().listBackends()
   return {
+    // Every installed build of every engine. `engine` is what list-engine-parameters takes.
     backends: backends.map((b: any) => ({
+      engine: engineOf(b),
       backendKey: b.backendKey,
+      backendType: b.backendType ?? null,
       version: b.version,
       displayName: b.displayName,
       path: b.path,
       exe: b.exe,
-      external: b.external
+      external: b.external,
+      // id is what the engine tool's track action takes. tracked: installed by the app and kept up to
+      // date by the Engine Tracker; false for an engine placed by hand or taken out of its care.
+      id: b.id,
+      tracked: !!b.tracked,
+      versionLabel: b.versionLabel ?? b.version,
+      old: !!b.old
     }))
   }
 }
@@ -523,7 +545,7 @@ export async function toolTemplateDuplicate(args: { template: string; copies: nu
   return { template: t.name, copiesCreated: created }
 }
 
-export async function toolTemplateCreate(args: { name: string; model: string; backend?: string; backendType?: string | null }) {
+export async function toolTemplateCreate(args: { name?: string; model: string; backend?: string; backendType?: string | null }) {
   const models = await D().listModels()
   const allModels = models.flatMap((g: any) => g.models.map((m: any) => ({ ...m, folder: g.folder })))
   const model = allModels.find((m: any) => m.name === args.model || m.path === args.model)
@@ -534,7 +556,7 @@ export async function toolTemplateCreate(args: { name: string; model: string; ba
     const backends = await D().listBackends()
     const settings = await D().loadSettings()
     explicitBackend = matchExplicitBackend(backends, args.backend, args.backendType, settings.globalBackend)
-    if (!explicitBackend) throw new ToolError(`No backend matching "${args.backend}". Use info-backends to list installed backends.`)
+    if (!explicitBackend) throw new ToolError(`No backend matching "${args.backend}". Use info-engines to list installed engines.`)
   }
   // Resolve the EFFECTIVE backend now (explicit arg, else the persisted
   // Global Backend, else newest-installed) and pin it directly onto the
@@ -568,7 +590,7 @@ export async function toolTemplateCreate(args: { name: string; model: string; ba
 
   const template: Record<string, any> = {
     id: newId(),
-    name: args.name,
+    name: args.name?.trim() || modelNameOfPath(model.path) || 'Unnamed',
     modelPath: model.path,
     backendKey: backend.backendKey,
     backendVersion: backend.name,
@@ -599,6 +621,7 @@ async function cardContextFor(t: Template, args: Record<string, unknown>): Promi
     system: buildSystemContext(process.platform, ram, vram, cpu),
     model: buildModelContext(t.modelPath || '', meta),
     args,
+    overrides: { ...emptyCardContext(process.platform).overrides, defaultContext: defaultContextFor((await D().loadSettings().catch(() => null))?.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
     template: { name: t.name, port: t.serverPort || 8080 }
   }
 }
@@ -636,7 +659,7 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
         if (k === 'backendVersion') { patch.backendVersion = v; backendKeyOrVersionChanged = true; continue }
         // Lets a caller pin the EXACT variant (e.g. "vulkan" vs "rocm")
         // alongside backend/backendVersion in the same call, straight from
-        // info-backends' own backendType field. An empty string or null
+        // info-engines' own backendType field. An empty string or null
         // clears it back to "no specific type" (ambiguous/legacy match).
         if (k === 'backendType' || k === 'type') {
           patch.backendType = (v === '' || v === null || v === undefined) ? null : String(v)
@@ -689,6 +712,7 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
           newArgs['__mmproj_enabled'] = on
           if (!on) {
             delete newArgs['--mmproj']
+            delete newArgs[MMPROJ_PINNED_KEY]
           } else {
             // An accompanying "mmprojPath" in the SAME call wins outright;
             // otherwise keep whatever's already set, or fall back to the
@@ -697,6 +721,7 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
             const explicitPath = args.changes['mmprojPath'] ?? args.changes['mmproj-path'] ?? args.changes['mmprojpath']
             if (explicitPath !== undefined) {
               newArgs['--mmproj'] = explicitPath
+              if (explicitPath) newArgs[MMPROJ_PINNED_KEY] = true
             } else if (!newArgs['--mmproj']) {
               const detected = await findDetectedMmproj(t)
               newArgs['--mmproj'] = detected ? detected.path : ''
@@ -709,6 +734,7 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
           // call (harmless to redo). Given alone, a manual path implies
           // "on" -- there'd be no point setting one otherwise.
           newArgs['--mmproj'] = v
+          if (v) newArgs[MMPROJ_PINNED_KEY] = true
           newArgs['__mmproj_manual'] = true
           newArgs['__mmproj_enabled'] = true
           continue
@@ -805,6 +831,10 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
         const flag = byLabel || byShort || (k.startsWith('--') || k.startsWith('__') ? k : `--${k}`)
         newArgs[flag] = v
       }
+      // A name that was the old model's follows the new one.
+      if (!('name' in args.changes) && patch.modelPath !== t.modelPath && t.name === modelNameOfPath(t.modelPath || '')) {
+        patch.name = modelNameOfPath(String(patch.modelPath)) || t.name
+      }
       if (backendKeyOrVersionChanged && !backendTypeExplicit) {
         // backend/backendVersion changed but this call didn't also say
         // which type -- carrying over the OLD type would be wrong (it
@@ -834,7 +864,8 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
       }
       if (customArgsInput !== undefined) {
         const schema = await getCommandsSchemaFor({ ...t, ...patch } as Template)
-        const probe = importSupportedArgs(customArgsInput, newArgs, schema, true)
+        const reserved = customReservedFor({ ...t, ...patch } as Template, schema)
+        const probe = importSupportedArgs(customArgsInput, newArgs, schema, true, reserved)
         if (probe.conflicts.length > 0 && overwriteSupported === undefined) {
           const list = probe.conflicts.map(c => `${c.key}: stored ${JSON.stringify(c.current)}, custom-args has ${JSON.stringify(c.incoming)}`).join('; ')
           throw new NeedsDecision(
@@ -843,7 +874,7 @@ export async function toolTemplateEdit(args: { templates: string[]; changes: Rec
             { conflicts: probe.conflicts, options: { overwriteSupported: [true, false] } }
           )
         }
-        const res = overwriteSupported === undefined ? probe : importSupportedArgs(customArgsInput, newArgs, schema, overwriteSupported)
+        const res = overwriteSupported === undefined ? probe : importSupportedArgs(customArgsInput, newArgs, schema, overwriteSupported, reserved)
         newArgs = res.args
         if (res.text === '') delete newArgs[CUSTOM_ARGS_KEY]
         else newArgs[CUSTOM_ARGS_KEY] = res.text
@@ -927,8 +958,10 @@ export async function toolApplyParametersPreset(args: { preset: string | number;
     if (preset === 'full-auto') engineArgs = { __lastPreset: 'fullauto' }
     else {
       let contextLength: number | undefined
-      try { contextLength = (await D().getGgufMetadata(t.modelPath || ''))?.contextLength } catch {}
-      engineArgs = { ...buildStrataQuickBaseline({ contextLength }), __lastPreset: 'quick' }
+      let moe = false
+      try { const m = await D().getGgufMetadata(t.modelPath || ''); contextLength = m?.contextLength; moe = !!m?.isMoe || (m?.expertCount || 0) > 0 } catch {}
+      const defaultContext = defaultContextFor((await D().loadSettings().catch(() => null))?.modelDefaults, moe, contextLength)
+      engineArgs = { ...buildStrataQuickBaseline({ contextLength, defaultContext }), __lastPreset: 'quick' }
     }
     const enginePatch = { ...t, args: engineArgs, updatedAt: new Date().toISOString() }
     delete (enginePatch as any)._file
@@ -1119,33 +1152,38 @@ async function paramsView(t: Template, view: 'common' | 'full') {
   const args = t.args || {}
   const viewCard = engineCardOf(engineOf(t))
   if (viewCard) {
-    // A card engine has no Common/Full split: every parameter that is set,
-    // with the card's label and type.
-    const info = new Map(cardCatalog().find(c => c.id === viewCard.id)?.parameters.map(p => [p.arg, p]))
+    // A card engine has a Common view when the card marks parameters `common`; with none marked,
+    // Common and Full are the same list. Either way these are the Template's stored values.
+    const entry = cardCatalog().find(c => c.id === viewCard.id)
+    const info = new Map(entry?.parameters.map(p => [p.arg, p]))
+    const commonArgs = commonArgsOf(viewCard)
+    const hasCommon = commonArgs.size > 0
+    const narrowed = view === 'common' && hasCommon
+    const stored = Object.entries(args).filter(([k]) => !k.startsWith('__') && (!narrowed || commonArgs.has(k)))
     return {
       template: t.name, view, engine: viewCard.id,
-      parameters: Object.entries(args).filter(([k]) => !k.startsWith('__')).map(([flag, value]) => ({
-        flag, label: info.get(flag)?.label ?? flag, value, type: info.get(flag)?.type ?? null, options: info.get(flag)?.options
+      parameters: stored.map(([flag, value]) => ({
+        flag, label: info.get(flag)?.label ?? flag, value, type: info.get(flag)?.type ?? null, options: info.get(flag)?.options,
+        common: commonArgs.has(flag),
+        ...(info.get(flag)?.internal ? { internal: true } : {})
       })),
       toggles: [],
-      note: 'Stored values of this engine card Template. Use list-engine-parameters for every parameter the card offers and display-preview for the launch command.'
+      note: (narrowed
+        ? 'Stored values of this engine card Template, only the parameters the card marks common. Use display-parameters-full for every stored value'
+        : hasCommon
+          ? 'Stored values of this engine card Template, all of them (common ones carry "common": true)'
+          : 'Stored values of this engine card Template. This card marks no parameter as common, so Common and Full are the same list')
+        + '. "internal" values are switches the card keeps for its interface and never sends. Use list-engine-parameters for every parameter the card offers and display-preview for the launch command.'
     }
   }
   let entries = Object.entries(args).filter(([k]) => !k.startsWith('__'))
-  // "Common" returns the same curated flag subset the UI's Common
-  // Parameters view shows (COMMON_PARAM_FLAGS, shared with
-  // CmdParamsEditor.tsx, or strataIsCommon for Strata) — only flags actually SET on the template AND in
-  // that curated set. "Full" returns every parameter that's actually set,
-  // with nothing filtered out.
+  // "Common" returns the parameters the engine's card marks common (the editor's Common view), only those
+  // actually set on the Template. "Full" returns every parameter that is set. Without a schema or with none
+  // marked, the two views are the same list.
   if (view === 'common') {
-    if (engineOf(t) === 'strata') {
-      const schema = await getCommandsSchemaFor(t)
-      const common = new Set<string>()
-      for (const cat of schema?.categories || []) for (const c of cat.commands) if (strataIsCommon(c.arg, cat.name)) common.add(c.arg)
-      entries = entries.filter(([k]) => common.has(k))
-    } else {
-      entries = entries.filter(([k]) => COMMON_PARAM_FLAGS.has(k))
-    }
+    const schema = await getCommandsSchemaFor(t)
+    const common = new Set((schema?.categories ?? []).flatMap(cat => cat.commands.filter(c => c.common).map(c => c.arg)))
+    if (common.size > 0) entries = entries.filter(([k]) => common.has(k))
   }
   const { flagToParam } = await getSchemaLookup(t)
   const customText = typeof args[CUSTOM_ARGS_KEY] === 'string' ? (args[CUSTOM_ARGS_KEY] as string) : ''
@@ -1162,7 +1200,7 @@ async function paramsView(t: Template, view: 'common' | 'full') {
   // Shown in both views whenever set, like any other parameter.
   if (customText.trim()) {
     const schema = await getCommandsSchemaFor(t)
-    const classified = classifyCustomArgs(customText, schema)
+    const classified = classifyCustomArgs(customText, schema, customReservedFor(t, schema))
     parameters.push({
       flag: 'custom-args',
       label: 'Custom Arguments',
@@ -1287,12 +1325,6 @@ export async function toolDisplayTs(args: { template: string }) {
 // benchmark
 // ---------------------------------------------------------------------------
 
-const DEFAULT_BENCHMARK_PROMPTS = [
-  'Hi',
-  'Describe the most beautiful scenery you can imagine',
-  'Create an svg painting that matches your description'
-]
-
 // Streams the completion (stream: true) and times the FIRST chunk that
 // actually carries generated content — not just the first HTTP byte, which
 // under stream:false (the previous implementation) arrives only once the
@@ -1303,7 +1335,7 @@ const DEFAULT_BENCHMARK_PROMPTS = [
 // from our own chunk-arrival timestamps; we fall back to counting content
 // chunks and using our own elapsed time only when a server/fork doesn't
 // include them.
-async function postChatPrompt(port: number, prompt: string, timeoutMs = 120000): Promise<{ ttftMs: number; totalMs: number; tokensPredicted: number; genTps: number }> {
+async function postChatPrompt(port: number, prompt: string, timeoutMs = 120000, maxTokens?: number, signal?: AbortSignal): Promise<{ ttftMs: number; totalMs: number; tokensPredicted: number; genTps: number; promptTokens?: number; promptTps?: number }> {
   const http = await import('http')
   // llama-server tears down the TCP connection once a streamed (SSE)
   // response finishes. Node's default agent keeps connections alive (Node
@@ -1317,7 +1349,7 @@ async function postChatPrompt(port: number, prompt: string, timeoutMs = 120000):
   let lastTimings: any = null
   let lastUsage: any = null
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({ messages: [{ role: 'user', content: prompt }], stream: true, stream_options: { include_usage: true } })
+    const body = JSON.stringify({ messages: [{ role: 'user', content: prompt }], stream: true, stream_options: { include_usage: true }, ...(maxTokens ? { max_tokens: maxTokens } : {}) })
     const req = http.request({
       hostname: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
@@ -1362,23 +1394,65 @@ async function postChatPrompt(port: number, prompt: string, timeoutMs = 120000):
         const tokensPredicted = lastTimings?.predicted_n ?? lastUsage?.completion_tokens ?? contentChunkCount
         const predictedMs = lastTimings?.predicted_ms ?? Math.max(1, totalMs - ttftMs)
         const genTps = predictedMs > 0 ? Math.round((tokensPredicted / (predictedMs / 1000)) * 100) / 100 : 0
-        resolve({ ttftMs, totalMs, tokensPredicted, genTps })
+        // What the server read, so a generated prompt's real size and reading speed are known.
+        const promptTokens = lastTimings?.prompt_n ?? lastUsage?.prompt_tokens
+        const promptTps = typeof lastTimings?.prompt_per_second === 'number' ? Math.round(lastTimings.prompt_per_second * 100) / 100 : undefined
+        resolve({ ttftMs, totalMs, tokensPredicted, genTps, ...(typeof promptTokens === 'number' ? { promptTokens } : {}), ...(promptTps !== undefined ? { promptTps } : {}) })
       })
       res.on('error', reject)
     })
     req.on('error', reject)
     req.on('timeout', () => { req.destroy(); reject(new Error('Prompt timed out')) })
+    // Cancelling ends the request at once; the server is stopped by the caller.
+    const onAbort = (): void => { req.destroy(); reject(new Error(CANCELLED)) }
+    if (signal?.aborted) { onAbort(); return }
+    signal?.addEventListener('abort', onAbort, { once: true })
     req.write(body)
     req.end()
   })
 }
 
+const CANCELLED = 'Cancelled'
+
+// The number of tokens llama-server counts in a text, or null when the server has no /tokenize.
+async function countTokens(port: number, text: string): Promise<number | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/tokenize`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: text, add_special: false }),
+      signal: AbortSignal.timeout(60000)
+    })
+    if (!res.ok) return null
+    const json: any = await res.json()
+    return Array.isArray(json?.tokens) ? json.tokens.length : null
+  } catch { return null }
+}
+
+// A prompt of `tokens` tokens: sized by the usual ratio, then corrected against the
+// server's own count (a couple of tries; the estimate is kept when there is no /tokenize).
+async function generatedPrompt(port: number, tokens: number, seed: number): Promise<string> {
+  let ratio = CHARS_PER_TOKEN
+  let prompt = buildBenchmarkPrompt(tokens, seed, ratio)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const measured = await countTokens(port, prompt)
+    if (measured === null || Math.abs(measured - tokens) <= Math.max(3, tokens * 0.01)) break
+    ratio = refineCharsPerToken(prompt, measured)
+    prompt = buildBenchmarkPrompt(tokens, seed, ratio)
+  }
+  return prompt
+}
+
 // Stops the target, starts it, runs the prompts, stops it, restarts the
 // caller. The caller always comes home on every exit path — see the
 // try/finally below.
-export async function toolBenchmark(args: { template: string; prompts?: string[]; callerTemplateId?: string | null }) {
+export async function toolBenchmark(args: { template: string; prompts?: string[]; promptTokens?: number; callerTemplateId?: string | null; signal?: AbortSignal }) {
   const target = findTemplate(args.template)
-  const prompts = (args.prompts && args.prompts.length > 0) ? args.prompts : DEFAULT_BENCHMARK_PROMPTS
+  // With a size given, prompts are made of that many tokens instead: as many as the caller's
+  // own prompts (or the usual three), each different so none is served from the cache.
+  const promptTokens = clampPromptTokens(args.promptTokens)
+  const typed = (args.prompts ?? []).map(p => String(p)).filter(p => p.trim().length > 0).slice(0, BENCHMARK_PROMPT_COUNT_MAX)
+  const prompts: string[] = promptTokens
+    ? Array.from({ length: Math.max(1, typed.length || DEFAULT_BENCHMARK_PROMPTS.length) }, (_, i) => describeGeneratedPrompt(promptTokens, i))
+    : (typed.length > 0 ? typed : [...DEFAULT_BENCHMARK_PROMPTS])
   const callerId = args.callerTemplateId || null
   const callerTemplate = callerId ? D().listTemplates().find(t => t.id === callerId) : null
   // The target itself already being the thing that's running IS the
@@ -1410,8 +1484,9 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     }
   }
   const blockerWasRunning = blocker ? D().isRunning(blocker.id) : null
-  const results: { prompt: string; kind: 'cold' | 'warm'; ttftMs: number; totalMs: number; tokensPredicted: number; genTps: number }[] = []
+  const results: BenchmarkRecord['results'] = []
   let error: string | null = null
+  let cancelled = false
 
   try {
     // Stop whatever's occupying the target's port (frees it — needed
@@ -1432,14 +1507,19 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     // Wait for the target to actually finish loading before the first
     // prompt — a fixed delay isn't enough for larger models, and sending a
     // prompt too early just hits llama-server's 503 "Loading model".
-    const readiness = await waitForServerReady(started.port)
+    const readiness = await waitForServerReady(started.port, undefined, undefined, args.signal)
+    if (args.signal?.aborted) throw new Error(CANCELLED)
     if (!readiness.ready) throw new Error(`Target did not become ready within the timeout (waited ${Math.round(readiness.waitedMs / 1000)}s)`)
     for (let i = 0; i < prompts.length; i++) {
-      const r = await postChatPrompt(started.port, prompts[i])
+      if (args.signal?.aborted) throw new Error(CANCELLED)
+      // A generated prompt is built now, against the running server; its history entry names its size.
+      const text = promptTokens ? await generatedPrompt(started.port, promptTokens, i) : prompts[i]
+      const r = await postChatPrompt(started.port, text, promptTokens ? 30 * 60 * 1000 : 120000, promptTokens ? 128 : undefined, args.signal)
       results.push({ prompt: prompts[i], kind: i === 0 ? 'cold' : 'warm', ...r })
     }
   } catch (err: any) {
-    error = err?.message || String(err)
+    if (args.signal?.aborted || err?.message === CANCELLED) cancelled = true
+    else error = err?.message || String(err)
   } finally {
     try { await D().stopModel(target.id, { skipCheckpoint: true }) } catch {}
     // Restore exactly whichever thing was actually running before this
@@ -1479,10 +1559,12 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
 
   // Save this run into the Template's benchmark history (newest first,
   // trimmed to settings.mcp.maxBenchmarkHistory) — even on a partial/failed
-  // run, so a caller can see what went wrong later via display-benchmark.
+  // run, so a caller can see what went wrong later via benchmark history.
   // The tag is the run's own ISO timestamp: sortable, unique in practice,
-  // and directly usable as a lookup key by display-benchmark's `tag` param.
+  // and directly usable as a lookup key by the benchmark tool's `tag` param.
+  // A cancelled run is not kept: it measured nothing complete.
   try {
+    if (cancelled) throw new Error(CANCELLED)
     const settings = await D().loadSettings()
     const maxHistory = settings.mcp?.maxBenchmarkHistory ?? 5
     const freshTarget = D().listTemplates().find(x => x.id === target.id)
@@ -1508,12 +1590,13 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     measurementConditions: 'Fresh empty slot, no prompt cache — real-load speeds under a populated KV cache will be lower.',
     callerRestartNote: selfBenchmark ? "Caller and target were the same template — the restart wiped the caller's own KV cache; its next request will re-encode the prompt from scratch." : undefined,
     results,
-    error
+    error,
+    ...(cancelled ? { cancelled: true } : {})
   }
 }
 
 // Deep-ish equality for a Template's args dict: every key present on either
-// side must exist on both with the same value. Used by display-benchmark to
+// side must exist on both with the same value. Used by the benchmark history to
 // decide "same launch parameters" vs listing what changed.
 function argsEqual(a: Record<string, any>, b: Record<string, any>): boolean {
   const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})])
@@ -1523,23 +1606,33 @@ function argsEqual(a: Record<string, any>, b: Record<string, any>): boolean {
   return true
 }
 
-export async function toolDisplayBenchmark(args: { template: string; mode: 'diff' | 'full'; amount?: number; tag?: string | string[] }) {
+// "3" and "last 3" are the newest three runs, "first 3" the oldest three; "last" and "first" alone
+// are one run.
+function parseHistorySelection(value: unknown): { from: 'newest' | 'oldest'; amount: number } {
+  const m = /^\s*(last|first)?\s*(\d+)?\s*$/i.exec(String(value === true ? 'last' : value))
+  const amount = m?.[2] ? parseInt(m[2], 10) : 1
+  if (!m || (!m[1] && !m[2]) || amount < 1) throw new ToolError('"history" must be a number n (the last n runs), "last n" or "first n" (the oldest n); with no number, one run.')
+  return { from: m[1]?.toLowerCase() === 'first' ? 'oldest' : 'newest', amount }
+}
+
+export async function toolBenchmarkOrHistory(args: { template: string; prompts?: string[]; promptTokens?: number; history?: number | string | boolean; mode?: 'diff' | 'full'; tag?: string | string[] }) {
+  if (args.history === undefined && args.tag === undefined) return toolBenchmark(args)
   const t = findTemplate(args.template)
+  const mode = args.mode === undefined ? 'diff' : args.mode
+  if (mode !== 'diff' && mode !== 'full') throw new ToolError('"mode" must be "diff" or "full".')
+  // History is stored newest first.
   const history = t.benchmarkHistory || []
-  if (history.length === 0) return { template: t.name, benchmarks: [], note: 'No benchmark history yet — run benchmark first.' }
+  if (history.length === 0) return { template: t.name, benchmarks: [], note: 'No benchmark history yet. Call benchmark without "history" to run one.' }
 
   let selected: typeof history
   if (args.tag) {
     const tags = Array.isArray(args.tag) ? args.tag : [args.tag]
     selected = history.filter(r => tags.includes(r.tag))
   } else {
-    // "If amount of last benchmarks to display isn't stated in request,
-    // output only the last one." History is already stored newest-first.
-    const amount = (typeof args.amount === 'number' && args.amount > 0) ? Math.floor(args.amount) : 1
-    selected = history.slice(0, amount)
+    const { from, amount } = parseHistorySelection(args.history)
+    selected = from === 'newest' ? history.slice(0, amount) : history.slice(-amount)
   }
-  // Newest to oldest whenever more than one is returned (history is already
-  // stored newest-first, but tag lookups can come back out of that order).
+  // Newest to oldest whenever more than one is returned.
   selected = [...selected].sort((a, b) => b.ranAt - a.ranAt)
 
   const currentArgs = t.args || {}
@@ -1548,11 +1641,11 @@ export async function toolDisplayBenchmark(args: { template: string; mode: 'diff
     let parameters: string | Record<string, any>
     if (same) {
       parameters = 'same launch parameters'
-    } else if (args.mode === 'full') {
+    } else if (mode === 'full') {
       parameters = record.paramsSnapshot || {}
     } else {
       // diff: only the keys that differ, showing the SNAPSHOT's value (what
-      // the Template was actually launched with for this benchmark) —
+      // the Template was actually launched with for this benchmark) --
       // present-on-one-side-only counts as a difference too.
       const diff: Record<string, any> = {}
       const keys = new Set([...Object.keys(record.paramsSnapshot || {}), ...Object.keys(currentArgs)])
@@ -1573,7 +1666,72 @@ export async function toolDisplayBenchmark(args: { template: string; mode: 'diff
     }
   })
 
-  return { template: t.name, mode: args.mode, benchmarks: entries }
+  return { template: t.name, mode, benchmarks: entries }
+}
+
+// ---------------------------------------------------------------------------
+// logs
+// ---------------------------------------------------------------------------
+
+const LOG_ACTIONS = ['list', 'read'] as const
+const LOG_CATEGORIES = ['engines', 'harnesses'] as const
+const LOG_LINES_DEFAULT = 200
+const LOG_LINES_MAX = 5000
+
+export async function toolLogs(args: { action: string; category?: string; source?: string; lines?: number | string; from?: string }) {
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!(LOG_ACTIONS as readonly string[]).includes(action)) throw new ToolError(`"action" must be one of: ${LOG_ACTIONS.join(', ')}.`)
+  const wantedCategory = args.category === undefined || args.category === '' ? undefined : String(args.category).trim().toLowerCase()
+  if (wantedCategory !== undefined && !(LOG_CATEGORIES as readonly string[]).includes(wantedCategory)) throw new ToolError(`"category" must be one of: ${LOG_CATEGORIES.join(', ')}.`)
+  const category = wantedCategory as LogCategory | undefined
+
+  const all = D().readLogs()
+  const running = D().listTemplates().filter(t => D().isRunning(t.id).running).map(t => ({ id: t.id, name: t.name }))
+  // The same list the Logs view's source menu has.
+  const listed = listLogSources(all, running).filter(s => !category || sourceInCategory(s, category))
+  const countOf = (id: string): number => all.reduce((n, l) => n + (l.id === id ? 1 : 0), 0)
+
+  if (action === 'list') return { sources: listed.map(s => ({ id: s.id, name: s.name, kind: s.kind, lines: countOf(s.id) })) }
+
+  const from = args.from === undefined || args.from === '' ? 'end' : String(args.from).trim().toLowerCase()
+  if (from !== 'end' && from !== 'beginning') throw new ToolError('"from" must be "end" or "beginning".')
+  let n = LOG_LINES_DEFAULT
+  if (args.lines !== undefined && args.lines !== '') {
+    n = Math.floor(Number(args.lines))
+    if (!Number.isFinite(n) || n < 1) throw new ToolError('"lines" must be a positive number.')
+    n = Math.min(n, LOG_LINES_MAX)
+  }
+  const text = (lines: LogLine[], withName: boolean): string => lines.map(l => formatLogLine({ ...l, line: l.line.replace(/[\r\n]+$/, '') }, withName)).join('\n')
+
+  if (args.source !== undefined && String(args.source).trim() !== '') {
+    const wanted = String(args.source).trim().toLowerCase()
+    // Any source that has logged can be read, a stopped model's included.
+    const known = new Map<string, string>()
+    for (const l of all) if (!known.has(l.id)) known.set(l.id, l.name)
+    const byId = [...known].filter(([id]) => id.toLowerCase() === wanted)
+    const hits = byId.length ? byId : [...known].filter(([, name]) => name.toLowerCase() === wanted)
+    if (hits.length !== 1) {
+      const choices = (hits.length ? hits : [...known]).map(([id, name]) => `${id} (${name})`).join('; ')
+      throw new ToolError(hits.length ? `"${args.source}" matches more than one source; pass the id of one: ${choices}` : `No log source "${args.source}". Sources with logs (id, name): ${choices || 'none'}.`)
+    }
+    const [id, name] = hits[0]
+    const mine = all.filter(l => l.id === id)
+    const picked = takeLines(mine, n, from)
+    return { view: 'source', source: { id, name, kind: logSourceKind(id) }, from, totalLines: mine.length, returned: picked.length, log: text(picked, false) }
+  }
+
+  if (category) {
+    // Each source's lines together, rather than mixed in the order they arrived; "lines" counts per source.
+    const sources = listed.map(s => {
+      const mine = all.filter(l => l.id === s.id)
+      const picked = takeLines(mine, n, from)
+      return { id: s.id, name: s.name, totalLines: mine.length, returned: picked.length, log: text(picked, false) }
+    })
+    return { view: category, from, sources }
+  }
+
+  const picked = takeLines(all, n, from)
+  return { view: 'everything', from, totalLines: all.length, returned: picked.length, log: text(picked, true) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1629,12 +1787,46 @@ export async function toolSwitchTemplate(args: { steps: { action: 'start' | 'sto
 // generated SKILL.md, so the two are always in sync.
 // ---------------------------------------------------------------------------
 
-export async function toolListEngineParameters(args: { engine?: string }) {
+export async function cardMaterialForSkill() {
+  return D().cardMaterial()
+}
+
+export async function toolEngineCardGuide(args: { example?: string }) {
+  const r = await D().readCardGuide(args.example)
+  if (typeof r.error === 'string') throw new ToolError(r.error)
+  return r
+}
+
+// The checker's validation without the program-help comparison, which needs a built engine.
+export async function toolEngineCardCheck(args: { card: unknown }) {
+  let raw: unknown = args.card
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch (err) { throw new ToolError(`The card is not valid JSON: ${(err as Error).message}`) }
+  }
+  const v = validateEngineCard(raw)
+  v.warnings = cardWarnings(v)
+  return {
+    valid: !!(v.card || v.fork),
+    kind: v.fork ? 'fork' : 'engine',
+    errors: v.errors,
+    warnings: v.warnings,
+    report: formatCardReport(v, process.platform)
+  }
+}
+
+export async function toolListEngineParameters(args: { engine?: string; view?: string }) {
   const all = cardCatalog()
   if (!args.engine) return { engines: all.map(c => ({ id: c.id, label: c.label, kind: c.kind, parameterCount: c.parameters.length, presets: c.presets.map(p => p.name) })), note: 'Pass "engine" with an id to list its parameters.' }
   const hit = all.find(c => c.id.toLowerCase() === String(args.engine).toLowerCase() || c.label.toLowerCase() === String(args.engine).toLowerCase())
   if (!hit) throw new ToolError(`No engine card "${args.engine}". Loaded: ${all.map(c => c.id).join(', ') || 'none'}.`)
-  return hit
+  const view = args.view === undefined ? 'full' : String(args.view).toLowerCase()
+  if (view !== 'common' && view !== 'full') throw new ToolError('"view" must be "common" or "full".')
+  const withView = (note: string, parameters = hit.parameters) => ({ ...hit, view, parameters, note })
+  if (view === 'common') {
+    if (!hit.hasCommonView) return withView('This engine marks no parameter as common, so this is the full list.')
+    return withView('Only the parameters marked "common": true, the ones the app\'s Common view shows. Ask for view "full" (or omit it) for every parameter.', hit.parameters.filter(p => p.common))
+  }
+  return withView(hit.hasCommonView ? 'Every parameter; the common ones carry "common": true. Ask for view "common" for just those.' : 'Every parameter. This engine marks none as common.')
 }
 
 export interface ToolDef {
@@ -1644,6 +1836,68 @@ export interface ToolDef {
   // schema for the MCP SDK and the usage text in SKILL.md.
   params: { name: string; type: string; required: boolean; description: string }[]
   handler: (args: any) => Promise<any>
+}
+
+
+// ---------------------------------------------------------------------------
+// engine, folder
+// ---------------------------------------------------------------------------
+
+// An installed engine named by its id, its display name, or "<backend key> <version>" (info-engines
+// lists all three); several matches are listed so the caller can pass the id.
+async function findInstalledEngine(wanted: string): Promise<{ id: string }> {
+  const w = wanted.trim().toLowerCase()
+  const builds: any[] = await D().listBackends()
+  const exact = builds.filter(b => b.id === wanted.trim())
+  const hits = exact.length ? exact : builds.filter(b => [b.displayName, `${b.backendKey} ${b.version}`, `${b.backendKey} ${b.versionLabel ?? b.version}`, b.name].some((v: string | undefined) => v?.toLowerCase() === w))
+  if (hits.length === 1) return hits[0]
+  const list = (hits.length ? hits : builds).map(b => `${b.id} (${b.displayName})`).join('; ')
+  throw new ToolError(hits.length ? `"${wanted}" matches more than one installed engine; pass the id of one: ${list}` : `No installed engine matches "${wanted}". Installed (id, name): ${list || 'none'}.`)
+}
+
+const ENGINE_ACTIONS = ['install', 'remove', 'mode', 'track'] as const
+const ENGINE_TRACK_STATES = ['tracked', 'manual'] as const
+const ENGINE_REMOVE_SCOPES = ['tracker', 'disk', 'both'] as const
+const ENGINE_MODES = ['releases-download', 'build'] as const
+
+export async function toolEngine(args: { action: string; engine: string; from?: string; mode?: string; type?: string; withTools?: boolean | string; state?: string; folder?: string }) {
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!(ENGINE_ACTIONS as readonly string[]).includes(action)) throw new ToolError(`"action" must be one of: ${ENGINE_ACTIONS.join(', ')}.`)
+  const engine = String(args.engine ?? '').trim()
+  if (!engine) throw new ToolError('"engine" is required: a GitHub link or owner/repo for install, a tracked engine\'s name or repo for remove and mode.')
+  const wantedMode = args.mode === undefined || args.mode === '' ? undefined : String(args.mode).trim().toLowerCase()
+  if (wantedMode !== undefined && !(ENGINE_MODES as readonly string[]).includes(wantedMode)) throw new ToolError(`"mode" must be one of: ${ENGINE_MODES.join(', ')}.`)
+  let result: EngineOpResult
+  if (action === 'install') {
+    result = await D().engineOps.install(engine, { type: args.type?.trim() || undefined, mode: wantedMode as 'releases-download' | 'build' | undefined, withTools: args.withTools === true || args.withTools === 'true', folder: args.folder?.trim() || undefined })
+  } else if (action === 'remove') {
+    const from = String(args.from ?? '').trim().toLowerCase()
+    if (!(ENGINE_REMOVE_SCOPES as readonly string[]).includes(from)) throw new ToolError(`"from" is required for remove, one of: ${ENGINE_REMOVE_SCOPES.join(', ')} (tracker: stop tracking it, disk: delete the files the app installed, both).`)
+    result = await D().engineOps.remove(engine, from as 'tracker' | 'disk' | 'both')
+  } else if (action === 'track') {
+    const state = String(args.state ?? '').trim().toLowerCase()
+    if (!(ENGINE_TRACK_STATES as readonly string[]).includes(state)) throw new ToolError(`"state" is required for track, one of: ${ENGINE_TRACK_STATES.join(', ')} (tracked: the Engine Tracker keeps it up to date; manual: it is never deleted automatically and an update installs a new version beside it).`)
+    const build = await findInstalledEngine(engine)
+    result = await D().engineOps.setTracking(build.id, state === 'tracked')
+  } else {
+    if (!wantedMode) throw new ToolError(`"mode" is required: ${ENGINE_MODES.join(' or ')}.`)
+    result = await D().engineOps.setMode(engine, wantedMode as 'releases-download' | 'build')
+  }
+  if (!result.success) throw new ToolError(result.error || 'The engine action failed.')
+  return { ok: true, action, engine, message: result.message }
+}
+
+const FOLDER_TYPES = ['models', 'engines'] as const
+const FOLDER_ACTIONS = ['list', 'add', 'delete', 'star'] as const
+
+export async function toolFolder(args: { type: string; action: string; path?: string }) {
+  const type = String(args.type ?? '').trim().toLowerCase()
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!(FOLDER_TYPES as readonly string[]).includes(type)) throw new ToolError(`"type" must be one of: ${FOLDER_TYPES.join(', ')}.`)
+  if (!(FOLDER_ACTIONS as readonly string[]).includes(action)) throw new ToolError(`"action" must be one of: ${FOLDER_ACTIONS.join(', ')}.`)
+  const r = await D().folderOps(type as 'models' | 'engines', action as 'list' | 'add' | 'delete' | 'star', args.path)
+  if (!r.success) throw new ToolError(r.error || 'The folder action failed.')
+  return { ok: true, type, action, folders: r.folders, main: r.main, ...(r.message ? { message: r.message } : {}) }
 }
 
 export const TOOL_DEFS: ToolDef[] = [
@@ -1666,9 +1920,19 @@ export const TOOL_DEFS: ToolDef[] = [
     params: []
   },
   {
-    name: 'info-backends', handler: toolInfoBackends,
-    description: 'List all detected installed backends.',
+    name: 'info-engines', handler: toolInfoEngines,
+    description: 'List every installed engine build: the engine (llama.cpp, strata or an engine card), its backend key, GPU type (backendType) and version, and where it is. This lists installs, not parameters: list-engine-parameters lists what an engine accepts, and display-parameters-common / display-parameters-full show what a Template has set.',
     params: []
+  },
+  {
+    name: 'engine-card-guide', handler: toolEngineCardGuide,
+    description: 'Everything needed to write an engine card (the JSON file that lets XLM Studio run an engine or a llama.cpp fork): the instructions, the card format guide, the folder cards are saved in on this machine, and the names of the example cards. With \"example\" set to one of those names: that example card\'s JSON instead. Check the finished card with engine-card-check, then save it as <id>.json in the cards folder. The same material is available as a separate skill (Settings > MCP and Skills).',
+    params: [{ name: 'example', type: 'string', required: false, description: 'Name of an example card, from this tool\'s \"examples\" list; omit for the instructions and the guide' }]
+  },
+  {
+    name: 'engine-card-check', handler: toolEngineCardCheck,
+    description: 'Validate an engine card the way XLM Studio does when the file appears: errors, warnings, the launcher candidates and the command lines the card produces for a sample model. Nothing is saved.',
+    params: [{ name: 'card', type: 'string', required: true, description: 'The card as JSON text' }]
   },
   {
     name: 'list-engine-parameters', handler: toolListEngineParameters,
@@ -1692,15 +1956,15 @@ export const TOOL_DEFS: ToolDef[] = [
     name: 'template-create', handler: toolTemplateCreate,
     description: 'Create a new Template the same way the UI does (Quick preset applied automatically). Tagged "MCP-made".',
     params: [
-      { name: 'name', type: 'string', required: true, description: 'New template name' },
+      { name: 'name', type: 'string', required: false, description: 'New template name. Defaults to the model file name without its extension.' },
       { name: 'model', type: 'string', required: true, description: 'Model file name or path, from info-models' },
-      { name: 'backend', type: 'string', required: false, description: 'Backend key/version/display name, from info-backends. Falls back to the persisted Global Backend (Settings/Sidebar\'s "Set Active" backend) if omitted, then the newest installed llama.cpp build. If this matches more than one installed backend (the same fork+version can exist under several GPU-runtime types at once, e.g. a vulkan and a rocm build of the same release), pass backendType too to pick the exact one -- otherwise it prefers whichever matches the Global Backend\'s own type, then just the first match.' },
-      { name: 'backendType', type: 'string', required: false, description: 'Disambiguates `backend` when it matches more than one installed variant (e.g. "vulkan", "rocm", "cuda-12.4" -- see info-backends\' backendType field). Ignored if `backend` alone is already unambiguous.' }
+      { name: 'backend', type: 'string', required: false, description: 'Backend key/version/display name, from info-engines. Falls back to the persisted Global Backend (Settings/Sidebar\'s "Set Active" backend) if omitted, then the newest installed llama.cpp build. If this matches more than one installed backend (the same fork+version can exist under several GPU-runtime types at once, e.g. a vulkan and a rocm build of the same release), pass backendType too to pick the exact one -- otherwise it prefers whichever matches the Global Backend\'s own type, then just the first match.' },
+      { name: 'backendType', type: 'string', required: false, description: 'Disambiguates `backend` when it matches more than one installed variant (e.g. "vulkan", "rocm", "cuda-12.4" -- see info-engines\' backendType field). Ignored if `backend` alone is already unambiguous.' }
     ]
   },
   {
     name: 'template-edit', handler: toolTemplateEdit,
-    description: 'Edit one or more Templates: model, backend, multimodal projector, speculative decoding, or any other parameter. Each parameter key accepts its display-parameters label ("Context Size"), its raw flag ("ctx-size"/"--ctx-size"), or its short flag ("-c"). Also accepts the six composite toggles from display-parameters-* (booleans, except where noted): "N-gram Map (K4V)"/"ngram-map-k4v", "N-gram Modifier"/"ngram-mod" (each auto-applies/removes its own default sub-parameters), "Automatic YaRN scaling control"/"yarn-auto-scale", "Multimodal Projector"/"mmproj" (turning it on auto-fills the model\'s own detected mmproj file -- see display-parameters\' "detected" field -- unless "mmprojPath" is also given in the same call to point at a specific file instead; turning it off clears "--mmproj"), "Offload mmproj to RAM"/"mmproj-offload" (a mode: "follow" the global Overrides switch, "enabled" = keep the projector in RAM via --no-mmproj-offload, "disabled" = offload it to the GPU; true/false also accepted), and "Speculative Decoding"/"spec-decode" (accepts true/false, OR one of the method names from display-parameters\' "detected" list, e.g. "eagle3" -- activates that method with ITS OWN default draft parameters and detected sidecar file, same as picking it in the UI; "true" alone activates the single highest-tier detected method; "false"/"off" disables it; "specDraftModel" alongside it points at a specific sidecar file instead of the detected one). While a method is on, the draft model KV cache types "--spec-draft-type-k"/"--spec-draft-type-v" (aliases "-ctkd"/"-ctvd") are auto-filled with the backend\'s KV cache defaults and removed when it is off; set them directly with those flags. Changing "backend"/"backendKey" or "backendVersion" without also setting "backendType" in the same call auto-resolves the type (adopts the installed match\'s type if the new key+version is unambiguous, else the Global Backend\'s type if it happens to be that same fork+version, else clears it back to ambiguous) -- pass "backendType" explicitly (from info-backends) to pin an exact GPU-runtime variant when more than one is installed for that fork+version. "Custom Arguments"/"custom-args" (a string) sets the free-text box of extra flags the parameter list has no control for; it replaces the whole text, "" clears it, and the text is appended to the launch command as written. If it contains a flag the Template has its own parameter for (e.g. "--ctx-size 8192") whose stored value differs, nothing is saved and the result carries "needsDecision": ask the user, or decide, then repeat the call with "overwriteSupported": true (replace the stored values) or false (keep them); such flags are moved out of the text into their own parameters either way. Refuses to change model/backend/backendVersion/backendType of a currently-serving Template. If "Only allow Template edits via MCP for MCP-made Templates" is on, only "MCP-made"-tagged Templates can be edited.',
+    description: 'Edit one or more Templates: model, backend, multimodal projector, speculative decoding, or any other parameter. Each parameter key accepts its display-parameters label ("Context Size"), its raw flag ("ctx-size"/"--ctx-size"), or its short flag ("-c"). Also accepts the six composite toggles from display-parameters-* (booleans, except where noted): "N-gram Map (K4V)"/"ngram-map-k4v", "N-gram Modifier"/"ngram-mod" (each auto-applies/removes its own default sub-parameters), "Automatic YaRN scaling control"/"yarn-auto-scale", "Multimodal Projector"/"mmproj" (turning it on auto-fills the model\'s own detected mmproj file -- see display-parameters\' "detected" field -- unless "mmprojPath" is also given in the same call to point at a specific file instead; turning it off clears "--mmproj"), "Offload mmproj to RAM"/"mmproj-offload" (a mode: "follow" the global Overrides switch, "enabled" = keep the projector in RAM via --no-mmproj-offload, "disabled" = offload it to the GPU; true/false also accepted), and "Speculative Decoding"/"spec-decode" (accepts true/false, OR one of the method names from display-parameters\' "detected" list, e.g. "eagle3" -- activates that method with ITS OWN default draft parameters and detected sidecar file, same as picking it in the UI; "true" alone activates the single highest-tier detected method; "false"/"off" disables it; "specDraftModel" alongside it points at a specific sidecar file instead of the detected one). While a method is on, the draft model KV cache types "--spec-draft-type-k"/"--spec-draft-type-v" (aliases "-ctkd"/"-ctvd") are auto-filled with the backend\'s KV cache defaults and removed when it is off; set them directly with those flags. Changing "backend"/"backendKey" or "backendVersion" without also setting "backendType" in the same call auto-resolves the type (adopts the installed match\'s type if the new key+version is unambiguous, else the Global Backend\'s type if it happens to be that same fork+version, else clears it back to ambiguous) -- pass "backendType" explicitly (from info-engines) to pin an exact GPU-runtime variant when more than one is installed for that fork+version. "Custom Arguments"/"custom-args" (a string) sets the free-text box of extra flags the parameter list has no control for; it replaces the whole text, "" clears it, and the text is appended to the launch command as written. If it contains a flag the Template has its own parameter for (e.g. "--ctx-size 8192") whose stored value differs, nothing is saved and the result carries "needsDecision": ask the user, or decide, then repeat the call with "overwriteSupported": true (replace the stored values) or false (keep them); such flags are moved out of the text into their own parameters either way. Refuses to change model/backend/backendVersion/backendType of a currently-serving Template. If "Only allow Template edits via MCP for MCP-made Templates" is on, only "MCP-made"-tagged Templates can be edited.',
     params: [
       { name: 'templates', type: 'string[]', required: true, description: 'One or more Template names' },
       { name: 'changes', type: 'object', required: true, description: 'Key/value map of parameters to change, e.g. {"ctx-size": 8192, "model": "...", "backendType": "vulkan"}. Set "backend"/"backendKey" to "" (empty string) to unpin and go back to following the Global Backend.' }
@@ -1726,7 +1990,7 @@ export const TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'display-parameters-common', handler: toolDisplayParametersCommon,
-    description: 'Show a Template\'s parameters the same way the app\'s interface shows them (label + raw flag + stored value + type), filtered to the curated "Common Parameters" set (ctx-size, threads, gpu-layers, batch/ubatch size, parallel, flash-attn, sampling, KV cache type/offload, load-mode, keep, seed) — only those actually set on the Template. Also lists "Custom Arguments" (flag "custom-args", the free-text extra flags) as a parameter whenever it is set. Also includes a "toggles" array (N-gram Map (K4V), N-gram Modifier, Automatic YaRN scaling control, Multimodal Projector, Offload mmproj to RAM, Speculative Decoding) showing each toggle\'s on/off state and any active sub-parameters — pass a toggle\'s label straight to template-edit to flip it with defaults auto-applied. These are the Template\'s stored values, not the resolved launch command — use display-preview for that. Try this before display-parameters-full — reach for -full only if the parameter you need isn\'t in this curated set, since it returns everything unfiltered and costs more context.',
+    description: 'Show a Template\'s parameters the same way the app\'s interface shows them (label + raw flag + stored value + type), filtered to the curated "Common Parameters" set (ctx-size, threads, gpu-layers, batch/ubatch size, parallel, flash-attn, sampling, KV cache type/offload, load-mode, keep, seed) — only those actually set on the Template (for an engine-card Template: the parameters the card marks common; a card that marks none has no Common view and this is the full list). This shows values, not what the engine accepts: list-engine-parameters does that. Also lists "Custom Arguments" (flag "custom-args", the free-text extra flags) as a parameter whenever it is set. Also includes a "toggles" array (N-gram Map (K4V), N-gram Modifier, Automatic YaRN scaling control, Multimodal Projector, Offload mmproj to RAM, Speculative Decoding) showing each toggle\'s on/off state and any active sub-parameters — pass a toggle\'s label straight to template-edit to flip it with defaults auto-applied. These are the Template\'s stored values, not the resolved launch command — use display-preview for that. Try this before display-parameters-full — reach for -full only if the parameter you need isn\'t in this curated set, since it returns everything unfiltered and costs more context.',
     params: [{ name: 'template', type: 'string', required: true, description: 'Template name' }]
   },
   {
@@ -1745,21 +2009,49 @@ export const TOOL_DEFS: ToolDef[] = [
     params: [{ name: 'template', type: 'string', required: true, description: 'Template name' }]
   },
   {
-    name: 'benchmark', handler: toolBenchmark,
-    description: 'Benchmark a Template with 3 default prompts (or custom ones): frees the target\'s port (stopping whichever Template is actually occupying it — detected automatically, you do not need to know your own identity), starts the target fresh, sends each prompt to a fresh slot, reports time-to-first-token and tokens/sec per prompt, then restores whichever Template was actually running before the call. The run (results + the Template\'s launch parameters at the time) is saved into that Template\'s benchmark history — see display-benchmark. Benchmarks are more representative run one at a time, sequentially, rather than in parallel — that better reflects a model\'s actual peak throughput unless you specifically intend to measure a multi-model-at-once setup.',
+    name: 'benchmark', handler: toolBenchmarkOrHistory,
+    description: 'Benchmark a Template, or show its past benchmark runs. Without \"history\": benchmarks it with 3 default prompts (or custom ones): frees the target\'s port (stopping whichever Template is actually occupying it, detected automatically, you do not need to know your own identity), starts the target fresh, sends each prompt to a fresh slot, reports time-to-first-token and tokens/sec per prompt, then restores whichever Template was actually running before the call. The run (results + the Template\'s launch parameters at the time) is saved into that Template\'s benchmark history. Benchmarks are more representative run one at a time, sequentially, rather than in parallel: that better reflects a model\'s actual peak throughput unless you specifically intend to measure a multi-model-at-once setup. With \"history\" (or \"tag\"): runs nothing and shows past runs, each tagged with the ISO timestamp it ran at, newest first. \"history\" is a number n (the last n runs), \"last n\" or \"first n\" (the oldest n); \"last\" or \"first\" alone is one run. In \"diff\" mode (the default) a run whose launch parameters match the Template\'s CURRENT ones returns \"same launch parameters\", otherwise just the parameters that differed (showing the value they had AT THAT RUN). In \"full\" mode a difference returns the ENTIRE parameter snapshot from that run.',
     params: [
-      { name: 'template', type: 'string', required: true, description: 'Template to benchmark' },
-      { name: 'prompts', type: 'string[]', required: false, description: 'Custom prompts. Omit to use the default 3-prompt test.' }
+      { name: 'template', type: 'string', required: true, description: 'Template to benchmark, or whose history to show' },
+      { name: 'prompts', type: 'string[]', required: false, description: 'Custom prompts. Omit to use the default 3-prompt test.' },
+      { name: 'promptTokens', type: 'number', required: false, description: 'Alternative to typing prompts: the built-in generator makes prompts of about this many tokens (as many as \"prompts\" has, else 3, each different), to see how prompt processing speed holds up as the input grows. The reply is capped at 128 tokens. The results report the size the server really read (promptTokens) and the reading speed (promptTps).' },
+      { name: 'history', type: 'number | string', required: false, description: 'Show past runs instead of running one: n (the last n runs), \"last n\" or \"first n\" (the oldest n), \"last\" or \"first\" for one.' },
+      { name: 'mode', type: '\"diff\" | \"full\"', required: false, description: 'history only: how to report parameter changes since that run. Defaults to \"diff\".' },
+      { name: 'tag', type: 'string | string[]', required: false, description: 'history only: specific run(s) by their ISO-timestamp tag, from a previous benchmark result. Used instead of \"history\" when given.' }
     ]
   },
   {
-    name: 'display-benchmark', handler: toolDisplayBenchmark,
-    description: 'Show past benchmark run(s) for a Template, each tagged with the ISO timestamp it ran at. Only the LAST benchmark is shown if neither "amount" nor "tag" is given. In "diff" mode: if that run\'s launch parameters match the Template\'s CURRENT ones exactly, returns "same launch parameters"; otherwise returns just the parameters that differed (showing the value they had AT THAT RUN). In "full" mode: same "same launch parameters" check, but on a difference returns the ENTIRE parameter snapshot from that run instead of just the diff. Multiple results are sorted newest to oldest.',
+    name: 'logs', handler: toolLogs,
+    description: 'Read XLM Studio\'s Logs view: what the models, engine builds and installs, harnesses and the app itself have logged since the app started (each source keeps its last 10000 lines). action \"list\": the sources the Logs view\'s source menu offers (running models, then every engine build or install and harness that has logged), with id, name, kind (model, engine, harness, other) and line count; \"category\" \"engines\" or \"harnesses\" lists only those. action \"read\": with nothing else, everything in the order it arrived (the view\'s \"Everything\"), each line [time] [stream] [source] text; stream is stdout/stderr for the engine\'s own output and app for the app\'s lifecycle and error events. With \"category\": only those sources, each one\'s lines together under its own name rather than mixed. With \"source\" (an id or name from list; a stopped model\'s name works too): only that source. \"lines\" limits the result to n lines taken from the \"end\" (newest, the default) or the \"beginning\"; without it 200 are returned (at most 5000), and each result says how many lines exist (totalLines) and how many came back (returned). With \"category\" the limit applies to each source.',
     params: [
-      { name: 'template', type: 'string', required: true, description: 'Template name' },
-      { name: 'mode', type: '"diff" | "full"', required: true, description: 'How to report parameter changes since that run' },
-      { name: 'amount', type: 'number', required: false, description: 'How many of the most recent runs to show. Defaults to 1 (just the last one). Ignored if "tag" is given.' },
-      { name: 'tag', type: 'string | string[]', required: false, description: 'Specific run(s) by their ISO-timestamp tag, from a previous benchmark/display-benchmark result.' }
+      { name: 'action', type: '\"list\" | \"read\"', required: true, description: 'What to do' },
+      { name: 'category', type: '\"engines\" | \"harnesses\"', required: false, description: 'Only engine sources (builds, installs, cleanups) or only harness sources. Left out: every source.' },
+      { name: 'source', type: 'string', required: false, description: 'read only: one source, by id or name from list. Everything else is left out.' },
+      { name: 'lines', type: 'number', required: false, description: 'read only: how many lines to return (default 200, at most 5000).' },
+      { name: 'from', type: '\"end\" | \"beginning\"', required: false, description: 'read only: which side the lines are counted from. Defaults to \"end\".' }
+    ]
+  },
+  {
+    name: 'engine', handler: toolEngine,
+    description: 'Install, remove or configure an engine in the Engine Tracker. action "install": give a GitHub link or owner/repo; it is added to the tracker if needed and installed automatically (a release download, or a build from source when the repository has no release for this system, in which case its mode is switched to build and it says so). An engine is added only when one of the app\'s engine cards recognises it (llama.cpp and its forks, Strata, or a custom card); otherwise the call is refused. action "remove": "from" says what goes: "tracker" (stop tracking, files stay), "disk" (delete the files the app installed; engines placed by hand are never deleted), or "both". action "mode": switch how the engine installs, "releases-download" or "build". action "track": set an installed engine (its id from info-engines, or its name) to "tracked" (installed or adopted by the app, updated by the Engine Tracker) or "manual" (never deleted automatically; an update installs a new version beside it); making a manual engine tracked deletes it when the tracker already has an unmodified copy and refuses when it has changes of its own. Installs can take minutes. "folder" (install only) puts the engine in a folder of your choice, anywhere on the machine, instead of the main engines folder. A build needs a toolchain (git, CMake, a compiler, the GPU SDK): by default none is installed and a build that lacks them stops and lists what is missing; set withTools to install them first (the same as the Install tools and build button; it installs software on the machine and on Linux may prompt for a password), which lets an agent set up llama.cpp on a machine with nothing on it.',
+    params: [
+      { name: 'action', type: '"install" | "remove" | "mode" | "track"', required: true, description: 'What to do' },
+      { name: 'engine', type: 'string', required: true, description: 'install: a GitHub link or owner/repo. remove and mode: a tracked engine\'s name, repo or id, from info-tracked-backends. track: an installed engine\'s id or name, from info-engines.' },
+      { name: 'from', type: '"tracker" | "disk" | "both"', required: false, description: 'remove only: what to remove it from.' },
+      { name: 'mode', type: '"releases-download" | "build"', required: false, description: 'mode: the install method to set. install: optionally sets it first.' },
+      { name: 'type', type: 'string', required: false, description: 'install only: the backend type (e.g. "cuda", "cuda-12.4", "vulkan", "rocm", "cpu"). Left out, the one that suits this machine\'s GPU is chosen.' },
+      { name: 'state', type: '"tracked" | "manual"', required: false, description: 'track only: the state to put the installed engine in.' },
+      { name: 'folder', type: 'string', required: false, description: 'install only: the absolute path of the folder to install or build the engine into, anywhere on the machine (created if missing). It is added to the engines folders so the engine is found, without becoming the main one. Left out, the main engines folder is used.' },
+      { name: 'withTools', type: 'boolean', required: false, description: 'install only: install what the install needs first when it is missing: the build tools for a build from source, git for an engine installed by cloning. Off by default; it installs software on the machine. Has no effect on a release download.' }
+    ]
+  },
+  {
+    name: 'folder', handler: toolFolder,
+    description: 'Manage the folders models or engines are looked for in. "list" shows them (the default folder first, then the added ones) and which is the main (starred) one new downloads go to. "add" adds an existing folder by path (the first one added becomes the main one). "delete" removes an added folder from the list; nothing on disk is deleted and the default folder cannot be removed. "star" makes a folder the main one; it must be in the list already.',
+    params: [
+      { name: 'type', type: '"models" | "engines"', required: true, description: 'Which folders' },
+      { name: 'action', type: '"list" | "add" | "delete" | "star"', required: true, description: 'What to do' },
+      { name: 'path', type: 'string', required: false, description: 'The folder\'s absolute path (not needed for list)' }
     ]
   },
   {

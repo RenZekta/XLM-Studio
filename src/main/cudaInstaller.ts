@@ -81,9 +81,14 @@ export interface DownloadHooks extends RunHooks {
 
 // Downloads to `dest`, continuing a partial file from an earlier try, and checks
 // the SHA-256. A file that is already complete and correct is kept as it is.
-export async function downloadVerified(url: string, dest: string, sha256: string, hooks: DownloadHooks): Promise<void> {
+// `what` and `checksumFrom` only name the file in the log (the installer from winget, or one of NVIDIA's archives).
+export async function downloadVerified(
+  url: string, dest: string, sha256: string, hooks: DownloadHooks,
+  names: { what?: string; checksumFrom?: string } = {}
+): Promise<void> {
+  const what = names.what ?? 'installer'
   if (existsSync(dest) && (await sha256Of(dest)) === sha256) {
-    hooks.log('The installer is already downloaded and checked.', true)
+    hooks.log(`The ${what} is already downloaded and checked.`, true)
     return
   }
   const part = `${dest}.part`
@@ -100,7 +105,7 @@ export async function downloadVerified(url: string, dest: string, sha256: string
     const total = resumed ? have + length : length
     let got = resumed ? have : 0
     let lastPct = -1
-    hooks.log(resumed ? `Continuing the download at ${(have / 1e9).toFixed(2)} GB.` : 'Downloading the installer.', true)
+    hooks.log(resumed ? `Continuing the download at ${(have / 1e9).toFixed(2)} GB.` : `Downloading the ${what}.`, true)
     const out = createWriteStream(part, { flags: resumed ? 'a' : 'w' })
     let broken: string | null = null
     await new Promise<void>(resolve => {
@@ -133,7 +138,7 @@ export async function downloadVerified(url: string, dest: string, sha256: string
   hooks.log('Checking the download...', true)
   if ((await sha256Of(part)) !== sha256) {
     await fsPromises.rm(part, { force: true })
-    fail('The downloaded installer does not match the checksum in winget\'s manifest, so it was deleted. Try again.')
+    fail(`The downloaded ${what} does not match the checksum in ${names.checksumFrom ?? 'winget\'s manifest'}, so it was deleted. Try again.`)
   }
   await fsPromises.rename(part, dest)
 }

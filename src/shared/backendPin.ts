@@ -14,7 +14,7 @@ export function setBackendKeyAliases(tracked: { folderName: string; legacyFolder
   for (const t of tracked) for (const old of t.legacyFolders ?? []) keyAliases[old.toLowerCase()] = t.folderName
 }
 
-function canonicalKey(key: string): string {
+export function canonicalKey(key: string): string {
   return keyAliases[key.toLowerCase()] ?? key
 }
 
@@ -40,6 +40,24 @@ export function globalBackendOf(
   if (engine === 'llama.cpp') return activeBackend && engineOf(activeBackend) === 'llama.cpp' ? activeBackend : mine[0]
   const key = engineGlobals[engine]?.backendKey
   return (key ? mine.find(b => b.backendKey === key) : undefined) ?? mine[0]
+}
+
+// The persisted global llama.cpp selection, restored after its exact build is
+// gone: an update replaces a version folder, so the selection is followed to
+// the newest build of the same repo and type rather than abandoned to
+// whatever build sorts first. Only when the repo itself is uninstalled is
+// there no match; the caller then falls back to what it has.
+export function restoreGlobalBackend(
+  persisted: BackendPin | null | undefined,
+  backends: BackendVersion[]
+): BackendVersion | undefined {
+  if (!persisted?.backendKey) return undefined
+  const key = canonicalKey(persisted.backendKey)
+  const sameRepo = backends.filter(b => canonicalKey(b.backendKey) === key)
+  if (sameRepo.length === 0) return undefined
+  // Builds are listed newest first.
+  const typed = sameRepo.filter(b => (b.backendType ?? null) === (persisted.backendType ?? null))
+  return typed.find(b => b.name === persisted.backendVersion) ?? typed[0] ?? sameRepo[0]
 }
 
 // A pin names a repo, a backend type and a version. The repo and type are what

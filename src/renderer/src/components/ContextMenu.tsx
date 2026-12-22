@@ -20,20 +20,26 @@ interface Props {
   onClose: () => void
 }
 
-// Opens at the cursor and is nudged back inside the window when it would run
-// off the right or bottom edge. Portaled to <body> so it is positioned
-// against the window, not against a scrolled or transformed ancestor.
+// Opens at the cursor; where it would not fit to the right of it, it opens to the left of the cursor instead (and
+// above it where it would not fit below). It is measured first at its natural size, hidden at the window's corner,
+// so that it does not open squeezed against the border and then widen as it moves. Portaled to <body> so it is
+// positioned against the window, not against a scrolled or transformed ancestor.
 export default function ContextMenu({ x, y, items, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState({ left: x, top: y })
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
 
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const r = el.getBoundingClientRect()
-    const left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4))
-    const top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4))
-    setPos(prev => prev.left === left && prev.top === top ? prev : { left, top })
+    const margin = 4
+    const left = x + r.width + margin > window.innerWidth ? x - r.width : x
+    const top = y + r.height + margin > window.innerHeight ? y - r.height : y
+    const next = {
+      left: Math.max(margin, Math.min(left, window.innerWidth - r.width - margin)),
+      top: Math.max(margin, Math.min(top, window.innerHeight - r.height - margin))
+    }
+    setPos(prev => prev && prev.left === next.left && prev.top === next.top ? prev : next)
   }, [x, y, items])
 
   useEffect(() => {
@@ -57,7 +63,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
     <div
       ref={ref}
       className="dropdown-menu context-menu"
-      style={{ left: pos.left, top: pos.top }}
+      style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: 'hidden' }}
       onContextMenu={e => e.preventDefault()}
     >
       {items.map((item, i) => item === null

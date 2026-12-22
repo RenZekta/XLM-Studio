@@ -16,7 +16,7 @@ function isBuiltinEngine(id) {
 var EXPR_MAX_LENGTH = 500;
 var EXPR_MAX_NODES = 200;
 var MAX_DEPTH = 32;
-var EXPR_ROOTS = ["args", "system", "model", "overrides", "template"];
+var EXPR_ROOTS = ["args", "system", "model", "overrides", "template", "engine"];
 var EXPR_FUNCTIONS = [
   "min",
   "max",
@@ -34,8 +34,10 @@ var EXPR_FUNCTIONS = [
   "endsWith",
   "lower",
   "upper",
-  "coalesce"
+  "coalesce",
+  "join"
 ];
+var EXPR_APP_FUNCTIONS = ["recommendedThreads", "kvQuantK", "kvQuantV", "vramOverheadMB", "ramOverheadMB", "fitContext", "engineFamily"];
 var TWO_CHAR_OPS = ["<=", ">=", "==", "!=", "&&", "||"];
 var ONE_CHAR_OPS = "+-*/%<>!?:()[].,";
 function tokenize(src) {
@@ -186,7 +188,7 @@ var Parser = class {
       if (t.v === "true" || t.v === "false") return this.node({ t: "bool", v: t.v === "true" });
       if (t.v === "null") return this.node({ t: "null" });
       if (this.isOp("(")) {
-        if (!EXPR_FUNCTIONS.includes(t.v)) throw new ParseError(`unknown function "${t.v}" (use ${EXPR_FUNCTIONS.join(", ")})`, t.at);
+        if (!EXPR_FUNCTIONS.includes(t.v) && !EXPR_APP_FUNCTIONS.includes(t.v)) throw new ParseError(`unknown function "${t.v}" (use ${[...EXPR_FUNCTIONS, ...EXPR_APP_FUNCTIONS].join(", ")})`, t.at);
         this.pos++;
         const args = [];
         if (!this.isOp(")")) {
@@ -286,6 +288,9 @@ function callFn(name, a, ctx) {
     case "contains":
       if (typeof a[0] === "string" && typeof a[1] === "string") return a[0].includes(a[1]);
       return Array.isArray(a[0]) ? a[0].some((x) => x === a[1]) : false;
+    // join(list, ", "): the items of a list as one text (a banner that names them); null for anything but a list.
+    case "join":
+      return Array.isArray(a[0]) ? a[0].map((x) => String(x)).join(typeof a[1] === "string" ? a[1] : ", ") : null;
     case "startsWith":
       return typeof a[0] === "string" && typeof a[1] === "string" ? a[0].startsWith(a[1]) : false;
     case "endsWith":
@@ -296,8 +301,10 @@ function callFn(name, a, ctx) {
       return typeof a[0] === "string" ? a[0].toUpperCase() : null;
     case "coalesce":
       return a.find((x) => x !== null && x !== void 0 && x !== "") ?? null;
-    default:
-      return null;
+    default: {
+      const fn = EXPR_APP_FUNCTIONS.includes(name) ? ctx.app?.[name] : void 0;
+      return fn ? fn(...a) ?? null : null;
+    }
   }
 }
 function evalNode(n, ctx) {
@@ -489,7 +496,8 @@ function emptyCardContext(platform = "linux") {
     args: {},
     system: emptySystem(platform),
     model: null,
-    overrides: { port: null, host: null, apiKeySet: false, engine: {} },
+    engine: { architectures: null },
+    overrides: { port: null, host: null, apiKeySet: false, engine: {}, defaultContext: null },
     template: { name: "", port: 0 }
   };
 }
@@ -520,15 +528,19 @@ function buildModelContext(modelPath, meta) {
     contextLength: meta?.contextLength ?? null,
     layers: meta?.blockCount ?? null,
     expertCount: meta?.expertCount ?? null,
+    expertUsedCount: meta?.expertUsedCount ?? null,
     hiddenSize: meta?.hiddenSize ?? null,
     headCount: meta?.headCount ?? null,
     kvHeads: meta?.kvHeads ?? null,
-    isMoe: !!meta?.isMoe
+    isMoe: !!meta?.isMoe || (meta?.expertCount ?? 0) > 0,
+    hasMtp: !!meta?.hasNativeMtp
   };
 }
 
 // src/shared/cardLogic.ts
 var CARD_TONES = ["info", "success", "warning", "danger", "muted"];
+var SAMPLING_KEYS = ["temperature", "topK", "topP", "minP", "repeatPenalty", "presencePenalty"];
+var PRESET_ROLES = ["auto", "quick", "manual"];
 var GLOBAL_OVERRIDE_KEYS = ["parallel", "threads"];
 var MEMORY_FIELDS = ["contextLength", "cacheTypeK", "cacheTypeV", "parallel", "gpuLayers"];
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -694,7 +706,230 @@ function checkRules(raw, input) {
   });
   return out;
 }
-var BLOCK_KINDS = ["banner", "stat", "group", "divider", "estimate"];
+var BLOCK_KINDS = ["banner", "stat", "group", "divider", "estimate", "context", "mmproj", "speculation", "sampling", "chatTemplate", "reasoning", "override", "moe", "server"];
+var NATIVE_HOOKS = {
+  "llama.cpp": {
+    header: ["preset-bar", "view-toggle", "locked-note", "cpu-info", "model-info", "vram-budget"],
+    top: ["memory-control", "search"]
+  },
+  strata: {
+    header: ["preset-bar", "view-toggle", "locked-note", "preset-note"],
+    top: ["memory-estimate", "shards-note", "guard-warning", "launch-warnings", "verdict-note"]
+  }
+};
+function checkSections(raw, input) {
+  if (raw === void 0) return void 0;
+  if (!Array.isArray(raw)) {
+    input.errors.push("params.sections: must be a list");
+    return void 0;
+  }
+  const out = [];
+  const keys = /* @__PURE__ */ new Set();
+  const argList = (list, where) => {
+    if (list === void 0) return void 0;
+    if (!Array.isArray(list) || !list.every((x) => typeof x === "string")) {
+      input.errors.push(`${where}: must be a list of parameter names`);
+      return void 0;
+    }
+    for (const a of list) if (!input.params.has(a)) input.errors.push(`${where}: "${a}" is not a parameter of this card`);
+    return list;
+  };
+  raw.forEach((d, i) => {
+    const where = `params.sections[${i}]`;
+    if (!isObj(d)) {
+      input.errors.push(`${where}: must be an object`);
+      return;
+    }
+    for (const k of Object.keys(d)) if (!["key", "iconFrom", "from", "lead"].includes(k)) input.warnings.push(`${where}: unknown key "${k}" is ignored`);
+    if (!isStr(d.key)) {
+      input.errors.push(`${where}.key: required`);
+      return;
+    }
+    if (keys.has(d.key)) input.errors.push(`${where}.key: "${d.key}" is used twice`);
+    keys.add(d.key);
+    if (!(typeof d.iconFrom === "string" && input.categories.includes(d.iconFrom))) input.errors.push(`${where}.iconFrom: must be a category`);
+    if (!Array.isArray(d.from) || d.from.length === 0) {
+      input.errors.push(`${where}.from: must list at least one { "category": ... }`);
+      return;
+    }
+    const from = [];
+    d.from.forEach((f, j) => {
+      const w = `${where}.from[${j}]`;
+      if (!isObj(f) || typeof f.category !== "string" || !input.categories.includes(f.category)) {
+        input.errors.push(`${w}.category: must be a category`);
+        return;
+      }
+      from.push({ category: f.category, ...argList(f.only, `${w}.only`) ? { only: f.only } : {}, ...argList(f.skip, `${w}.skip`) ? { skip: f.skip } : {} });
+    });
+    const lead = argList(d.lead, `${where}.lead`);
+    out.push({ key: d.key, iconFrom: d.iconFrom, from, ...lead ? { lead } : {} });
+  });
+  return out;
+}
+function checkHidden(raw, input) {
+  if (raw === void 0) return void 0;
+  if (!Array.isArray(raw) || !raw.every((x) => typeof x === "string")) {
+    input.errors.push("params.hidden: must be a list of parameter names");
+    return void 0;
+  }
+  for (const a of raw) if (!input.params.has(a)) input.errors.push(`params.hidden: "${a}" is not a parameter of this card`);
+  return raw;
+}
+function checkChrome(raw, input) {
+  if (raw === void 0) return void 0;
+  const hooks = typeof input.raw.native === "string" && typeof input.raw.id === "string" ? NATIVE_HOOKS[input.raw.id] : void 0;
+  if (!hooks) {
+    input.errors.push("params.chrome: only the card of an engine the app draws itself has widgets to place");
+    return void 0;
+  }
+  if (!isObj(raw)) {
+    input.errors.push('params.chrome: must be an object with "header" and "top" lists');
+    return void 0;
+  }
+  const out = {};
+  for (const k of Object.keys(raw)) if (k !== "header" && k !== "top") input.warnings.push(`params.chrome: unknown key "${k}" is ignored`);
+  for (const part of ["header", "top"]) {
+    const list = raw[part];
+    if (list === void 0) continue;
+    if (!Array.isArray(list) || !list.every((x) => typeof x === "string")) {
+      input.errors.push(`params.chrome.${part}: must be a list of widget names`);
+      continue;
+    }
+    for (const name of list) if (!hooks[part].includes(name)) input.errors.push(`params.chrome.${part}: "${name}" is not a widget of this engine's editor (${hooks[part].join(", ")})`);
+    out[part] = list;
+  }
+  return out;
+}
+function blockParam(name, types, where, input) {
+  if (typeof name !== "string") {
+    input.errors.push(`${where}: must name a parameter`);
+    return null;
+  }
+  const p = input.params.get(name);
+  if (!p) {
+    input.errors.push(`${where}: "${name}" is not a parameter of this card`);
+    return null;
+  }
+  if (!types.includes(p.type)) input.errors.push(`${where}: "${name}" is ${p.type}, but a ${types.join(" or ")} parameter is needed here`);
+  return p;
+}
+function checkChatTemplateBlock(b, where, input) {
+  blockParam(b.arg, ["boolean"], `${where}.arg`, input);
+  blockParam(b.template, ["string"], `${where}.template`, input);
+  if (b.file !== void 0) blockParam(b.file, ["string"], `${where}.file`, input);
+  if (b.preserve !== void 0) blockParam(b.preserve, ["boolean"], `${where}.preserve`, input);
+}
+function checkReasoningBlock(b, where, input) {
+  blockParam(b.arg, ["number"], `${where}.arg`, input);
+  if (b.message !== void 0) blockParam(b.message, ["string"], `${where}.message`, input);
+  for (const k of ["start", "top"]) if (b[k] !== void 0 && typeof b[k] !== "number") input.errors.push(`${where}.${k}: must be a number`);
+}
+function checkContextBlock(b, where, input) {
+  const arg = blockParam(b.arg, ["number"], `${where}.arg`, input);
+  if (b.ladder !== void 0) {
+    const l = blockParam(b.ladder, ["boolean"], `${where}.ladder`, input);
+    if (l && !l.internal) input.warnings.push(`${where}.ladder: "${l.arg}" is sent to the engine; make it "internal": true so it only switches the slider`);
+  }
+  if (b.checks !== void 0) {
+    if (!Array.isArray(b.checks)) input.errors.push(`${where}.checks: must be a list`);
+    else b.checks.forEach((c, i) => {
+      if (!isObj(c)) {
+        input.errors.push(`${where}.checks[${i}]: must be an object`);
+        return;
+      }
+      blockParam(c.arg, ["boolean"], `${where}.checks[${i}].arg`, input);
+      if (c.label !== void 0 && !isStr(c.label)) input.errors.push(`${where}.checks[${i}].label: must be text`);
+    });
+  }
+  if (b.auto !== void 0 && typeof b.auto !== "boolean") input.errors.push(`${where}.auto: must be true or false`);
+  if (b.note !== void 0) checkText(b.note, `${where}.note`, input);
+  if (arg && !arg.widget && arg.min === void 0 && arg.exprs?.max === void 0) input.warnings.push(`${where}.arg: "${arg.arg}" has no "max", so the slider has no end; set "max" on it`);
+}
+function checkMmprojBlock(b, where, input) {
+  blockParam(b.arg, ["string", "text"], `${where}.arg`, input);
+  if (b.fields !== void 0) targetList(b.fields, `${where}.fields`, input);
+  if (b.auto !== void 0 && typeof b.auto !== "boolean") input.errors.push(`${where}.auto: must be true or false`);
+  if (b.offload !== void 0 && !isStr(b.offload)) input.errors.push(`${where}.offload: must be the flag that keeps the projector in RAM`);
+  if (b.device !== void 0) blockParam(b.device, ["string", "text"], `${where}.device`, input);
+}
+var AUTO_SPEC_PARAMS = [
+  ["--spec-type", "string"],
+  ["--spec-draft-model", "string"],
+  ["--spec-draft-n-max", "number"],
+  ["--spec-draft-n-min", "number"],
+  ["--spec-draft-p-min", "number"],
+  ["--spec-draft-type-k", "select"],
+  ["--spec-draft-type-v", "select"]
+];
+function checkMoeBlock(b, where, input) {
+  if (!isStr(b.active)) input.errors.push(`${where}.active: must be the name of the parameter for the number of active experts`);
+  blockParam(b.cpu, ["number"], `${where}.cpu`, input);
+  blockParam(b.gpuLayers, ["string", "text", "number"], `${where}.gpuLayers`, input);
+}
+function checkOverrideBlock(b, where, input) {
+  if (!isStr(b.key) || !b.key.startsWith("__")) input.errors.push(`${where}.key: must be the name of a setting of the app, starting with "__"`);
+  if (b.control !== "switch" && b.control !== "choice") input.errors.push(`${where}.control: must be "switch" or "choice"`);
+  for (const k of ["row", "note"]) if (b[k] !== void 0 && !isStr(b[k])) input.errors.push(`${where}.${k}: must be text`);
+  const scalar = (v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+  for (const k of ["on", "off", "initial"]) if (b[k] !== void 0 && !scalar(b[k])) input.errors.push(`${where}.${k}: must be text, a number or true/false`);
+  if (b.control === "choice") {
+    const ok = Array.isArray(b.choices) && b.choices.length >= 2 && b.choices.every((c) => isObj(c) && isStr(c.value) && isStr(c.label));
+    if (!ok) input.errors.push(`${where}.choices: a choice needs a list of at least two { "value", "label" }`);
+  } else if (b.choices !== void 0) input.warnings.push(`${where}.choices: only a choice uses them`);
+  if (b.texts !== void 0 && !(isObj(b.texts) && Object.values(b.texts).every(isStr))) input.errors.push(`${where}.texts: must map a value to a line of text`);
+  if (b.drops !== void 0) targetList(b.drops, `${where}.drops`, input);
+}
+function checkSpeculationBlock(b, where, input) {
+  if (b.offLabel !== void 0 && !isStr(b.offLabel)) input.errors.push(`${where}.offLabel: must be text`);
+  if (b.offDescription !== void 0 && !isStr(b.offDescription)) input.errors.push(`${where}.offDescription: must be text`);
+  if (b.auto !== void 0 && typeof b.auto !== "boolean") input.errors.push(`${where}.auto: must be true or false`);
+  if (b.auto === true) for (const [arg, type] of AUTO_SPEC_PARAMS) {
+    const p = input.params.get(arg);
+    if (!p) input.errors.push(`${where}.auto: needs the parameter "${arg}"`);
+    else if (p.type !== type && !(type === "string" && p.type === "text")) input.warnings.push(`${where}.auto: "${arg}" is ${p.type}, expected ${type}`);
+  }
+  if (!Array.isArray(b.methods) || b.methods.length === 0) {
+    input.errors.push(`${where}.methods: must be a non-empty list`);
+    return;
+  }
+  const ids = /* @__PURE__ */ new Set();
+  b.methods.forEach((m, i) => {
+    const w = `${where}.methods[${i}]`;
+    if (!isObj(m)) {
+      input.errors.push(`${w}: must be an object`);
+      return;
+    }
+    if (!isStr(m.id) || !/^[A-Za-z0-9._-]+$/.test(m.id)) input.errors.push(`${w}.id: required, letters, digits, ".", "_" or "-"`);
+    else if (ids.has(m.id)) input.errors.push(`${w}.id: "${m.id}" is used twice`);
+    else ids.add(m.id);
+    if (!isStr(m.label)) input.errors.push(`${w}.label: required`);
+    for (const k of Object.keys(m)) if (!["id", "label", "description", "args", "fields", "when"].includes(k)) input.warnings.push(`${w}: unknown key "${k}" is ignored`);
+    if (!isObj(m.args)) input.errors.push(`${w}.args: must be an object of parameter values`);
+    else for (const [arg, v] of Object.entries(m.args)) {
+      const p = input.params.get(arg);
+      if (!p) {
+        input.errors.push(`${w}.args: "${arg}" is not a parameter of this card`);
+        continue;
+      }
+      checkDynValue(v, `${w}.args["${arg}"]`, input, p);
+    }
+    if (m.fields !== void 0) targetList(m.fields, `${w}.fields`, input);
+    if (m.when !== void 0) checkExpr(m.when, `${w}.when`, input);
+  });
+}
+function checkSamplingBlock(b, where, input) {
+  if (!isObj(b.map) || Object.keys(b.map).length === 0) {
+    input.errors.push(`${where}.map: required, e.g. { "temperature": "--temp", "topP": "--top-p" }`);
+    return;
+  }
+  for (const [key, arg] of Object.entries(b.map)) {
+    if (!SAMPLING_KEYS.includes(key)) {
+      input.errors.push(`${where}.map: "${key}" is not a sampling value (${SAMPLING_KEYS.join(", ")})`);
+      continue;
+    }
+    blockParam(arg, ["number"], `${where}.map.${key}`, input);
+  }
+}
 function checkBlocks(raw, input, hasMemory) {
   if (raw === void 0) return void 0;
   if (!Array.isArray(raw)) {
@@ -723,13 +958,22 @@ function checkBlocks(raw, input, hasMemory) {
       return;
     }
     const kind = b.kind;
-    const known = ["id", "kind", "section", "at", "when"];
+    const known = ["id", "kind", "section", "at", "when", "common"];
     if (kind === "banner") known.push("tone", "text");
     if (kind === "stat") known.push("label", "value");
     if (kind === "group") known.push("label", "enabledBy", "commands");
     if (kind === "divider" || kind === "estimate") known.push("label");
+    if (kind === "context") known.push("label", "arg", "ladder", "checks", "note", "auto", "title", "keywords");
+    if (kind === "mmproj") known.push("label", "arg", "fields", "auto", "offload", "device", "title", "keywords");
+    if (kind === "speculation") known.push("label", "methods", "offLabel", "offDescription", "auto", "title", "keywords");
+    if (kind === "sampling") known.push("label", "map", "title", "keywords");
+    if (kind === "server") known.push("label", "host", "apiKey", "title", "keywords");
+    if (kind === "moe") known.push("label", "active", "cpu", "gpuLayers", "title", "keywords");
+    if (kind === "override") known.push("label", "key", "control", "row", "note", "on", "off", "initial", "choices", "texts", "drops", "title", "keywords");
+    if (kind === "chatTemplate") known.push("label", "arg", "template", "file", "preserve", "title", "keywords");
+    if (kind === "reasoning") known.push("label", "arg", "message", "start", "top", "title", "keywords");
     for (const k of Object.keys(b)) if (!known.includes(k)) input.warnings.push(`${where}: unknown key "${k}" is ignored`);
-    if (b.section !== void 0 && !(typeof b.section === "string" && input.categories.includes(b.section))) input.errors.push(`${where}.section: "${String(b.section)}" is not a category`);
+    if (b.section !== void 0 && !(typeof b.section === "string" && input.categories.includes(b.section))) input.errors.push(`${where}.section: "${String(b.section)}" is not a category or a section of the card`);
     if (b.at !== void 0) {
       const okAt = b.at === "start" || b.at === "end" || isObj(b.at) && typeof b.at.after === "string" && input.params.has(b.at.after);
       if (!okAt) input.errors.push(`${where}.at: must be "start", "end" or { "after": "<arg of a parameter>" }`);
@@ -749,6 +993,19 @@ function checkBlocks(raw, input, hasMemory) {
       targetList(b.commands, `${where}.commands`, input);
     }
     if (kind === "estimate" && !hasMemory) input.errors.push(`${where}: an "estimate" block needs "memory" on the card`);
+    if (b.common !== void 0 && typeof b.common !== "boolean") input.errors.push(`${where}.common: must be true or false`);
+    if (kind === "context") checkContextBlock(b, where, input);
+    if (kind === "mmproj") checkMmprojBlock(b, where, input);
+    if (kind === "speculation") checkSpeculationBlock(b, where, input);
+    if (kind === "sampling") checkSamplingBlock(b, where, input);
+    if (kind === "override") checkOverrideBlock(b, where, input);
+    if (kind === "moe") checkMoeBlock(b, where, input);
+    if (kind === "server") {
+      blockParam(b.host, ["string", "text"], `${where}.host`, input);
+      blockParam(b.apiKey, ["string", "text"], `${where}.apiKey`, input);
+    }
+    if (kind === "chatTemplate") checkChatTemplateBlock(b, where, input);
+    if (kind === "reasoning") checkReasoningBlock(b, where, input);
     out.push(b);
   });
   return out;
@@ -768,7 +1025,7 @@ function checkPresets(raw, input) {
       input.errors.push(`${where}: must be an object`);
       return;
     }
-    for (const k of Object.keys(p)) if (!["id", "name", "description", "args", "mode"].includes(k)) input.warnings.push(`${where}: unknown key "${k}" is ignored`);
+    for (const k of Object.keys(p)) if (!["id", "name", "description", "args", "mode", "role", "extends", "keep"].includes(k)) input.warnings.push(`${where}: unknown key "${k}" is ignored`);
     if (!isStr(p.id) || !/^[A-Za-z0-9._-]+$/.test(p.id)) {
       input.errors.push(`${where}.id: required, letters, digits, ".", "_" or "-"`);
       return;
@@ -779,9 +1036,29 @@ function checkPresets(raw, input) {
     else if (names.has(p.name.toLowerCase())) input.errors.push(`${where}.name: "${p.name}" is used twice`);
     else names.add(p.name.toLowerCase());
     if (p.mode !== void 0 && p.mode !== "merge" && p.mode !== "replace") input.errors.push(`${where}.mode: must be "merge" or "replace"`);
+    if (p.role !== void 0) {
+      if (typeof p.role !== "string" || !PRESET_ROLES.includes(p.role)) input.errors.push(`${where}.role: must be one of ${PRESET_ROLES.join(", ")}`);
+      else if (out.some((o) => o.role === p.role)) input.errors.push(`${where}.role: "${p.role}" is used twice`);
+    }
+    if (p.extends !== void 0) {
+      if (typeof p.extends !== "string" || !out.some((o) => o.id === p.extends)) input.errors.push(`${where}.extends: must be the id of a preset listed before this one`);
+    }
+    if (p.keep !== void 0) {
+      if (p.mode !== "replace") input.warnings.push(`${where}.keep: only matters with mode "replace"`);
+      if (!Array.isArray(p.keep) || !p.keep.every((x) => typeof x === "string")) input.errors.push(`${where}.keep: must be a list of flags and "category:<name>"`);
+      else for (const k of p.keep) {
+        if (k.startsWith("category:")) {
+          if (!input.categories.includes(k.slice(9))) input.errors.push(`${where}.keep: "${k}" is not a category of this card`);
+        } else if (!input.params.has(k)) input.errors.push(`${where}.keep: "${k}" is not a parameter of this card`);
+      }
+    }
     if (!isObj(p.args)) input.errors.push(`${where}.args: must map parameter args to values`);
     else for (const [arg, v] of Object.entries(p.args)) {
       const param = input.params.get(arg);
+      if (!param && arg.startsWith("__") && typeof input.raw.native === "string") {
+        checkDynValue(v, `${where}.args["${arg}"]`, input);
+        continue;
+      }
       if (!param) {
         input.errors.push(`${where}.args: "${arg}" is not a parameter of this card`);
         continue;
@@ -833,8 +1110,13 @@ function checkOverrides(raw, input) {
             return;
           }
           if (f.type === "select" && (!Array.isArray(f.options) || f.options.length === 0 || f.options.some((o) => typeof o !== "string"))) input.errors.push(`${fw}: a select needs a list of string "options"`);
-          const target = typeof f.applyTo === "string" ? input.params.get(f.applyTo) : void 0;
-          if (!target) input.errors.push(`${fw}.applyTo: must name a parameter of this card`);
+          if (f.applyTo !== void 0) {
+            if (typeof f.applyTo !== "string" || !input.params.get(f.applyTo)) input.errors.push(`${fw}.applyTo: must name a parameter of this card`);
+          } else if (f.default === void 0 || typeof f.default !== f.type) {
+            input.errors.push(`${fw}: a field without "applyTo" is a setting for the card's expressions and needs a "default" of its type`);
+          }
+          if (f.widget !== void 0 && (f.widget !== "slider" || f.type !== "number" || typeof f.min !== "number" || typeof f.max !== "number")) input.errors.push(`${fw}.widget: only "slider" on a number that has "min" and "max"`);
+          if (f.step !== void 0 && (typeof f.step !== "number" || !(f.step > 0))) input.errors.push(`${fw}.step: must be a number above 0`);
           if (f.value !== void 0) checkExpr(f.value, `${fw}.value`, input);
           fields.push(f);
         });
@@ -905,12 +1187,16 @@ function checkMemory(raw, input) {
 function checkCardLogic(input) {
   const { raw } = input;
   const paramsRaw = isObj(raw.params) ? raw.params : {};
-  for (const k of Object.keys(paramsRaw)) if (!["categories", "rules", "blocks", "presets"].includes(k)) input.warnings.push(`params: unknown key "${k}" is ignored`);
+  for (const k of Object.keys(paramsRaw)) if (!["categories", "rules", "blocks", "presets", "chrome", "sections", "hidden"].includes(k)) input.warnings.push(`params: unknown key "${k}" is ignored`);
   const memory = checkMemory(raw.memory, input);
+  const sections = checkSections(paramsRaw.sections, input);
   return {
     rules: checkRules(paramsRaw.rules, input),
-    blocks: checkBlocks(paramsRaw.blocks, input, !!memory),
+    blocks: checkBlocks(paramsRaw.blocks, sections ? { ...input, categories: [...input.categories, ...sections.map((d) => d.key)] } : input, !!memory),
     presets: checkPresets(paramsRaw.presets, input),
+    chrome: checkChrome(paramsRaw.chrome, input),
+    sections,
+    hidden: checkHidden(paramsRaw.hidden, input),
     overrides: checkOverrides(raw.overrides, input),
     checkpoints: checkCheckpoints(raw.checkpoints, input),
     memory
@@ -1106,22 +1392,48 @@ function resolveCard(card, args, ctx, overrideArgs = {}) {
   }
   return { args: state, hidden, disabled, locked, missing, warnings };
 }
-function applyPreset(card, preset, args, ctx) {
-  const params = cardParamMap(card);
+function presetChain(presets, preset) {
+  const chain = [preset];
+  for (let i = 0; i < 8 && chain[0].extends; i++) {
+    const parent = presets.find((p) => p.id === chain[0].extends);
+    if (!parent || chain.includes(parent)) break;
+    chain.unshift(parent);
+  }
+  return chain;
+}
+function applyPresetTo(categories, presets, preset, args, ctx) {
+  const params = /* @__PURE__ */ new Map();
+  const catOf = /* @__PURE__ */ new Map();
+  for (const c of categories) for (const p of c.commands) {
+    params.set(p.arg, p);
+    catOf.set(p.arg, c.name);
+  }
+  const keep = new Set(preset.keep ?? []);
+  const kept = (arg) => keep.has(arg) || keep.has(`category:${catOf.get(arg)}`);
   let next = {};
   for (const [k, v] of Object.entries(args)) {
     const p = params.get(k);
-    if (preset.mode !== "replace" || !p || p.internal) next[k] = v;
+    if (preset.mode !== "replace" || !p || p.internal || kept(k)) next[k] = v;
   }
-  for (const [arg, raw] of Object.entries(preset.args)) {
-    const p = params.get(arg);
-    if (!p) continue;
-    const value = dyn(raw, { ...ctx, args: next });
-    const c = coerceParamValue(p, value);
-    next = setArgValue(p, next, arg, "value" in c ? c.value : null);
+  for (const link of presetChain(presets, preset)) {
+    for (const [arg, raw] of Object.entries(link.args)) {
+      const value = dyn(raw, { ...ctx, args: next });
+      const p = params.get(arg);
+      if (!p) {
+        if (!arg.startsWith("__")) continue;
+        if (value === null || value === void 0) delete next[arg];
+        else next[arg] = value;
+        continue;
+      }
+      const c = coerceParamValue(p, value);
+      next = setArgValue(p, next, arg, "value" in c ? c.value : null);
+    }
   }
   next.__lastPreset = preset.id;
   return next;
+}
+function applyPreset(card, preset, args, ctx) {
+  return applyPresetTo(card.params?.categories ?? [], card.params?.presets ?? [], preset, args, ctx);
 }
 function cardParamTokens(card, resolved, ctx) {
   const out = [];
@@ -1152,25 +1464,7 @@ function cardParamTokens(card, resolved, ctx) {
   return out;
 }
 
-// src/shared/strata.ts
-var STRATA_ACTION_FLAGS = /* @__PURE__ */ new Set([
-  "--setup",
-  "--no-start",
-  "--check",
-  "--update",
-  "--rollback-engine",
-  "--inspect",
-  "--prepare-pack",
-  "--browser",
-  "--move-data",
-  "--set-default-data-dir",
-  "--output"
-]);
-
-// src/shared/importCommand.ts
-var STRATA_MANAGED_FLAGS = /* @__PURE__ */ new Set(["--yes", "--no-browser", "--data-dir", ...STRATA_ACTION_FLAGS]);
-
-// src/shared/customArgs.ts
+// src/shared/customArgsParse.ts
 var CUSTOM_ARGS_KEY = "__customArgs";
 var RESERVED_FLAGS = /* @__PURE__ */ new Set(["-m", "--model", "--port"]);
 var unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
@@ -1209,16 +1503,41 @@ function parseCustomArgs(text) {
   }
   return entries;
 }
-function customArgsLaunchTokens(text) {
+function customArgsLaunchTokens(text, reserved = RESERVED_FLAGS) {
   if (typeof text !== "string" || !text.trim()) return [];
   const out = [];
   for (const e of parseCustomArgs(text)) {
-    if (RESERVED_FLAGS.has(e.flag)) continue;
+    if (reserved.has(e.flag)) continue;
     if (e.flag) out.push(e.flag);
     out.push(...e.values);
   }
   return out;
 }
+
+// src/shared/strata.ts
+var STRATA_OWN_FLAGS = /* @__PURE__ */ new Set(["--family", "--model", "--host", "--api-key", "--port", "--gguf-dir", "--data-dir", "--yes", "--no-browser"]);
+var STRATA_ACTION_FLAGS = /* @__PURE__ */ new Set([
+  "--setup",
+  "--no-start",
+  "--check",
+  "--update",
+  "--rollback-engine",
+  "--inspect",
+  "--prepare-pack",
+  "--browser",
+  "--move-data",
+  "--set-default-data-dir",
+  "--output",
+  // Saves the Download source setting and stops; the model-file roles are found by `strata scan`.
+  "--set-source",
+  "--gguf-file",
+  // Remakes the draft layer of an installed Qwen4 build; Strata's launcher runs it before a start when needed.
+  "--refresh-draft-layer"
+]);
+var STRATA_CUSTOM_RESERVED = /* @__PURE__ */ new Set([...STRATA_OWN_FLAGS, ...STRATA_ACTION_FLAGS, "--custom-label"]);
+
+// src/shared/importCommand.ts
+var STRATA_MANAGED_FLAGS = /* @__PURE__ */ new Set(["--yes", "--no-browser", "--data-dir", ...STRATA_ACTION_FLAGS]);
 
 // src/shared/engineCard.ts
 var CARD_VERSION = 1;
@@ -1227,7 +1546,7 @@ var CARD_PLACEHOLDERS = ["model", "modelDir", "port", "host", "apiKey", "engineD
 var PLACEHOLDER_RE = /\{([A-Za-z]+)\}/g;
 var PARAM_TYPES = ["boolean", "number", "string", "select", "text"];
 var WIDGET_TYPES = {
-  slider: ["number"],
+  slider: ["number", "string"],
   segmented: ["select"],
   tristate: ["boolean"],
   password: ["string", "text"],
@@ -1239,7 +1558,7 @@ var WIDGET_TYPES = {
 };
 var DYNAMIC_FIELDS = ["label", "description", "default", "min", "max"];
 var SLIDER_SCALES = ["linear", "ladder"];
-var METRIC_FORMATS = ["prometheus", "none"];
+var METRIC_FORMATS = ["prometheus", "ares", "basalt", "none"];
 var PLATFORMS = ["windows", "macos", "linux", "default"];
 var RESERVED_FOLDERS = /* @__PURE__ */ new Set(["strata-data"]);
 var refsOf = (ast) => exprRefs(ast).args;
@@ -1347,7 +1666,8 @@ function checkParam(p, where, errors, warnings, pending) {
     if (typeof q.internal !== "boolean") errors.push(`${where}.internal: must be true or false`);
     else if (q.internal && (q.offArg !== void 0 || q.format !== void 0 || exprs.emit !== void 0)) errors.push(`${where}: an internal parameter is never sent, so it cannot have "offArg", "format" or "emit"`);
   }
-  const keys = ["arg", "short", "aliases", "label", "description", "type", "default", "options", "min", "max", "placeholder", "env", "deprecated", "requireValue", "emptyLabel", "optionLabels", "offArg", "format", "widget", "slider", "internal", "repeat", "join", "valueMap", "optionsBy", "icon"];
+  if (q.common !== void 0 && typeof q.common !== "boolean") errors.push(`${where}.common: must be true or false`);
+  const keys = ["arg", "short", "aliases", "label", "description", "type", "default", "options", "min", "max", "placeholder", "env", "deprecated", "requireValue", "emptyLabel", "optionLabels", "offArg", "format", "widget", "slider", "internal", "common", "repeat", "join", "valueMap", "optionsBy", "icon"];
   for (const k of Object.keys(q)) if (!keys.includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`);
   return {
     ...q,
@@ -1466,6 +1786,52 @@ function validateForkCard(raw) {
     warnings
   };
 }
+function plainRelPath(p) {
+  return p.length > 0 && !/^([a-zA-Z]:|[\\/])/.test(p) && !p.split(/[\\/]/).some((seg) => seg === ".." || seg === "");
+}
+function checkFileList(raw, where, errors, allowWildcard) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    errors.push(`${where}: must be a list of files, or of lists of files of which any one will do`);
+    return void 0;
+  }
+  const out = [];
+  for (const entry of raw) {
+    const names = typeof entry === "string" ? [entry] : Array.isArray(entry) && entry.length > 0 && entry.every(isStr2) ? entry : null;
+    if (!names) {
+      errors.push(`${where}: each entry must be a file path, or a non-empty list of paths`);
+      return void 0;
+    }
+    for (const n of names) {
+      if (!plainRelPath(n)) {
+        errors.push(`${where}: "${n}" must be a path inside the folder, written with / (no .. and no leading /)`);
+        return void 0;
+      }
+      if (!allowWildcard && n.includes("*")) {
+        errors.push(`${where}: "${n}" has a *; a repository's files are looked up by their exact path`);
+        return void 0;
+      }
+    }
+    out.push(entry);
+  }
+  return out;
+}
+function checkDetect(raw, errors, warnings) {
+  if (!isObj3(raw)) {
+    errors.push('engine.detect: must be an object with "files"');
+    return void 0;
+  }
+  unknownKeys(raw, ["files", "repo", "roots"], "engine.detect", warnings);
+  const before = errors.length;
+  const files = checkFileList(raw.files, "engine.detect.files", errors, true);
+  const repo = raw.repo !== void 0 ? checkFileList(raw.repo, "engine.detect.repo", errors, false) : void 0;
+  let roots;
+  if (raw.roots !== void 0) {
+    if (!Array.isArray(raw.roots) || !raw.roots.every((r) => isStr2(r) && plainRelPath(r))) errors.push("engine.detect.roots: must be a list of folders inside the repository");
+    else roots = raw.roots;
+  }
+  if (errors.length > before || !files) return void 0;
+  return { files, ...repo ? { repo } : {}, ...roots ? { roots } : {} };
+}
 function validateEngineCard(raw, opts = {}) {
   const errors = [];
   const warnings = [];
@@ -1481,7 +1847,7 @@ function validateEngineCard(raw, opts = {}) {
   if (!isObj3(raw.engine) || !isStr2(raw.engine.folder)) errors.push("engine.folder: required, the engine's folder name inside the engines folder");
   else {
     folder = raw.engine.folder.trim();
-    unknownKeys(raw.engine, ["folder", "platforms"], "engine", warnings);
+    unknownKeys(raw.engine, ["folder", "platforms", "detect", "modelExtensions", "sdk", "sdkMin"], "engine", warnings);
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith(".")) errors.push("engine.folder: must be a plain folder name");
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`);
   }
@@ -1495,13 +1861,34 @@ function validateEngineCard(raw, opts = {}) {
       if (platforms.length !== p.length) warnings.push("engine.platforms: a system is listed twice");
     }
   }
+  let modelExtensions;
+  if (isObj3(raw.engine) && raw.engine.modelExtensions !== void 0) {
+    const x = raw.engine.modelExtensions;
+    if (!Array.isArray(x) || x.length === 0 || x.some((e) => !isStr2(e) || !/^\.[a-z0-9]{1,12}$/i.test(e))) {
+      errors.push('engine.modelExtensions: must be a list of file extensions, each with its dot (".basalt")');
+    } else {
+      modelExtensions = [...new Set(x.map((e) => e.toLowerCase()))];
+    }
+  }
+  let sdk;
+  if (isObj3(raw.engine) && raw.engine.sdk !== void 0) {
+    if (raw.engine.sdk === "rocm" || raw.engine.sdk === "cuda") sdk = raw.engine.sdk;
+    else errors.push('engine.sdk: must be "rocm" or "cuda"');
+  }
+  let sdkMin;
+  if (isObj3(raw.engine) && raw.engine.sdkMin !== void 0) {
+    if (!isStr2(raw.engine.sdkMin) || !/^\d+(\.\d+){0,2}$/.test(raw.engine.sdkMin)) errors.push('engine.sdkMin: must be a version such as "13.0"');
+    else if (!sdk) errors.push("engine.sdkMin: needs engine.sdk, which names the SDK it is the oldest release of");
+    else sdkMin = raw.engine.sdkMin;
+  }
+  const detect = isObj3(raw.engine) ? raw.engine.detect === void 0 ? (errors.push('engine.detect: required, the files that identify the engine: { "files": [["bin/server", "bin/server.exe"]], "repo": ["setup.py"] }'), void 0) : checkDetect(raw.engine.detect, errors, warnings) : void 0;
   let launch = null;
   if (!isObj3(raw.launch)) {
     if (opts.native) launch = { file: [], argv: [] };
     else errors.push("launch: required");
   } else {
     const l = raw.launch;
-    unknownKeys(l, ["file", "argv", "env", "ready", "stop", "metrics"], "launch", warnings);
+    unknownKeys(l, ["file", "argv", "env", "ready", "stop", "metrics", "probe"], "launch", warnings);
     const files = [];
     const addFile = (v, where) => {
       const list = Array.isArray(v) ? v : [v];
@@ -1551,6 +1938,15 @@ function validateEngineCard(raw, opts = {}) {
       if (!isObj3(l.metrics) || typeof l.metrics.format !== "string" || !METRIC_FORMATS.includes(l.metrics.format)) errors.push(`launch.metrics.format: must be one of ${METRIC_FORMATS.join(", ")}`);
       else if (l.metrics.path !== void 0 && !(isStr2(l.metrics.path) && l.metrics.path.startsWith("/"))) errors.push('launch.metrics.path: must be a path starting with "/"');
     }
+    if (l.probe !== void 0) {
+      if (!isObj3(l.probe) || !Array.isArray(l.probe.argv) || l.probe.argv.length === 0 || l.probe.argv.some((a) => !isStr2(a) || /[{}]/.test(a))) {
+        errors.push('launch.probe.argv: must be a list of arguments without placeholders, such as ["--help-json"]');
+      } else {
+        unknownKeys(l.probe, ["argv", "architectures"], "launch.probe", warnings);
+        if (l.probe.architectures !== void 0 && !(isStr2(l.probe.architectures) && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(l.probe.architectures))) errors.push('launch.probe.architectures: must be a key of the JSON, or keys joined by dots ("architectures")');
+        else if (l.probe.architectures === void 0) warnings.push('launch.probe: names nothing to read (set "architectures")');
+      }
+    }
     launch = l;
   }
   const checked = raw.params === void 0 ? void 0 : checkParams(raw.params, errors, warnings, true);
@@ -1576,18 +1972,18 @@ function validateEngineCard(raw, opts = {}) {
     }
     for (const k of Object.keys(release.assets)) if (CARD_OSES.includes(k) && !platforms.includes(k)) warnings.push(`release.assets.${k} is never used: the engine does not run on ${k}`);
   }
-  if (logic.rules || logic.blocks || logic.presets) {
-    if (!checked) errors.push("params.rules, blocks and presets need params.categories");
+  if (logic.rules || logic.blocks || logic.presets || logic.chrome || logic.sections || logic.hidden) {
+    if (!checked) errors.push("params.rules, blocks, presets and chrome need params.categories");
   }
   if (errors.length > 0 || !launch) return { card: null, errors, warnings };
-  const params = checked ? { ...checked.params, ...logic.rules ? { rules: logic.rules } : {}, ...logic.blocks ? { blocks: logic.blocks } : {}, ...logic.presets ? { presets: logic.presets } : {} } : void 0;
+  const params = checked ? { ...checked.params, ...logic.rules ? { rules: logic.rules } : {}, ...logic.blocks ? { blocks: logic.blocks } : {}, ...logic.presets ? { presets: logic.presets } : {}, ...logic.chrome ? { chrome: logic.chrome } : {}, ...logic.sections ? { sections: logic.sections } : {}, ...logic.hidden ? { hidden: logic.hidden } : {} } : void 0;
   return {
     card: {
       cardVersion: raw.cardVersion,
       id: raw.id,
       label: raw.label.trim(),
       description: typeof raw.description === "string" ? raw.description : void 0,
-      engine: { folder, ...platforms ? { platforms } : {} },
+      engine: { folder, ...platforms ? { platforms } : {}, ...modelExtensions ? { modelExtensions } : {}, ...sdk ? { sdk } : {}, ...sdkMin ? { sdkMin } : {}, detect },
       ...opts.native && isStr2(raw.native) ? { native: raw.native } : {},
       ...source ? { source } : {},
       ...install ? { install } : {},
@@ -1691,6 +2087,22 @@ function cardContextOf(input) {
   const base = emptyCardContext();
   return { ...base, ...input.context, args: input.args };
 }
+var fromTemplate = (word) => /\{(?!params\})[A-Za-z]+\}/.test(word);
+function cardReservedFlags(card) {
+  const words = card.launch.argv.flatMap((t) => Array.isArray(t) ? t : [t]);
+  const out = /* @__PURE__ */ new Set();
+  words.forEach((word, i) => {
+    if (!word.startsWith("-")) return;
+    const eq = word.indexOf("=");
+    if (eq > 0) {
+      if (fromTemplate(word.slice(eq + 1))) out.add(word.slice(0, eq));
+      return;
+    }
+    const next = words[i + 1];
+    if (next !== void 0 && !next.startsWith("-") && fromTemplate(next)) out.add(word);
+  });
+  return out;
+}
 function buildCardArgv(card, input) {
   const ctx = cardContextOf(input);
   const resolved = resolveCard(card, input.args, ctx, input.overrideArgs);
@@ -1701,7 +2113,7 @@ function buildCardArgv(card, input) {
   const argv = [];
   for (const token of card.launch.argv) {
     if (token === "{params}") {
-      argv.push(...cardParamTokens(card, resolved, ctx), ...customArgsLaunchTokens(resolved.args[CUSTOM_ARGS_KEY]));
+      argv.push(...cardParamTokens(card, resolved, ctx), ...customArgsLaunchTokens(resolved.args[CUSTOM_ARGS_KEY], cardReservedFlags(card)));
       continue;
     }
     if (Array.isArray(token)) {
@@ -1724,10 +2136,14 @@ function lintCard(v) {
   if (!card) return out;
   const argvText = JSON.stringify(card.launch.argv);
   const params = cardParams(card);
-  if (!/\{port\}/.test(argvText) && !JSON.stringify(card.launch.env ?? {}).includes("{port}") && !params.some((p) => /port/i.test(p.arg))) {
+  const native = card.native !== void 0;
+  if (!native && params.filter((x) => !x.internal).length >= 15 && !params.some((x) => x.common)) {
+    out.push('The card has many parameters and marks none of them "common": true, so there is no Common view and everything is always listed.');
+  }
+  if (!native && !/\{port\}/.test(argvText) && !JSON.stringify(card.launch.env ?? {}).includes("{port}") && !params.some((p) => /port/i.test(p.arg))) {
     out.push("The launch arguments never pass {port}. XLM Studio waits for the engine on its port, so the engine must be told to listen on it.");
   }
-  if (params.length > 0 && !card.launch.argv.includes("{params}")) {
+  if (!native && params.length > 0 && !card.launch.argv.includes("{params}")) {
     out.push('The card lists parameters but "launch.argv" has no "{params}" entry, so none of them is ever sent.');
   }
   const platformFiles = card.launch.file;
@@ -1741,7 +2157,7 @@ function lintCard(v) {
       if (!(declared && !declared.includes("windows"))) out.push(`The launcher (${list.join(", ")}) is a shell script, so the engine cannot start on Windows. If it does not run there, leave windows out of "engine.platforms"; otherwise add a "windows" launcher.`);
     }
   }
-  if (all.length === 0) out.push("The card names no launcher.");
+  if (!native && all.length === 0) out.push("The card names no launcher.");
   for (const p of params) {
     if (!p.description && p.exprs?.description === void 0) out.push(`${p.arg} has no description, so a user cannot tell what it does.`);
     if (!p.arg.startsWith("-")) out.push(`${p.arg} does not start with "-". Parameters are command-line flags; check that this is what the engine takes.`);

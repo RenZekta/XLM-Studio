@@ -9,6 +9,7 @@ import { installRocmSdk, findInstalledRocm, rocmUpdateAvailable, resolveRocmTarb
 import { rocmGpu, rocmOsFor, ROCM_PIP_INDEX, type RocmSdkSource } from '../shared/rocm'
 import { findCudaRoot, missingCudaParts } from './cudaSdk'
 import { installCudaToolkit, resolveCudaInstaller, cudaUpdateAvailable } from './cudaInstaller'
+import { installCudaRedist, cudaRedistUpdateAvailable, resolveCudaRedist } from './cudaRedist'
 import {
   planTools, requiredToolsFor, isManagedTool, packageNames, describeCommand, parseWingetAvailable, TOOL_LABELS, WINGET_NOTHING_TO_DO,
   type ToolId, type PackageManager, type PlannedCommand
@@ -242,7 +243,9 @@ export async function outdatedTools(tools: ToolId[], ctx: ToolsContext): Promise
       // A pinned series (12.4) is not moved to another one; the newest is
       // compared with what winget lists.
       if (ctx.cudaSeries || updateAttempted.has(attemptKey(tool, pm, ctx))) continue
-      if (await cachedCheck('cuda|newest', () => cudaUpdateAvailable(wingetBin))) result.push(tool)
+      // On Linux only a toolkit the app installed is updated (NVIDIA's list is compared with it).
+      const check = process.platform === 'win32' ? () => cudaUpdateAvailable(wingetBin) : () => cudaRedistUpdateAvailable({ rootDir: ctx.rootDir })
+      if (await cachedCheck(`cuda|newest|${process.platform === 'win32' ? '' : ctx.rootDir}`, check)) result.push(tool)
       continue
     }
     if (isManagedTool(tool, process.platform)) {
@@ -364,7 +367,9 @@ export async function installBuildTools(tools: ToolId[], mode: 'install' | 'upda
       }
     }
     if (plan.managed.includes('cuda')) {
-      const res = await installCudaToolkit({ rootDir: ctx.rootDir, series: ctx.cudaSeries, winget: wingetBin }, hooks)
+      const res = process.platform === 'win32'
+        ? await installCudaToolkit({ rootDir: ctx.rootDir, series: ctx.cudaSeries, winget: wingetBin }, hooks)
+        : await installCudaRedist({ rootDir: ctx.rootDir, series: ctx.cudaSeries }, hooks)
       if (!res.ok) fail(res.error)
     }
     if (plan.managed.includes('hip')) {
@@ -418,10 +423,13 @@ export async function buildToolsStatus(type: string, ctx: ToolsContext): Promise
   const status: ToolStatus[] = []
   for (const id of required) {
     const entry: ToolStatus = { id, label: TOOL_LABELS[id], present: present(id), installable: !manual.has(id), reason: manual.get(id), outdated: outdated.has(id) }
-    if (!entry.present && id === 'cuda' && process.platform !== 'win32' && ctx.cudaSeries) {
-      // The distribution's package is whatever version it ships; a specific one comes from NVIDIA.
-      entry.installable = false
-      entry.reason = `CUDA ${ctx.cudaSeries} is not in your distribution's packages. Install it from https://developer.nvidia.com/cuda-toolkit-archive (a runfile or NVIDIA's repository) and build again.`
+    if (!entry.present && id === 'cuda' && process.platform === 'linux') {
+      // Downloaded from NVIDIA by the app, into the engines folder, with no administrator rights.
+      const found = await resolveCudaRedist({ series: ctx.cudaSeries }).catch(() => null)
+      const size = found ? found.components.reduce((n, c) => n + c.size, 0) : 0
+      entry.detail = found
+        ? `NVIDIA CUDA Toolkit ${found.release} from NVIDIA's archives, a download of ${size ? `about ${(size / 1e9).toFixed(1)} GB` : 'about 1 GB'}, installed in the engines folder`
+        : `NVIDIA's download site could not be asked for a CUDA release${ctx.cudaSeries ? ` ${ctx.cudaSeries}` : ''} just now`
     } else if (!entry.present && id === 'cuda' && isManagedTool(id, process.platform)) {
       const found = await resolveCudaInstaller(ctx.cudaSeries, { winget: wingetBin }).catch(() => null)
       entry.detail = found ? `NVIDIA CUDA Toolkit ${found.version}, a download of several GB` : 'winget could not be asked for the CUDA installer just now'

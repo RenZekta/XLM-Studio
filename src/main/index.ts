@@ -4,6 +4,8 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcHandlers, cleanupAllProcesses, getRunningProcessCount } from './ipc'
 import { shutdownMcpLayer } from './mcpServer'
 import { resolveAppIcon } from './appIcon'
+import { relaunchIfRtTimeCapped } from './rtLimits'
+relaunchIfRtTimeCapped()
 function createWindow(): void {
   const icon = resolveAppIcon()
   const mainWindow = new BrowserWindow({

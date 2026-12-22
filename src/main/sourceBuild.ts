@@ -12,17 +12,20 @@ import { isCudaType, cudaTypeVersion } from '../shared/sourceBuild'
 import { systemCudaRoot, findCudaRoot, missingCudaParts, describeCudaToolkit, cudaToolchain, cudaGeneratorArgs, cudaRuntimeEnv } from './cudaSdk'
 import { removeCudaInstallers } from './cudaInstaller'
 import { workDirs } from './workDirs'
+import { engineDir } from './engineFamily'
 import { dirname, relative } from 'path'
-import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
+import { NATIVE_PLATFORM, BACKEND_TYPE_MARKER, SOURCE_MARKER, platformOfBuildDir, installVersionName } from './buildPlatform'
 import { parseLsRemote, parseBuildProgress, sourceBuildType, sourceVersionName, isReleaseTag, releaseBaseOf } from '../shared/sourceBuild'
 import { compareBackendVersions } from '../shared/backendVersion'
+import { writeInstallMarker } from './installMarker'
 import type { SourceBuild, InstalledBuildKinds } from '../shared/types'
 
 // Compiles an engine repository on this machine. Everything here is plain Node
 // so it can run without Electron: the caller supplies logging, progress and
 // the means to kill a process tree.
 //
-// Layout, per tracked repo folder:
+// Layout, per tracked repo folder (engineDir: the llama.cpp engines share the llama.cpp
+// folder, <engines folder>/llama.cpp/<repo folder>, see engineFamily.ts):
 //   <repo>/.work/<os>/source/        the clone
 //   <repo>/.work/<os>/build/<type>/  CMake build tree (kept so a rebuild is incremental)
 //   <repo>/<type>/<version>/         the installed build, same shape as a release
@@ -31,9 +34,8 @@ import type { SourceBuild, InstalledBuildKinds } from '../shared/types'
 // installed engines are listed.
 
 export { SOURCE_DIRNAME, BUILD_DIRNAME, WORK_DIRNAME, workDirs, cloneOsOf } from './workDirs'
-// Written into an installed build's folder. It tells a compiled build from a
-// downloaded one in the same type folder and records what it was built from.
-export const SOURCE_MARKER = '.xlm-source.json'
+// SOURCE_MARKER records what a compiled build was made from.
+export { SOURCE_MARKER }
 
 export interface SourceMarker {
   repo: string
@@ -121,7 +123,7 @@ export async function remoteBranchCommit(slug: string, branch?: string): Promise
 export function scanSourceBuilds(rootDirs: string[], folderName: string, remoteCommit: string | null): SourceBuild[] {
   const newest = new Map<string, { build: SourceBuild; builtAt: number }>()
   for (const root of rootDirs) {
-    const forkDir = join(root, folderName)
+    const forkDir = engineDir(root, folderName)
     let types: import('fs').Dirent[]
     try { types = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
     for (const t of types) {
@@ -151,7 +153,7 @@ export function scanSourceBuilds(rootDirs: string[], folderName: string, remoteC
 export function installedBuildKinds(rootDirs: string[], folderName: string): InstalledBuildKinds {
   const kinds: InstalledBuildKinds = { binary: false, source: false }
   for (const root of rootDirs) {
-    const forkDir = join(root, folderName)
+    const forkDir = engineDir(root, folderName)
     let types: import('fs').Dirent[]
     try { types = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
     for (const t of types) {
@@ -182,9 +184,13 @@ export function installedBuildKinds(rootDirs: string[], folderName: string): Ins
 // an older tag than the build really is. Whichever of the two says newer counts.
 // `explain` also reports what is kept and why, for the build log; removals and
 // failures to remove are always reported.
-export async function pruneSupersededBuilds(rootDirs: string[], folderName: string, note?: (line: string) => void, explain = false): Promise<void> {
+export async function pruneSupersededBuilds(
+  rootDirs: string[], folderName: string, note?: (line: string) => void, explain = false,
+  // Asked before each removal; false keeps the folder (an install a Template is pinned to).
+  mayRemove?: (versionDir: string, ref: { backendKey: string; backendType: string; name: string }) => Promise<boolean>
+): Promise<void> {
   for (const root of rootDirs) {
-    const forkDir = join(root, folderName)
+    const forkDir = engineDir(root, folderName)
     const srcDir = workDirs(forkDir).source
     let types: import('fs').Dirent[]
     try { types = readdirSync(forkDir, { withFileTypes: true }) } catch { continue }
@@ -220,6 +226,10 @@ export async function pruneSupersededBuilds(rootDirs: string[], folderName: stri
           if (!made) { if (explain) note?.(`Kept the download ${t.name}/${v.name}: the release this build stands for could not be worked out.`); continue }
           if (compareBackendVersions(release, made) > 0) { if (explain) note?.(`Kept the download ${t.name}/${v.name}: it is newer than this build (${made}).`); continue }
           reason = `the download of ${release}, which this build (${made}) replaces`
+        }
+        if (mayRemove && !(await mayRemove(join(typeDir, v.name), { backendKey: folderName, backendType: t.name, name: v.name }))) {
+          if (explain) note?.(`Kept ${t.name}/${v.name}: ${reason}, but it is kept (pinned by a Template, or kept for manual cleanup).`)
+          continue
         }
         try {
           await fsPromises.rm(join(typeDir, v.name), { recursive: true, force: true })
@@ -379,6 +389,8 @@ export interface SourceBuildHooks {
   progress: (phase: BuildPhase, percent: number) => void
   killTree: (proc: ChildProcess) => Promise<void>
   signal: AbortSignal
+  // Asked before an older build is removed after a new one is installed.
+  mayRemove?: (versionDir: string, ref: { backendKey: string; backendType: string; name: string }) => Promise<boolean>
 }
 
 export type SourceBuildResult =
@@ -636,7 +648,7 @@ export async function buildFromSource(job: SourceBuildJob, hooks: SourceBuildHoo
     }
     if (job.type === 'rocm' && !tc.hip && !job.rocmRoot) note('Warning: no ROCm/HIP SDK with the HIP CMake package and a compiler was found. The configure step will probably fail.')
 
-    const forkDir = join(job.rootDir, job.folderName)
+    const forkDir = engineDir(job.rootDir, job.folderName)
     // This OS's own clone and build tree; another system's are never touched.
     const work = workDirs(forkDir)
     const srcDir = work.source
@@ -818,8 +830,9 @@ export async function buildFromSource(job: SourceBuildJob, hooks: SourceBuildHoo
     }
     const marker: SourceMarker = { repo: job.repo, branch: job.branch ?? null, commit, type: job.type, extraArgs: job.extraArgs, gpuTarget: job.gpuTarget, rocmRoot: job.type === 'rocm' ? job.rocmRoot : undefined, cudaRoot: cudaHome ?? undefined, builtAt: Date.now() }
     await fsPromises.writeFile(join(dst, SOURCE_MARKER), JSON.stringify(marker, null, 2))
+    await writeInstallMarker(dst, { via: 'source', repo: job.repo, version: finalVersion, commit })
 
-    await pruneSupersededBuilds([job.rootDir], job.folderName, note, true)
+    await pruneSupersededBuilds([job.rootDir], job.folderName, note, true, hooks.mayRemove)
     // The build worked with this toolkit, so its installer is no longer needed.
     if (isCudaType(job.type)) await removeCudaInstallers(job.rootDir)
     note(`Installed ${finalVersion} to ${dst}`)

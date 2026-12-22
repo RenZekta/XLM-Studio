@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { Terminal, Trash, Pause, Play, Upload } from 'lucide-react'
 import SelectMenu from './SelectMenu'
-import { isBuildLogId } from '../../../shared/sourceBuild'
+import { listLogSources } from '../../../shared/logSources'
 
 interface LogEntry {
   id: string
@@ -90,18 +90,15 @@ export default function LogsView() {
     }
   }, [logs, paused])
 
-  const runningModels = cards.filter(c => c.status === 'running')
-  // Engine builds are not Templates, so each one that has logged is listed by
+  // Engine builds and harnesses are not Templates, so each one that has logged is listed by
   // the name its first line carried.
-  const buildSources = useMemo(() => {
-    const seen = new Map<string, string>()
-    for (const l of storeLogs) if (isBuildLogId(l.id) && !seen.has(l.id)) seen.set(l.id, l.name)
-    return [...seen]
-  }, [storeLogs])
+  const sources = useMemo(
+    () => listLogSources(storeLogs, cards.filter(c => c.status === 'running').map(c => ({ id: c.template.id, name: c.template.name }))),
+    [storeLogs, cards]
+  )
   const sourceOptions = [
     { value: 'all', label: 'Everything' },
-    ...runningModels.map(c => ({ value: c.template.id, label: c.template.name })),
-    ...buildSources.map(([id, name]) => ({ value: id, label: name }))
+    ...sources.map(s => ({ value: s.id, label: s.name }))
   ]
   // A model that has stopped is no longer listed, and showing nothing selected
   // would be worse than showing everything.
@@ -175,6 +172,7 @@ export default function LogsView() {
           value={selectedModel}
           onChange={setLogsSource}
           options={sourceOptions}
+          followEnd
         />
         <input
           className="form-input"

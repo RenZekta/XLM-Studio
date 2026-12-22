@@ -81,12 +81,21 @@ sync with each other.
 
 `.github/VERSION` is the only place a release version is edited. Do not change
 the `version` field in `package.json` or `package-lock.json` by hand:
-`scripts/sync-version.js` copies it there before `npm run dev` and
-`npm run package`. Pushing to `main` releases it through
+`scripts/sync-version.js` copies that version into both automatically, before
+`npm run dev` and `npm run package`, via the `predev`/`prepackage` hooks. If the
+build tools are invoked directly rather than through `npm run`, run
+`npm run prepackage` first. Pushing to `main` releases it through
 `.github/workflows/build.yml`: a new version creates the release and tag, and
 a push on the same version rebuilds the installers (or only moves the tag when
-just docs changed) so the release's source archive stays current. The logic is
-in `.github/scripts/release.sh`. Tags are the bare version (`2.2.0`).
+just docs changed) so the release's source archive stays current. Platforms
+publish independently: one that fails or never gets a runner (macOS) is listed
+in the release notes and filled in by a later run, without blocking the others.
+The logic is in `.github/scripts/release.sh`, the per-OS build in
+`.github/workflows/package.yml`. Tags are the bare version (`2.2.0`).
+
+`scripts/write-build-info.js` records the commit a build is made from in
+`resources/build-info.json` (ignored by git); the app compares it with its
+branch to offer updates within one version.
 
 ## Typechecking
 

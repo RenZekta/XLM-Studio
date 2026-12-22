@@ -3,8 +3,10 @@ import { useStore } from '../store/useStore'
 import { Link2, Database, Shield, Copy, Check, Server, Save } from 'lucide-react'
 import SegmentedToggle from './SegmentedToggle'
 import CardOverridesPanel from './CardOverridesPanel'
+import HybridSlider from './HybridSlider'
+import { DEFAULT_CONTEXT_DENSE, DEFAULT_CONTEXT_MOE } from '../../../shared/cardGlobals'
 import { ENGINE_IDS, engineDef, type EngineId } from '../../../shared/engines'
-import { formatWithSpaces, parseSpacedNumber, CONTEXT_POWER_OF_TWO_STEPS, snapToNearestPowerOfTwo, indexOnLadder } from '../utils/contextFormat'
+import { formatWithSpaces, parseSpacedNumber, CONTEXT_POWER_OF_TWO_STEPS, snapToNearestPowerOfTwo, indexOnLadder, ladderUpTo } from '../utils/contextFormat'
 
 
 // Base URL field — LM Studio style.
@@ -267,6 +269,57 @@ export default function OverridesView() {
               />
             )}
           </div>
+        </div>
+      </div>
+
+      <div className="settings-section">
+        <div className="settings-section-title"><Database /> Default Context</div>
+        <div className="settings-row" style={{ borderBottom: 'none', flexDirection: 'column', alignItems: 'stretch', gap: 14 }}>
+          <div className="settings-row-sub" style={{ marginTop: -4 }}>
+            The context a new Template asks for under Quick, on every engine. A value above the model's own context is capped at it. 0 leaves the context to the engine (no flag).
+          </div>
+          {([
+            { label: 'Dense models', use2x: modelDefaults.defaultContextDense2x ?? false, twoXField: 'defaultContextDense2x', useMax: modelDefaults.defaultContextDenseMax ?? false, maxField: 'defaultContextDenseMax', value: modelDefaults.defaultContextDense ?? DEFAULT_CONTEXT_DENSE, valueField: 'defaultContextDense' },
+            { label: 'MoE models', use2x: modelDefaults.defaultContextMoe2x ?? false, twoXField: 'defaultContextMoe2x', useMax: modelDefaults.defaultContextMoeMax ?? true, maxField: 'defaultContextMoeMax', value: modelDefaults.defaultContextMoe ?? DEFAULT_CONTEXT_MOE, valueField: 'defaultContextMoe' }
+          ] as const).map(k => {
+            const save = async (patch: Record<string, unknown>) => {
+              const d = { ...modelDefaults, ...patch }
+              setModelDefaults(d); try { await window.api?.setModelDefaults?.(d) } catch {}
+            }
+            return (
+              <div key={k.valueField} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div className="settings-row-label">{k.label}</div>
+                    <div className="settings-row-sub">Use the model's maximum context</div>
+                  </div>
+                  <div className="toggle-wrap">
+                    <label className="toggle">
+                      <input type="checkbox" checked={k.useMax} onChange={e => save({ [k.maxField]: e.target.checked })} />
+                      <span className="toggle-track"></span><span className="toggle-thumb"></span>
+                    </label>
+                  </div>
+                </div>
+                {!k.useMax && (
+                  <>
+                    <HybridSlider
+                      value={k.value} min={0} max={1048576} step={1024} useSpacedFormat
+                      use2xIncrements={k.use2x} ladderSteps={CONTEXT_POWER_OF_TWO_STEPS}
+                      onChange={v => save({ [k.valueField]: Math.max(0, Math.min(1048576, Math.round(Number(v) || 0))) })}
+                    />
+                    {/* The same switch the engine cards have: the slider moves along 2k, 4k, 8k, ... */}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={k.use2x} onChange={e => {
+                        const on = e.target.checked
+                        save({ [k.twoXField]: on, ...(on && k.value > 0 ? { [k.valueField]: snapToNearestPowerOfTwo(k.value, ladderUpTo(1048576, CONTEXT_POWER_OF_TWO_STEPS)) } : {}) })
+                      }} />
+                      Use 2x increments
+                    </label>
+                  </>
+                )}
+              </div>
+            )
+          })}
         </div>
       </div>
 

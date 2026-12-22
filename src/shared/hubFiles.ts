@@ -3,6 +3,7 @@
 // ("name-00001-of-00004.gguf") that only work together.
 import { parseShardName } from './ggufShards'
 import { isStrataPackFile, strataPackRole } from './strataPack'
+import { parseBasaltPartName } from './basaltPack'
 
 export interface HubFile {
   name: string        // path inside the repo
@@ -52,7 +53,10 @@ export function groupHubFiles(files: HubFile[], repoName: string): HubEntry[] {
   for (const f of files) {
     const folder = dirOf(f.name)
     const base = baseOf(f.name)
-    const shard = parseShardName(base)
+    // The parts of a .basalt pack (NAME-01.basalt, NAME-02.basalt, ...) do not say how many there are:
+    // the set is as long as its highest number, and complete when none below it is missing.
+    const part = parseBasaltPartName(base)
+    const shard = part ? { prefix: `${part.prefix}${part.ext}`, index: part.index, total: 0 } : parseShardName(base)
     const shardCount = shard ? shard.total : 1
     const key = shard ? `${folder}/${shard.prefix}-of-${shardCount}` : f.name
     let entry = entries.get(key)
@@ -76,6 +80,7 @@ export function groupHubFiles(files: HubFile[], repoName: string): HubEntry[] {
     const ranked = entry.shards.map((f, i) => ({ f, n: order[i] })).sort((a, b) => a.n - b.n)
     entry.shards = ranked.map(r => r.f)
     entry.size = entry.shards.reduce((sum, f) => sum + f.size, 0)
+    if (entry.shardCount === 0) entry.shardCount = ranked.length ? ranked[ranked.length - 1].n : 1
     entry.complete = ranked.length === entry.shardCount && ranked.every((r, i) => r.n === i + 1)
     entry.support = entry.shards.some(f => MMPROJ_RE.test(f.name) || (isStrataPackFile(f.name) && strataPackRole(baseOf(f.name)) !== 'model')) ||
       entry.folder.split('/').some(part => SUPPORT_FOLDER_RE.test(part)) ||

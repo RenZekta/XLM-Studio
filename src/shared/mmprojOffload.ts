@@ -5,6 +5,9 @@ import type { MmprojOffloadMode } from './types'
 // does.
 export const MMPROJ_OFFLOAD_MODE_KEY = '__mmprojOffloadMode'
 
+// Set while the projector path is the user's own pick (Manual selection): the detected file never replaces it.
+export const MMPROJ_PINNED_KEY = '__mmproj_pinned'
+
 export function getMmprojOffloadMode(args: Record<string, any> | undefined): MmprojOffloadMode {
   const v = args?.[MMPROJ_OFFLOAD_MODE_KEY]
   return v === 'disabled' || v === 'enabled' ? v : 'follow'

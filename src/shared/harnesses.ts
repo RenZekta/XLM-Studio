@@ -101,6 +101,9 @@ export function isHarnessId(v: unknown): v is HarnessId {
 export interface HarnessSettings {
   // Harnesses that keep an "XLM Studio" provider.
   syncOn: HarnessId[]
+  // Harnesses the person switched off. An installed harness gets the provider unless it is here,
+  // so the choice outlasts a removal and a reinstall.
+  syncOff: HarnessId[]
   autoUpdate: boolean
   // The share of a model's context window a harness may ask for as one reply
   // (its max output tokens). A reply as long as the whole window leaves no room
@@ -118,7 +121,7 @@ export interface HarnessSettings {
   pithagorasWorkspacesDir: string
 }
 
-export const DEFAULT_MAX_OUTPUT_PERCENT = 85
+export const DEFAULT_MAX_OUTPUT_PERCENT = 13
 
 export function clampMaxOutputPercent(v: unknown): number {
   const n = Math.round(Number(v))
@@ -133,7 +136,8 @@ export function maxOutputTokens(contextWindow: number, percent: number): number 
 
 export const DEFAULT_HARNESS_SETTINGS: HarnessSettings = {
   syncOn: [],
-  autoUpdate: false,
+  syncOff: [],
+  autoUpdate: true,
   maxOutputPercent: DEFAULT_MAX_OUTPUT_PERCENT,
   configDirs: {},
   pithagorasDir: '',
@@ -150,15 +154,24 @@ export function migrateHarnessSettings(raw: any): HarnessSettings {
     }
   }
   let syncOn: HarnessId[] = []
-  if (Array.isArray(raw?.syncOn)) syncOn = raw.syncOn.filter(isHarnessId)
-  else if (raw?.syncEnabled) {
+  let syncOff: HarnessId[] = []
+  if (Array.isArray(raw?.syncOn)) {
+    syncOn = raw.syncOn.filter(isHarnessId)
+    // Settings from before the opt-out list: once any harness was on, the ones left off were chosen.
+    syncOff = Array.isArray(raw.syncOff) ? raw.syncOff.filter(isHarnessId) : syncOn.length ? HARNESS_ORDER.filter(id => !syncOn.includes(id)) : []
+  } else if (raw?.syncEnabled) {
     // The master switch this replaced: on meant the first four harnesses except the ones turned off.
     const off: unknown[] = Array.isArray(raw.syncOff) ? raw.syncOff : []
     syncOn = HARNESS_ORDER.filter(id => ['dsh', 'opencode', 'pi', 'pithagoras'].includes(id) && !off.includes(id))
+    syncOff = HARNESS_ORDER.filter(id => off.includes(id))
+  } else if (raw?.syncEnabled === false) {
+    syncOff = [...HARNESS_ORDER]
   }
   return {
     syncOn: HARNESS_ORDER.filter(id => syncOn.includes(id)),
-    autoUpdate: !!raw?.autoUpdate,
+    syncOff: HARNESS_ORDER.filter(id => syncOff.includes(id) && !syncOn.includes(id)),
+    // A saved choice is kept; settings with none (a new install) take the default.
+    autoUpdate: typeof raw?.autoUpdate === 'boolean' ? raw.autoUpdate : DEFAULT_HARNESS_SETTINGS.autoUpdate,
     maxOutputPercent: raw?.maxOutputPercent === undefined ? DEFAULT_MAX_OUTPUT_PERCENT : clampMaxOutputPercent(raw.maxOutputPercent),
     configDirs,
     pithagorasDir: typeof raw?.pithagorasDir === 'string' ? raw.pithagorasDir.trim() : '',
@@ -262,7 +275,7 @@ export interface ProviderBuildInput {
   nativeContext: (modelPath: string) => number | null
   // The model's chat template from its GGUF header, when known.
   chatTemplate: (modelPath: string) => string | null
-  // The share of the context window offered as max output tokens; 85 when absent.
+  // The share of the context window offered as max output tokens; 13 when absent.
   maxOutputPercent?: number
 }
 

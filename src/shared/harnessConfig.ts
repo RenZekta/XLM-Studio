@@ -169,9 +169,53 @@ function childMap(parent: YAMLMap, key: string): YAMLMap {
 
 const DSH_MCP_ID = 'xlm-studio-mcp'
 
-// A plugin entry of the MCP client, one per server, found by its id.
-function dshMcpIndex(items: unknown[]): number {
-  return items.findIndex(item => isMap(item) && item.get('id') === DSH_MCP_ID)
+// dsh addresses a patch row by its id: a row without `insert` overrides the
+// base row of that id, and is skipped when no base bundle mounts one. The MCP
+// client is mounted by no bundle, so its row must arrive inside `insert`.
+interface DshMcpHolder {
+  index: number
+  // The row's position inside the wrapper's insert list; null for a bare row.
+  inner: number | null
+}
+
+// A replacement row keeps the comments and spacing around the one it replaces.
+function replaceNode(doc: Document, old: unknown, value: unknown): unknown {
+  const node = doc.createNode(value) as YAMLMap
+  if (isMap(old)) {
+    node.commentBefore = old.commentBefore
+    node.comment = old.comment
+    node.spaceBefore = old.spaceBefore
+  }
+  return node
+}
+
+function insertSeq(item: unknown): YAMLSeq | null {
+  if (!isMap(item)) return null
+  const list = item.get('insert', true)
+  return isSeq(list) ? list : null
+}
+
+// Patch rows that carry the MCP entry, bare (older builds) or inside `insert`.
+function dshMcpHolders(items: unknown[]): DshMcpHolder[] {
+  const holders: DshMcpHolder[] = []
+  items.forEach((item, index) => {
+    if (!isMap(item)) return
+    if (item.get('id') === DSH_MCP_ID) { holders.push({ index, inner: null }); return }
+    const list = insertSeq(item)
+    const inner = list ? list.items.findIndex(row => isMap(row) && row.get('id') === DSH_MCP_ID) : -1
+    if (inner >= 0) holders.push({ index, inner })
+  })
+  return holders
+}
+
+// Takes the entry out of one holder; a wrapper left with nothing else goes too.
+// Holders are dropped last to first so earlier indexes stay valid.
+function dropDshMcpHolder(items: unknown[], h: DshMcpHolder): void {
+  const wrapper = items[h.index]
+  const list = insertSeq(wrapper)
+  if (h.inner === null || !list || !isMap(wrapper)) { items.splice(h.index, 1); return }
+  list.items.splice(h.inner, 1)
+  if (list.items.length === 0 && wrapper.items.length === 1) items.splice(h.index, 1)
 }
 
 export function syncDshPatch(text: string | null, providers: HarnessProvider[], mcp: HarnessMcp | null = null): SyncResult {
@@ -214,12 +258,13 @@ export function syncDshPatch(text: string | null, providers: HarnessProvider[], 
     }
   }
 
-  // XLM Studio's MCP server: a plugin entry of the generic MCP client.
-  const at = dshMcpIndex(seq.items)
-  if (!mcp) {
-    if (at >= 0) { seq.items.splice(at, 1); touched = true }
-  } else {
-    const want = {
+  // XLM Studio's MCP server: a plugin entry of the generic MCP client. Two
+  // rows naming one serverName collide in dsh, so only the first holder stays.
+  const holders = dshMcpHolders(seq.items)
+  const extra = mcp ? holders.slice(1) : holders
+  for (const h of [...extra].reverse()) { dropDshMcpHolder(seq.items, h); touched = true }
+  if (mcp) {
+    const row = {
       id: DSH_MCP_ID,
       name: '@deepseek-ai/dsh-mcp-client',
       config: {
@@ -228,11 +273,22 @@ export function syncDshPatch(text: string | null, providers: HarnessProvider[], 
         url: mcp.url,
         headers: { Authorization: `Bearer ${mcp.token}` },
         // Starting and benchmarking a model can take minutes.
-        toolCallTimeoutMs: 300000
+        toolCallTimeoutMs: 300000,
+        // The client gives up after 10 failures and leaves the tools
+        // unregistered; the app's HTTP server can be away longer than that.
+        reconnect: { maxAttempts: 100000 }
       }
     }
-    if (at < 0) { seq.items.push(doc.createNode(want)); touched = true } else if (!sameJson((seq.items[at] as YAMLMap).toJSON(), want)) {
-      seq.items[at] = doc.createNode(want)
+    const first = holders[0]
+    const list = first ? insertSeq(seq.items[first.index]) : null
+    if (!first) {
+      seq.items.push(doc.createNode({ insert: [row] }))
+      touched = true
+    } else if (first.inner === null || !list) {
+      seq.items[first.index] = replaceNode(doc, seq.items[first.index], { insert: [row] })
+      touched = true
+    } else if (!sameJson((list.items[first.inner] as YAMLMap).toJSON(), row)) {
+      list.items[first.inner] = replaceNode(doc, list.items[first.inner], row)
       touched = true
     }
   }

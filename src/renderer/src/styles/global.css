@@ -1619,16 +1619,18 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
    Context Size is a card of its own, so it already has the base look. These two
    classes give the same look to rows that used to override it inline.
    - cmd-row-flat: a row inside a section card (Speculative Decoding and its
-     modifiers). Unchanged it has no box; changed it gets the outline and tint.
+     modifiers; every row inside .spec-widget is one). Unchanged it has no box; changed it gets the outline and tint.
      Its padding keeps the label clear of the bar at the left edge.
    - cmd-row-card: a row that is a card of its own, a little tighter than the
      default one (Reasoning Budget, MoE, memory overhead). */
-.cmd-row.cmd-row-flat {
+.cmd-row.cmd-row-flat,
+.spec-widget .cmd-row {
   padding: 6px 10px 6px 14px;
   border-color: transparent;
   background: transparent;
 }
-.cmd-row.cmd-row-flat:not(.changed-param):hover { border-color: transparent; }
+.cmd-row.cmd-row-flat:not(.changed-param):hover,
+.spec-widget .cmd-row:not(.changed-param):hover { border-color: transparent; }
 .cmd-row.cmd-row-card { padding: 8px 12px 8px 14px; }
 .cmd-row.cmd-row-flat.changed-param,
 .cmd-row.cmd-row-card.changed-param {
@@ -1776,15 +1778,6 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .preset-btn.quick:hover:not(:disabled) {
   background: rgba(217,119,6,.15);
   border-color: rgba(217,119,6,.5);
-}
-.preset-btn.clear {
-  color: var(--text-secondary);
-  background: var(--bg);
-  border-color: var(--border);
-}
-.preset-btn.clear:hover:not(:disabled) {
-  color: var(--text);
-  border-color: var(--border-strong);
 }
 .preset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 

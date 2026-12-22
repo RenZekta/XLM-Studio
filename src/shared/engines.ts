@@ -46,6 +46,8 @@ export interface EngineDef {
   followLabel: string
   // Set for engines defined by a card.
   card?: EngineCard
+  // The file extensions of the models an engine with a format of its own runs (".basalt").
+  modelExtensions?: string[]
   // The Template names an engine whose card is not loaded.
   missing?: boolean
 }
@@ -143,8 +145,11 @@ export function modelSpecificEngines(): EngineDef[] {
 // What a model-specific engine needs to know about a model to take it:
 // Strata runs files it recognises exactly or by layout. Generic engines take
 // any model.
-export function engineAcceptsModel(engine: EngineId, meta: { strata?: { kind?: string } } | null | undefined): boolean {
-  if (engineDef(engine).kind === 'generic') return true
+export function engineAcceptsModel(engine: EngineId, meta: { strata?: { kind?: string } } | null | undefined, modelPath?: string): boolean {
+  const def = engineDef(engine)
+  // An engine with a model format of its own takes the files of that format.
+  if (def.modelExtensions) return !!modelPath && def.modelExtensions.some(ext => modelPath.toLowerCase().endsWith(ext))
+  if (def.kind === 'generic') return true
   if (engine === 'strata') return meta?.strata?.kind === 'known' || meta?.strata?.kind === 'layout'
   return false
 }

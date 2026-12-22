@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react'
 import { RotateCcw } from 'lucide-react'
-import { formatWithSpaces, parseSpacedNumber, snapToNearestPowerOfTwo, indexOnLadder, ladderUpTo } from '../utils/contextFormat'
+import { formatWithSpaces, parseSpacedNumber, snapTypedContext, indexOnLadder, ladderStops } from '../utils/contextFormat'
 
 interface Props {
   value: any
@@ -28,30 +28,34 @@ interface Props {
 // - Moving the slider updates the text, and vice-versa.
 // - When allowAuto is true, clearing the text (or typing "auto") removes the
 //   value entirely so the backend falls back to its native auto-detect.
-// - When the value is empty/auto, the slider renders at the recommended (or
-//   default) position in a dimmed "ghost" state so the user sees where it
-//   would land if engaged.
+// - When allowAuto is true the slider has a first notch of its own for auto,
+//   one step before `min`: at the very start the value is unset (no flag is
+//   passed), and every notch after it is a value, from `min` up.
 export default function HybridSlider({
-  value, min, max, step = 1, onChange, placeholder, defaultVal,
+  value, min, max, step = 1, onChange, placeholder,
   allowAuto = false, recommended, recommendedLabel, disabled,
   useSpacedFormat = false, use2xIncrements = false, ladderSteps
 }: Props) {
   const isAuto = allowAuto && (value === undefined || value === null || value === '' || value === 'auto')
   const numericVal = useMemo(() => {
-    if (isAuto) return recommended ?? defaultVal ?? min
+    if (isAuto) return min
     const n = typeof value === 'string' ? parseFloat(value) : value
     return isNaN(n) ? min : n
-  }, [value, isAuto, recommended, defaultVal, min])
+  }, [value, isAuto, min])
+  // The auto notch sits one step below the lowest value.
+  const lo = allowAuto ? min - step : min
 
   const clampedSlider = Math.min(max, Math.max(min, numericVal))
   // The slider's own maximum is always a stop, powers of two or not.
-  const steps = useMemo(() => (ladderSteps && ladderSteps.length ? ladderUpTo(max, ladderSteps, min) : []), [ladderSteps, min, max])
+  const steps = useMemo(() => (ladderSteps && ladderSteps.length ? ladderStops(max, ladderSteps, min) : []), [ladderSteps, min, max])
 
   function handleSlider(v: number) {
+    if (allowAuto && v < min - step / 2) { onChange(''); return }
     onChange(v)
   }
   function handleLadderSlider(idx: number) {
     if (steps.length === 0) return
+    if (allowAuto && idx < 0) { onChange(''); return }
     onChange(steps[Math.max(0, Math.min(steps.length - 1, idx))])
   }
   function handleText(v: string) {
@@ -61,7 +65,7 @@ export default function HybridSlider({
     }
     const n = useSpacedFormat ? parseSpacedNumber(v) : parseFloat(v)
     if (!isNaN(n) && v.trim() !== '') {
-      onChange(use2xIncrements && steps.length > 0 ? snapToNearestPowerOfTwo(n, steps) : n)
+      onChange(use2xIncrements && steps.length > 0 ? snapTypedContext(n, steps) : n)
     } else if (v === '') onChange('')
   }
 
@@ -71,10 +75,10 @@ export default function HybridSlider({
         <input
           type="range"
           className="hybrid-range"
-          min={0}
+          min={allowAuto ? -1 : 0}
           max={steps.length - 1}
           step={1}
-          value={indexOnLadder(clampedSlider, steps)}
+          value={isAuto || (allowAuto && numericVal === 0 && !steps.includes(0)) ? -1 : indexOnLadder(clampedSlider, steps)}
           onChange={e => handleLadderSlider(parseInt(e.target.value, 10))}
           disabled={disabled}
           style={isAuto ? { opacity: 0.45 } : {}}
@@ -83,10 +87,10 @@ export default function HybridSlider({
         <input
           type="range"
           className="hybrid-range"
-          min={min}
+          min={lo}
           max={max}
           step={step}
-          value={clampedSlider}
+          value={isAuto ? lo : clampedSlider}
           onChange={e => handleSlider(parseFloat(e.target.value))}
           disabled={disabled}
           style={isAuto ? { opacity: 0.45 } : {}}

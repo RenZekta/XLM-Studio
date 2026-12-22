@@ -32,14 +32,18 @@ interface Props {
   // Sizes the menu inside its row (a width, or flex: 1 beside a button).
   style?: React.CSSProperties
   mono?: boolean
+  // While the list is open, options added at the end scroll into view, unless the list was
+  // scrolled up from its end (the way a log window follows its tail).
+  followEnd?: boolean
 }
 
-export default function SelectMenu({ options, value, onChange, placeholder = 'Select', title, variant = 'sidebar', disabled, style, mono }: Props) {
+export default function SelectMenu({ options, value, onChange, placeholder = 'Select', title, variant = 'sidebar', disabled, style, mono, followEnd }: Props) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const current = options.find(o => o.value === value)
+  const atEndRef = useRef(true)
 
   // Where the list goes: under the button, as wide as the button at least,
   // moved left when it would pass the right edge of the window, above the
@@ -102,8 +106,19 @@ export default function SelectMenu({ options, value, onChange, placeholder = 'Se
     if (open && pos && panel && chosen && chosen.offsetTop + chosen.offsetHeight > panel.clientHeight) {
       panel.scrollTop = chosen.offsetTop - (panel.clientHeight - chosen.offsetHeight) / 2
     }
+    if (open && pos) onPanelScroll()
     // Only when the list first appears at its place.
   }, [open, pos === null])
+
+  const onPanelScroll = () => {
+    const panel = panelRef.current
+    if (panel) atEndRef.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 4
+  }
+  // An option added while the list is open pulls the view along only if it was at the end.
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (followEnd && open && pos && panel && atEndRef.current) panel.scrollTop = panel.scrollHeight
+  }, [options.length])
 
   const trigger = ref.current?.getBoundingClientRect()
   const sized = variant === 'compact' || variant === 'bare'
@@ -145,6 +160,7 @@ export default function SelectMenu({ options, value, onChange, placeholder = 'Se
           className={`select-menu-panel select-menu-panel-${variant}${mono ? ' select-menu-mono' : ''}`}
           role="listbox"
           style={panelStyle}
+          onScroll={followEnd ? onPanelScroll : undefined}
         >
           {options.map((o, i) => (
             <React.Fragment key={o.value}>

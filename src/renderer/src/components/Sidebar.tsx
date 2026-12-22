@@ -77,9 +77,9 @@ export default function Sidebar() {
   const modelsFolder = mainModelFolder || paths?.models || ''
   const backendFolder = mainBackendFolder || paths?.backend || ''
 
-  // Friendly label: show the starred folder's basename, or "models"/"backend" for defaults.
+  // Friendly label: show the starred folder's basename, or "models"/"engines" for defaults.
   const modelsLabel = mainModelFolder ? mainModelFolder.split(/[/\\]/).pop() : 'models'
-  const backendLabel = mainBackendFolder ? mainBackendFolder.split(/[/\\]/).pop() : 'backend'
+  const backendLabel = mainBackendFolder ? mainBackendFolder.split(/[/\\]/).pop() : 'engines'
 
   return (
     <nav className={`sidebar ${compactSidebarEnabled ? 'sidebar-compact' : ''}`}>

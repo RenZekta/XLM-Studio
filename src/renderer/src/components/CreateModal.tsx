@@ -2,19 +2,22 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useStore } from '../store/useStore'
 import { FolderOpen, ChevronDown, Terminal } from 'lucide-react'
 import type { Template, CommandsSchema, BackendVersion, EngineValues } from '../../../shared/types'
-import { ENGINES, ENGINE_IDS, engineDef, engineOf, engineAcceptsModel, modelSpecificEngines, type EngineId } from '../../../shared/engines'
+import { modelGroupLabel } from '../../../shared/modelSource'
+import { ENGINES, ENGINE_IDS, engineDef, engineOf, type EngineId } from '../../../shared/engines'
 import { cardPlatformsLabel, cardSupportsPlatform } from '../../../shared/engineCard'
 import { hostPlatform } from './SourceBuildPanel'
 
-import { modelEntryHasPath } from '../../../shared/ggufShards'
+import { modelEntryHasPath, modelNameOfPath } from '../../../shared/ggufShards'
 import { buildStrataQuickBaseline } from '../../../shared/strata'
 import { backendTypeGroupLabel } from '../../../shared/backendType'
-import { backendsOfEngine, globalBackendOf, resolveEngineBackend, autoEngineFor, missingEngineFor } from '../utils/engineBackends'
+import { versionsOfRepo } from '../../../shared/engineVariants'
+import { backendsOfEngine, globalBackendOf, resolveEngineBackend, autoEngineFor, missingEngineFor, suggestedEngineFor } from '../utils/engineBackends'
 import CmdParamsEditor from './CmdParamsEditor'
 import EngineParamsEditor from './EngineParamsEditor'
 import CardParamsEditor from './CardParamsEditor'
 import SelectMenu from './SelectMenu'
-import { buildQuickEngineBaseline, seedSamplingArgsFromPreset } from '../../../shared/presetBaselines'
+import { buildQuickEngineBaseline, seedSamplingArgsFromPreset, SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
+import { applySamplingValues, cardParamMap } from '../../../shared/cardRules'
 import { useOverlayClose } from '../hooks/useOverlayClose'
 import { normalizeImportedArgs, parseServerCommand, parseStrataCommand } from '../../../shared/importCommand'
 import { CUSTOM_ARGS_KEY, appendCustomArgs, partitionImportedArgs } from '../../../shared/customArgs'
@@ -28,12 +31,24 @@ const notHere = (id: EngineId): boolean => {
 }
 // Starting values of a new Template for an engine: llama.cpp gets the starred
 // sampling preset plus the Quick baseline, Strata the Quick baseline of the
-// few settings it shares (context, KV precision).
+// few settings it shares (KV precision; the context follows from the memory plan).
 function seedArgsFor(engine: EngineId, activeBackend: BackendVersion | null, samplingPresets: any, meta: any): Record<string, any> {
   if (engine === 'strata') {
-    return { ...buildStrataQuickBaseline({ contextLength: meta?.contextLength }), __lastPreset: 'quick' }
+    // The context is left out: the editor sets the memory-aware one once the model's weights are read.
+    const { '--context': _ctx, ...baseline } = buildStrataQuickBaseline({ contextLength: meta?.contextLength })
+    return { ...baseline, __lastPreset: 'quick' }
   }
-  if (engine !== 'llama.cpp') return {}
+  if (engine !== 'llama.cpp') {
+    // A card engine whose card has a sampling block starts with the starred sampling preset, as llama.cpp does; its
+    // editor applies the card's Quick preset once the model is read.
+    const card = engineDef(engine).card
+    const block = card?.params?.blocks?.find(b => b.kind === 'sampling')
+    const starred = samplingPresets?.find((p: any) => p.isStarred) || samplingPresets?.[0]
+    if (!card || !block || !starred?.values) return {}
+    const seeded = applySamplingValues(cardParamMap(card), block, starred.values, {}) as Record<string, any>
+    if (starred.id) seeded[SAMPLING_PRESET_MARKER] = starred.id
+    return seeded
+  }
   const seeded: Record<string, any> = seedSamplingArgsFromPreset(samplingPresets)
   Object.assign(seeded, buildQuickEngineBaseline({
     cpuInfo: useStore.getState().cpuInfo,
@@ -61,6 +76,8 @@ export default function CreateModal() {
   const { setShowCreateModal, editingTemplate, backends, activeBackend, addCard, updateCard, models, prefillModelPath, setPrefillModelPath, cards, baseUrlOverride, samplingPresets, ggufMetadata, engineGlobals } = useStore()
   const overlayClose = useOverlayClose(() => setShowCreateModal(false))
   const [name, setName] = useState('')
+  // The name follows the model file until the user types one of their own.
+  const [nameEdited, setNameEdited] = useState(false)
   const [description, setDescription] = useState('')
   const [backendVersion, setBackendVersion] = useState('')
   const [backendKey, setBackendKey] = useState('')
@@ -69,7 +86,7 @@ export default function CreateModal() {
   // model-specific engine that is installed and accepts it, else llama.cpp.
   // Later model changes never switch it (a hint offers the switch instead).
   const [engine, setEngine] = useState<EngineId>(() =>
-    editingTemplate ? engineOf(editingTemplate) : autoEngineFor(prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined, backends))
+    editingTemplate ? engineOf(editingTemplate) : autoEngineFor(prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined, backends, prefillModelPath || undefined))
   // Values of engines this Template was switched away from, restored when
   // one is picked again.
   const [parked, setParked] = useState<Partial<Record<EngineId, EngineValues>>>(() => ({ ...(editingTemplate?.engineValues || {}) }))
@@ -93,7 +110,7 @@ export default function CreateModal() {
     // possibly not being mounted yet. buildQuickEngineBaseline is the same
     // pure function the Quick button uses, so this can never drift from
     // what clicking Quick manually would produce.
-    const startEngine: EngineId = autoEngineFor(prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined, backends)
+    const startEngine: EngineId = autoEngineFor(prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined, backends, prefillModelPath || undefined)
     const startMeta = prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined
     return seedArgsFor(startEngine, activeBackend, samplingPresets, startMeta)
   })
@@ -128,6 +145,7 @@ export default function CreateModal() {
     seedEffectRanRef.current = true
     if (editingTemplate) {
       setName(editingTemplate.name)
+      setNameEdited(editingTemplate.name !== modelNameOfPath(editingTemplate.modelPath || ''))
       setDescription(editingTemplate.description || '')
       setBackendVersion(editingTemplate.backendVersion || '')
       setBackendKey(editingTemplate.backendKey || '')
@@ -182,6 +200,9 @@ export default function CreateModal() {
     // unrelated card's live status changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingTemplate, activeBackend, prefillModelPath, setPrefillModelPath])
+  useEffect(() => {
+    if (!nameEdited && modelPath) setName(modelNameOfPath(modelPath))
+  }, [modelPath, nameEdited])
   async function handlePickModel() {
     const file = await window.api.pickModelFile()
     if (file) setModelPath(file.path)
@@ -216,11 +237,16 @@ export default function CreateModal() {
     const parsed = parseStrataCommand(importCmd)
     let schema: CommandsSchema | null = null
     try { schema = await window.api.getCommands(shownBuild?.backendKey || '', engine) } catch {}
-    const known = new Set((schema?.categories || []).flatMap(c => c.commands.map(x => x.arg)))
-    const unlisted = Object.keys(parsed.args).filter(k => !known.has(k) && k !== '--host' && k !== '--api-key')
+    // Flags the schema lists go to their controls; the others stay editable in Custom Arguments.
+    const { known, custom } = partitionImportedArgs(normalizeImportedArgs(parsed.args, schema), schema)
+    const customCount = Object.keys(custom).length
     if (parsed.serverPort !== null) setServerPort(parsed.serverPort)
-    setArgs(prev => ({ ...prev, ...parsed.args }))
-    if (parsed.args['--host'] !== undefined || parsed.args['--api-key'] !== undefined) setShowAdvanced(true)
+    setArgs(prev => ({
+      ...prev,
+      ...known,
+      ...(customCount ? { [CUSTOM_ARGS_KEY]: appendCustomArgs(prev[CUSTOM_ARGS_KEY], custom) } : {})
+    }))
+    if (customCount || parsed.args['--host'] !== undefined || parsed.args['--api-key'] !== undefined) setShowAdvanced(true)
     // Strata is given a folder; a Template names a file in it.
     const notes: string[] = []
     if (parsed.ggufDir) {
@@ -238,7 +264,7 @@ export default function CreateModal() {
       }
     }
     if (parsed.ignored.length) notes.push(`${parsed.ignored.join(', ')} left out: they are added on every launch.`)
-    if (unlisted.length) notes.push(`${unlisted.join(', ')} not in this engine's parameter list: passed on as written.`)
+    if (customCount) notes.push(`${Object.keys(custom).join(', ')} not in this engine's parameter list: added to Custom Arguments.`)
     setImportNote(notes.join(' '))
     setShowImport(false)
     setImportCmd('')
@@ -252,7 +278,12 @@ export default function CreateModal() {
     ? globalBackendOf(engine, backends, activeBackend, engineGlobals)
     : resolveEngineBackend(engine, { backendKey, backendType, backendVersion }, backends, activeBackend, engineGlobals)
   const repoKeys = Array.from(new Set(engineBuilds.map(b => b.backendKey)))
-  const typesInRepo = Array.from(new Set(engineBuilds.filter(b => b.backendKey === shownBuild?.backendKey).map(b => b.backendType ?? '')))
+  const buildsInRepo = engineBuilds.filter(b => b.backendKey === shownBuild?.backendKey)
+  const versionLabelOf = (b: BackendVersion | undefined) => b?.versionLabel ?? b?.version ?? ''
+  // The Version list exists only for a repo that has several versions installed.
+  const versionsInRepo = versionsOfRepo(buildsInRepo)
+  const shownVersion = versionLabelOf(shownBuild)
+  const typesInRepo = Array.from(new Set(buildsInRepo.filter(b => versionsInRepo.length < 2 || versionLabelOf(b) === shownVersion).map(b => b.backendType ?? '')))
   function pinTo(b: BackendVersion | undefined) {
     setBackendKey(b?.backendKey || '')
     setBackendVersion(b?.name || '')
@@ -280,8 +311,9 @@ export default function CreateModal() {
   }
   // Model-specific engines that accept the chosen model, shown as a hint.
   const modelMeta = modelPath ? ggufMetadata[modelPath] : undefined
-  const suggested = modelSpecificEngines().find(e => engineAcceptsModel(e.id, modelMeta))
-  const missingEngine = missingEngineFor(modelMeta, backends)
+  const suggestedId = suggestedEngineFor(modelMeta, backends, modelPath || undefined)
+  const suggested = suggestedId ? engineDef(suggestedId) : undefined
+  const missingEngine = missingEngineFor(modelMeta, backends, modelPath || undefined)
   // The verdict of the engine this Template would run on.
   const engineInfo = strataInfoFor(modelMeta, shownBuild?.backendKey)
   // Another installed Strata engine that runs this file when the one this
@@ -295,8 +327,8 @@ export default function CreateModal() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     // No field on this form should block Save with a validation popup --
-    // an empty name silently becomes "Unnamed" instead of warning the user.
-    const effectiveName = name.trim() || 'Unnamed'
+    // an empty name becomes the model's, else "Unnamed".
+    const effectiveName = name.trim() || modelNameOfPath(modelPath) || 'Unnamed'
     const templateData: Partial<Template> = {
       name: effectiveName,
       description,
@@ -396,8 +428,8 @@ export default function CreateModal() {
                 type="text"
                 className="form-input"
                 value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="e.g. Llama 3 8B Default (leave empty for &quot;Unnamed&quot;)"
+                onChange={e => { setName(e.target.value); setNameEdited(e.target.value.trim() !== '') }}
+                placeholder="Defaults to the model file name"
                 autoFocus
               />
             </div>
@@ -468,7 +500,7 @@ export default function CreateModal() {
               </label>
               <div className="form-hint">
                 {engineBuilds.length === 0
-                  ? `${engineDef(engine).label} is not installed. ${engineDef(engine).install === 'local' ? 'Put it in its folder inside the engines folder (Settings > Engine Cards).' : 'Install it from Settings > Engine Tracker.'}`
+                  ? `${engineDef(engine).label} is not installed. ${engineDef(engine).install === 'local' ? 'Put it in its folder inside the engines folder (Settings > Engines > Engine Cards).' : 'Install it from Settings > Engine Tracker.'}`
                   : follow
                     ? `Uses ${shownBuild?.displayName || engineDef(engine).label}, the engine's selection in the sidebar. Choosing a repo or backend below pins this Template to it.`
                     : 'Pinned: this Template keeps using the repo below when the global selection changes.'}
@@ -488,6 +520,21 @@ export default function CreateModal() {
                     options={repoKeys.map(k => ({ value: k, label: k }))}
                   />
                 </div>
+                {versionsInRepo.length > 1 && (
+                  <div className="form-group">
+                    <label className="form-label">Version</label>
+                    <SelectMenu
+                      variant="field"
+                      mono
+                      value={shownVersion}
+                      onChange={v => pinTo(
+                        buildsInRepo.find(b => versionLabelOf(b) === v && (b.backendType ?? null) === (shownBuild?.backendType ?? null))
+                          ?? buildsInRepo.find(b => versionLabelOf(b) === v)
+                      )}
+                      options={versionsInRepo.map(v => ({ value: v, label: v }))}
+                    />
+                  </div>
+                )}
                 {engineDef(engine).caps.backendSelection === 'builds' && (
                   <div className="form-group">
                     <label className="form-label">Backend</label>
@@ -495,7 +542,7 @@ export default function CreateModal() {
                       variant="field"
                       disabled={typesInRepo.length < 2}
                       value={shownBuild?.backendType ?? ''}
-                      onChange={t => pinTo(engineBuilds.find(b => b.backendKey === shownBuild?.backendKey && (b.backendType ?? '') === t))}
+                      onChange={t => pinTo(buildsInRepo.find(b => (b.backendType ?? '') === t && (versionsInRepo.length < 2 || versionLabelOf(b) === shownVersion)))}
                       options={typesInRepo.map(t => ({
                         value: t,
                         label: `${backendTypeGroupLabel(t || null)}${t && backendTypeGroupLabel(t).toLowerCase() !== t.toLowerCase() ? ` (${t})` : ''}`
@@ -519,7 +566,7 @@ export default function CreateModal() {
                     ...models.flatMap(g => g.models.map(m => ({
                       value: m.path,
                       label: m.shards && m.shards.present < m.shards.total ? `${m.name} (${m.shards.present}/${m.shards.total} shards)` : m.name,
-                      group: `${g.folder}${g.external ? ' (external)' : ''}${g.mmproj ? ' [has mmproj]' : ''}`
+                      group: modelGroupLabel(g, models)
                     }))),
                     ...(modelPath && !models.some(g => g.models.some(m => modelEntryHasPath(m, modelPath)))
                       ? [{ value: modelPath, label: modelPath.split(/[/\\]/).pop() || modelPath }] : [])
@@ -543,7 +590,7 @@ export default function CreateModal() {
               )}
               {modelPath && engine !== 'strata' && suggested && (
                 <div className="form-hint">
-                  {suggested.label} can run this model ({STRATA_VERDICT_TEXT[modelMeta?.strata?.kind || 'known'].toLowerCase()}).{' '}
+                  {suggested.label} can run this model ({suggested.modelExtensions ? `a ${suggested.modelExtensions.join(' / ')} file` : STRATA_VERDICT_TEXT[modelMeta?.strata?.kind || 'known'].toLowerCase()}).{' '}
                   {missingEngine === suggested.id
                     ? `It is not installed: install it from Settings > Engine Tracker.`
                     : <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchEngine(suggested.id)}>Use {suggested.label}</button>}

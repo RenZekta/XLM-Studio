@@ -1,0 +1,62 @@
+name: Package installers
+
+# Builds the installers for one runner OS and keeps them as an artifact. Called
+# by build.yml; one call per OS so a slow runner never holds up the others.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: Runner label to build on
+        type: string
+        required: true
+      artifact:
+        description: Name of the artifact that receives the installers
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ inputs.os }}
+    # Does not count the wait for a runner, so it only bounds a build that
+    # started. Just above the slowest successful build (windows ~6 min).
+    timeout-minutes: 30
+    concurrency:
+      # A newer build of the same OS supersedes one that is queued or running;
+      # its installers would be replaced anyway.
+      group: package-${{ inputs.os }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and Package
+        run: npm run package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Keep installers for the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.dmg
+          if-no-files-found: error
+          retention-days: 10

@@ -29,7 +29,7 @@ const K = bundle('src/shared/cardContext.ts', 'ctx')
 const ctx = (over = {}) => ({
   ...K.emptyCardContext('linux'),
   system: { ...K.emptyCardContext('linux').system, vram: { totalMB: 24000, freeMB: 3000, gpus: [{ name: 'RTX', totalMB: 24000, freeMB: 3000 }] }, ram: { totalMB: 64000, freeMB: 32000 } },
-  model: { path: '/m/a.gguf', fileName: 'a.gguf', sizeMB: 4000, arch: 'llama', contextLength: 131072, layers: 32, expertCount: 0, hiddenSize: 4096, headCount: 32, kvHeads: 8, isMoe: false },
+  model: { path: '/m/a.gguf', fileName: 'a.gguf', sizeMB: 4000, arch: 'llama', contextLength: 131072, layers: 32, expertCount: 0, expertUsedCount: null, hiddenSize: 4096, headCount: 32, kvHeads: 8, isMoe: false },
   ...over
 })
 const ev = (src, c = ctx()) => X.evalSource(src, c)
@@ -80,7 +80,7 @@ check('references are collected', ['--a', '--b', '--c'].every(a => refs.args.inc
 
 // ----- cards with logic -----
 const card = () => ({
-  cardVersion: 1, id: 'logic', label: 'Logic', engine: { folder: 'Logic' },
+  cardVersion: 1, id: 'logic', label: 'Logic', engine: { detect: { files: ['run'] }, folder: 'Logic' },
   launch: { file: 'run.sh', argv: ['--model', '{model}', '--port', '{port}', '{params}'] },
   params: {
     categories: [
@@ -258,6 +258,180 @@ const ova = R.overrideArgsFor(cd, { parallel: 3, fa: true }, { threads: 12, para
 check('override fields drive their parameters', ova['--parallel'] === 3 && ova['--fa'] === true)
 check('a global setting drives a mapped parameter and ignores an unmapped one', ova['--threads'] === 12 && !('parallel' in ova))
 check('an unset field forces nothing', Object.keys(R.overrideArgsFor(cd, { parallel: null }, {}, ctx())).length === 0)
+
+
+// ----- composite blocks: context, mmproj, speculation, sampling -----
+const L = bundle('src/shared/cardLogic.ts', 'logic')
+bundle('src/shared/cardReport.ts', 'report')
+const blockCard = (blocks) => ({
+  cardVersion: 1, id: 'blk', label: 'Blk', engine: { detect: { files: ['run'] }, folder: 'Blk' },
+  launch: { file: 'run.sh', argv: ['--port', '{port}', '{params}'] },
+  params: {
+    categories: [{ name: 'Main', commands: [
+      { arg: '--ctx', label: 'Context', description: 'Size.', type: 'number', min: 0, max: 131072 },
+      { arg: '--ctx-2x', label: 'Use 2x increments', description: 'Ladder.', type: 'boolean', internal: true },
+      { arg: '--ctx-auto', label: 'Fill free memory', description: 'Auto.', type: 'boolean', internal: true },
+      { arg: '--proj', label: 'Projector', description: 'File.', type: 'string' },
+      { arg: '--proj-ram', label: 'Keep in RAM', description: 'RAM.', type: 'boolean' },
+      { arg: '--spec', label: 'Spec type', description: 'Kind.', type: 'string' },
+      { arg: '--spec-n', label: 'Spec tokens', description: 'N.', type: 'number' },
+      { arg: '--draft', label: 'Draft model', description: 'File.', type: 'string' },
+      { arg: '--temp', label: 'Temperature', description: 'T.', type: 'number', min: 0, max: 2 },
+      { arg: '--top-p', label: 'Top P', description: 'P.', type: 'number', min: 0, max: 1 }
+    ] }],
+    blocks
+  }
+})
+const goodBlocks = [
+  { id: 'context', kind: 'context', arg: '--ctx', ladder: '--ctx-2x', checks: [{ arg: '--ctx-auto', label: 'Fill free memory' }], note: 'Native ${model.contextLength}' },
+  { id: 'vision', kind: 'mmproj', arg: '--proj', fields: ['--proj-ram'] },
+  { id: 'spec', kind: 'speculation', methods: [
+    { id: 'mtp', label: 'Native MTP', args: { '--spec': 'mtp', '--spec-n': 3 }, when: 'model.hasMtp' },
+    { id: 'draft', label: 'Draft model', args: { '--spec': 'draft' }, fields: ['--draft', '--spec-n'] }
+  ] },
+  { id: 'sampling', kind: 'sampling', map: { temperature: '--temp', topP: '--top-p' } }
+]
+let bv = C.validateEngineCard(blockCard(goodBlocks))
+check('composite blocks: a card using all four validates', bv.errors.length === 0, bv.errors.join('; '))
+const berr = (mutate) => { const c = blockCard(JSON.parse(JSON.stringify(goodBlocks))); mutate(c.params.blocks); return C.validateEngineCard(c).errors.join(' | ') }
+check('context: arg must be a number parameter', /--proj.*string.*number/.test(berr(b => { b[0].arg = '--proj' })))
+check('context: an unknown ladder parameter is an error', /not a parameter/.test(berr(b => { b[0].ladder = '--nope' })))
+check('context: ladder and checks must be booleans', /boolean/.test(berr(b => { b[0].ladder = '--ctx' })) && /boolean/.test(berr(b => { b[0].checks = [{ arg: '--ctx' }] })))
+check('context: a note may only name parameters of the card', /not a parameter/.test(berr(b => { b[0].note = '${arg("--nope")}' })))
+check('context: a sent ladder switch is warned about', C.validateEngineCard((() => { const c = blockCard(goodBlocks); c.params.categories[0].commands[1].internal = false; return c })()).warnings.some(w => /internal/.test(w)))
+check('mmproj: arg must be a text parameter and fields must exist', /string or text/.test(berr(b => { b[1].arg = '--ctx' })) && /not a parameter/.test(berr(b => { b[1].fields = ['--nope'] })))
+check('mmproj: auto, offload and device are checked', berr(b => { Object.assign(b[1], { auto: true, offload: '--no-mmproj-offload', device: '--proj' }) }) === '' &&
+  /auto: must be true or false/.test(berr(b => { b[1].auto = 'yes' })) && /offload: must be the flag/.test(berr(b => { b[1].offload = 3 })) && /not a parameter/.test(berr(b => { b[1].device = '--nope' })) && /string or text/.test(berr(b => { b[1].device = '--ctx' })))
+check('speculation: needs methods, unique ids, labels and real parameters', /non-empty/.test(berr(b => { b[2].methods = [] })) && /used twice/.test(berr(b => { b[2].methods[1].id = 'mtp' })) && /label/.test(berr(b => { delete b[2].methods[0].label })) && /not a parameter/.test(berr(b => { b[2].methods[0].args['--nope'] = 1 })))
+check('speculation: a value of the wrong type is an error', /number/i.test(berr(b => { b[2].methods[0].args['--spec-n'] = 'three' })))
+check('speculation: a method condition is checked', /parameter|expression|unexpected/i.test(berr(b => { b[2].methods[0].when = 'model.hasMtp &&' })))
+check('sampling: only sampling values map, onto number parameters', /not a sampling value/.test(berr(b => { b[3].map = { colour: '--temp' } })) && /number/.test(berr(b => { b[3].map = { temperature: '--proj' } })) && /map/.test(berr(b => { b[3].map = {} })))
+check('composite blocks: unknown keys warn, like other blocks', C.validateEngineCard((() => { const c = blockCard(goodBlocks); c.params.blocks[0].colour = 'red'; return c })()).warnings.some(w => /colour/.test(w)))
+const bound = L.blockBoundArgs(blockCard(goodBlocks).params.blocks)
+check('bound arguments: what blocks show is not listed twice', ['--ctx', '--ctx-2x', '--ctx-auto', '--proj', '--proj-ram', '--spec', '--spec-n', '--draft'].every(a => bound.has(a)) && !bound.has('--temp'))
+
+const bcard = C.validateEngineCard(blockCard(goodBlocks)).card
+const specBlock = bcard.params.blocks.find(b => b.id === 'spec')
+const pmap = R.cardParamMap(bcard)
+const mtpCtx = ctx({ model: { ...ctx().model, hasMtp: true } })
+const noMtpCtx = ctx({ model: { ...ctx().model, hasMtp: false } })
+check('speculation: a method is on offer only while its condition holds', R.speculationMethods(specBlock, mtpCtx).length === 2 && R.speculationMethods(specBlock, noMtpCtx).map(m => m.id).join() === 'draft')
+let sa = R.applySpeculationMethod(bcard, specBlock, 'mtp', { '--ctx': 4096 }, mtpCtx)
+check('speculation: choosing a method sets its values and keeps the rest', sa['--spec'] === 'mtp' && sa['--spec-n'] === 3 && sa['--ctx'] === 4096)
+check('speculation: the chosen method is the active one', R.speculationActive(specBlock, pmap, sa, mtpCtx) === 'mtp')
+sa = R.applySpeculationMethod(bcard, specBlock, 'draft', sa, mtpCtx)
+check('speculation: switching clears what the other method set', sa['--spec'] === 'draft' && !('--spec-n' in sa) && R.speculationActive(specBlock, pmap, sa, mtpCtx) === 'draft', JSON.stringify(sa))
+sa = R.applySpeculationMethod(bcard, specBlock, null, sa, mtpCtx)
+check('speculation: off clears every method value', !('--spec' in sa) && R.speculationActive(specBlock, pmap, sa, mtpCtx) === null, JSON.stringify(sa))
+check('speculation: tuning a field of the chosen method keeps it the chosen one', R.speculationActive(specBlock, pmap, { ...sa, '--spec': 'draft', '--spec-n': 9 }, mtpCtx) === 'draft')
+check('speculation: values set by hand that match no method are not a method', R.speculationActive(specBlock, pmap, { '--spec': 'x' }, mtpCtx) === null)
+check('speculation: a method not on offer cannot be chosen', !('--spec' in R.applySpeculationMethod(bcard, specBlock, 'mtp', {}, noMtpCtx)))
+const sblock = bcard.params.blocks.find(b => b.id === 'sampling')
+const samp = R.applySamplingValues(R.cardParamMap(bcard), sblock, { temperature: 0.6, topP: 0.95, topK: 20 }, { '--ctx': 8192 })
+check('sampling: preset values land on the mapped parameters only', samp['--temp'] === 0.6 && samp['--top-p'] === 0.95 && samp['--ctx'] === 8192 && !('--top-k' in samp), JSON.stringify(samp))
+check('sampling: a value the preset lacks leaves the parameter as it was', R.applySamplingValues(R.cardParamMap(bcard), sblock, { temperature: 1 }, { '--top-p': 0.5 })['--top-p'] === 0.5)
+const cblock = bcard.params.blocks.find(b => b.id === 'context')
+check('context: the note is filled in', R.renderBlock(cblock, ctx()).text === 'Native 131072')
+check('the model context has hasMtp', K.buildModelContext('/m/a.gguf', { hasNativeMtp: true }).hasMtp === true && K.buildModelContext('/m/a.gguf', {}).hasMtp === false)
+
+
+// ----- chrome, sections and hidden rows -----
+{
+  const L = bundle('src/shared/cardLogic.ts', 'logic-hooks')
+  const nativeOf = (id, params) => ({ cardVersion: 1, id, label: id, native: 'x', engine: { detect: { files: ['run'] }, folder: id }, launch: { file: 'run.sh', argv: ['{params}'] }, params })
+  const cats = [{ name: 'A', commands: [{ arg: '--a', label: 'A', type: 'boolean' }, { arg: '--b', label: 'B', type: 'boolean' }] }, { name: 'B', commands: [{ arg: '--c', label: 'C', type: 'boolean' }] }]
+  const errs = (id, p, o = {}) => C.validateEngineCard(nativeOf(id, { categories: cats, ...p }), { native: true, ...o }).errors.join(' | ')
+  const samplingCards = { categories: [{ name: 'A', commands: [{ arg: '--t', label: 'T', type: 'number' }] }], blocks: [{ id: 's', kind: 'sampling', section: 'A', map: { temperature: '--t' }, title: 'Sampling Presets', keywords: 'sampling presets' }] }
+  const samplingCheck = C.validateEngineCard(nativeOf('llama.cpp', samplingCards), { native: true })
+  check('a sampling block of the app\'s own engine may carry the title and search words of its editor', samplingCheck.errors.length === 0 && samplingCheck.warnings.length === 0, samplingCheck.errors.concat(samplingCheck.warnings).join(' | '))
+  const custom = p => { const c = card(); c.params = { ...c.params, ...p }; return C.validateEngineCard(c).errors.join(' | ') }
+  check('block kind hook is gone', /kind: must be one of/.test(errs('llama.cpp', { blocks: [{ id: 'm', kind: 'hook', section: 'A', title: 'x' }] })))
+  check('chrome: a custom card cannot place widgets above its list', /params.chrome: only the card/.test(custom({ chrome: { header: ['preset-bar'] } })))
+  const moeErrs = b => errs('llama.cpp', { categories: [{ name: 'A', commands: [{ arg: '--n', label: 'N', type: 'number' }, { arg: '--s', label: 'S', type: 'string' }] }], blocks: [{ id: 'm', kind: 'moe', section: 'A', ...b }] })
+  check('moe: the parameters are checked', /cpu: "--nope" is not a parameter/.test(moeErrs({ active: '--x', cpu: '--nope', gpuLayers: '--s' })) && /active: must be the name/.test(moeErrs({ cpu: '--n', gpuLayers: '--s' })) &&
+    /gpuLayers: "--n" is number/.test(moeErrs({ active: '--x', cpu: '--n', gpuLayers: '--n' })) === false && moeErrs({ active: '--x', cpu: '--n', gpuLayers: '--s' }) === '')
+  const ovErrs = b => errs('llama.cpp', { blocks: [{ id: 'o', kind: 'override', section: 'A', label: 'L', ...b }] })
+  check('override: the key, the control and the choices are checked', /key: must be the name of a setting/.test(ovErrs({ control: 'switch', key: 'x' })) && /control: must be "switch" or "choice"/.test(ovErrs({ key: '__x' })) &&
+    /choices: a choice needs a list/.test(ovErrs({ control: 'choice', key: '__x', choices: [{ value: 'a', label: 'A' }] })) && /drops: "--nope" is not a parameter/.test(ovErrs({ control: 'switch', key: '__x', drops: ['--nope'] })) &&
+    !/override|key|control|choices|texts/.test(ovErrs({ control: 'choice', key: '__x', choices: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], texts: { b: 'x' } }).replace(/params.blocks\[0\].section[^\n]*/g, '')))
+  check('chrome: names are checked per list', /"nope" is not a widget/.test(errs('strata', { chrome: { header: ['nope'] } })) && !/chrome/.test(errs('strata', { chrome: { header: ['preset-bar'], top: ['memory-estimate'] } })))
+  check('sections: a block may sit in a section the card defines', !/section/.test(errs('llama.cpp', { sections: [{ key: 'Both', iconFrom: 'A', from: [{ category: 'A' }, { category: 'B' }] }], blocks: [{ id: 'm', kind: 'divider', section: 'Both', label: 'x' }] })))
+  check('sections: categories, icon, only/skip/lead and keys are checked', /iconFrom: must be a category/.test(errs('strata', { sections: [{ key: 'S', iconFrom: 'Z', from: [{ category: 'A' }] }] })) &&
+    /category: must be a category/.test(errs('strata', { sections: [{ key: 'S', iconFrom: 'A', from: [{ category: 'Z' }] }] })) && /"--zz" is not a parameter/.test(errs('strata', { sections: [{ key: 'S', iconFrom: 'A', from: [{ category: 'A', only: ['--zz'] }] }] })) &&
+    /used twice/.test(errs('strata', { sections: [{ key: 'S', iconFrom: 'A', from: [{ category: 'A' }] }, { key: 'S', iconFrom: 'A', from: [{ category: 'B' }] }] })))
+  check('hidden: names must be parameters of the card, and any card may hide', /"--zz" is not a parameter/.test(custom({ hidden: ['--zz'] })) && custom({ hidden: ['--parallel'] }) === '')
+  {
+    const catsT = [{ name: 'A', commands: [
+      { arg: '--jinja', label: 'J', type: 'boolean' }, { arg: '--tpl', label: 'T', type: 'string' }, { arg: '--tpl-file', label: 'F', type: 'string' }, { arg: '--keep', label: 'K', type: 'boolean' },
+      { arg: '--budget', label: 'B', type: 'number' }, { arg: '--msg', label: 'M', type: 'string' }] }]
+    const t = blocks => { const c = card(); delete c.memory; delete c.checkpoints; delete c.overrides; c.params = { categories: catsT, blocks }; return C.validateEngineCard(c).errors.join(' | ') }
+    const good = [{ id: 'c', kind: 'chatTemplate', arg: '--jinja', template: '--tpl', file: '--tpl-file', preserve: '--keep' }, { id: 'r', kind: 'reasoning', arg: '--budget', message: '--msg', start: 4096, top: 32768 }]
+    check('chatTemplate and reasoning blocks: a card of yours may use them', t(good) === '', t(good))
+    check('chatTemplate: the flags must exist with the types the block needs', /arg: .* is string, but a boolean/.test(t([{ id: 'c', kind: 'chatTemplate', arg: '--tpl', template: '--tpl' }])) && /template: .* is boolean, but a string/.test(t([{ id: 'c', kind: 'chatTemplate', arg: '--jinja', template: '--jinja' }])) && /"--zz" is not a parameter/.test(t([{ id: 'c', kind: 'chatTemplate', arg: '--jinja', template: '--tpl', file: '--zz' }])))
+    check('reasoning: the budget is a number, start and top are numbers', /arg: .* is string, but a number/.test(t([{ id: 'r', kind: 'reasoning', arg: '--msg' }])) && /start: must be a number/.test(t([{ id: 'r', kind: 'reasoning', arg: '--budget', start: 'x' }])))
+    check('these blocks bind their parameters, so the list does not show them twice', [...L.blockBoundArgs(good)].sort().join() === ['--budget', '--jinja', '--keep', '--msg', '--tpl', '--tpl-file'].sort().join())
+    const nl = L.nativeLayoutOf({ params: { blocks: [{ ...good[0], section: 'A', title: 'Jinja', keywords: 'jinja' }, { id: 'plain', kind: 'banner', section: 'A', text: 'hi' }] } })
+    check('layout: the app\'s editors draw chatTemplate and reasoning blocks with the generic component and skip the other kinds', nl.blocks.length === 1 && nl.blocks[0].id === 'c' && nl.blocks[0].block.kind === 'chatTemplate')
+  }
+  const lay = L.nativeLayoutOf({ params: { sections: [{ key: 'S', iconFrom: 'A', from: [{ category: 'A' }] }], hidden: ['--b'], chrome: { header: ['preset-bar'] }, blocks: [
+    { id: 'x', kind: 'moe', section: 'S', active: '--n', title: 'MoE', keywords: 'moe cpu' }, { id: 'v', kind: 'mmproj', section: 'S', label: 'Vision', arg: '--b', fields: {} }, { id: 'plain', kind: 'banner', section: 'S', text: 'hi' }] } })
+  check('layout: only the kinds the generic component draws are laid out, titled and keyworded from the card', lay.blocks.length === 2 && lay.blocks[0].id === 'x' && lay.blocks[0].title === 'MoE' && lay.blocks[0].keywords === 'moe cpu' && lay.blocks[1].title === 'Vision' && lay.hidden.join() === '--b' && lay.chrome.top.length === 0 && lay.sections.length === 1)
+  const sch = C.engineCommandsSchema({ cardVersion: 1, native: 'x', params: { categories: cats, hidden: ['--b'] } })
+  check('layout: the schema of an app-drawn engine carries its layout and a custom engine\'s does not', sch.layout && sch.layout.hidden[0] === '--b' && !C.engineCommandsSchema({ cardVersion: 1, params: { categories: cats } }).layout)
+}
+
+// ----- the built-in cards describe their editors -----
+for (const name of ['llama.cpp', 'strata']) {
+  const v = C.validateEngineCard(JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', name + '.json'), 'utf-8')), { native: true })
+  check(`${name}: the built-in card validates without warnings and carries blocks and rules`, v.errors.length === 0 && v.warnings.length === 0 && (v.card.params.blocks ?? []).length > 0 && (v.card.params.rules ?? []).length > 0, v.errors.concat(v.warnings).join('; '))
+}
+const nat = C.validateEngineCard(JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'llama.cpp.json'), 'utf-8')), { native: true }).card
+check('llama.cpp card: blocks of all four kinds', ['context', 'mmproj', 'speculation', 'sampling'].every(k => nat.params.blocks.some(b => b.kind === k)))
+const nctx = ctx()
+let res = R.resolveCard(nat, { '--ctx-size': 262144, '--yarn-auto': true }, nctx)
+check('llama.cpp card: YaRN auto-scale forces the RoPE flags from the context', res.args['--rope-scaling'] === 'yarn' && res.args['--rope-scale'] === 2 && res.args['--yarn-orig-ctx'] === 131072, JSON.stringify(res.args))
+res = R.resolveCard(nat, { '--ctx-size': 65536, '--yarn-auto': true }, nctx)
+check('llama.cpp card: no scaling at or below the native context', !('--rope-scaling' in res.args))
+res = R.resolveCard(nat, { '--ctx-size': 65536, '--ctx-fill': true }, nctx)
+check('llama.cpp card: automatic context fill forces --fit on and locks the size', res.args['--fit'] === 'on' && res.disabled.has('--ctx-size'))
+const nspec = nat.params.blocks.find(b => b.id === 'spec')
+const noMtp = ctx({ model: { ...nctx.model, hasMtp: false } })
+check('llama.cpp card: Native MTP is offered only for models that have it', R.speculationMethods(nspec, noMtp).every(m => m.id !== 'mtp') && R.speculationMethods(nspec, { ...nctx, model: { ...nctx.model, hasMtp: true } }).some(m => m.id === 'mtp'))
+const pm = R.cardParamMap(nat)
+let sp = R.applySpeculationMethod(nat, nspec, 'draft', {}, nctx)
+check('llama.cpp card: the draft model method sets the spec type and its defaults', sp['--spec-type'] === 'draft-simple' && sp['--spec-draft-n-max'] === 5 && R.speculationActive(nspec, pm, { ...sp, '--spec-draft-n-max': 8 }, nctx) === 'draft')
+const sam = R.applySamplingValues(R.cardParamMap(nat), nat.params.blocks.find(b => b.kind === 'sampling'), { temperature: 0.7, topP: 0.8, topK: 20, minP: 0, repeatPenalty: 1, presencePenalty: 1.5 }, {})
+check('llama.cpp card: a sampling preset lands on all six sampling flags', sam['--temperature'] === 0.7 && sam['--top-p'] === 0.8 && sam['--top-k'] === 20 && sam['--presence-penalty'] === 1.5, JSON.stringify(sam))
+{
+  // The six preset values go to six flags; a value the preset leaves out keeps what the Template has, and 0 is a value.
+  const sblock = nat.params.blocks.find(b => b.kind === 'sampling')
+  const flags = { temperature: '--temperature', topK: '--top-k', topP: '--top-p', minP: '--min-p', repeatPenalty: '--repeat-penalty', presencePenalty: '--presence-penalty' }
+  const full = R.applySamplingValues(R.cardParamMap(nat), sblock, { temperature: 0, topK: 0, topP: 1, minP: 0, repeatPenalty: 1, presencePenalty: 0 }, { '--other': 'x' })
+  const partial = R.applySamplingValues(R.cardParamMap(nat), sblock, { temperature: 0.3 }, { '--top-k': 40, '--other': 'x' })
+  check('llama.cpp card: a preset with zeros stores every value and keeps other flags', Object.entries(flags).every(([k, a]) => a in full && full[a] === ({ temperature: 0, topK: 0, topP: 1, minP: 0, repeatPenalty: 1, presencePenalty: 0 })[k]) && full['--other'] === 'x', JSON.stringify(full))
+  check('llama.cpp card: a preset that leaves values out keeps the Template\'s own', partial['--temperature'] === 0.3 && partial['--top-k'] === 40 && partial['--other'] === 'x' && !('--top-p' in partial), JSON.stringify(partial))
+}
+const strata = C.validateEngineCard(JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf-8')), { native: true }).card
+res = R.resolveCard(strata, { '--context': 200000, '--yarn-auto': true }, nctx)
+check('strata card: YaRN auto-scale forces its two RoPE flags', res.args['--rope-scaling'] === 'yarn' && res.args['--rope-scale'] === 1.53 && !('--yarn-orig-ctx' in res.args), JSON.stringify(res.args))
+const sspec = strata.params.blocks.find(b => b.kind === 'speculation')
+check('strata card: choosing a drafter sets --drafter and shows the vocabulary for DFlash2', R.applySpeculationMethod(strata, sspec, 'dflash2', {}, nctx)['--drafter'] === 'dflash2' && sspec.methods.find(m => m.id === 'dflash2').fields.includes('--draft-vocab'))
+
+
+// ----- the Common view -----
+check('common: must be true or false on a parameter', verr(c => { c.params.categories[0].commands[1].common = 'yes' }).some(e => /common: must be true or false/.test(e)))
+check('common: a block takes it too, and must be a boolean', /common: must be true or false/.test(berr(b => { b[0].common = 'yes' })))
+const cmn = new Set(['--ctx', '--temp'])
+const bk = id => bcard.params.blocks.find(b => b.id === id)
+check('common view: a composite block follows the parameter it mainly edits', L.blockInCommon(bk('context'), cmn) && !L.blockInCommon(bk('vision'), cmn) && L.blockInCommon(bk('sampling'), cmn) && !L.blockInCommon(bk('spec'), cmn) && L.blockInCommon(bk('spec'), new Set(['--spec'])))
+check('common view: "common" on the block decides', L.blockInCommon({ ...bk('vision'), common: true }, cmn) && !L.blockInCommon({ ...bk('context'), common: false }, cmn))
+check('common view: other kinds of block are always shown', L.blockInCommon({ id: 'x', kind: 'banner', text: 't' }, new Set()))
+const withCommon = C.validateEngineCard((() => { const c = blockCard(goodBlocks); c.params.categories[0].commands[0].common = true; c.params.categories[0].commands[1].common = true; return c })()).card
+check('common view: a card\'s common arguments, internal switches left out', [...C.commonArgsOf(withCommon)].join() === '--ctx' && C.cardHasCommon(withCommon) && !C.cardHasCommon(bcard))
+const many = () => ({ cardVersion: 1, id: 'many', label: 'Many', engine: { detect: { files: ['run'] }, folder: 'many' }, launch: { file: 'run', argv: ['--port', '{port}', '{params}'], ready: { http: '/h' } }, params: { categories: [{ name: 'A', commands: Array.from({ length: 16 }, (_, i) => ({ arg: `--p${i}`, label: `P${i}`, description: 'x', type: 'number' })) }] } })
+const lintOf = c => require(path.join(tmp, 'report.js')).cardWarnings(C.validateEngineCard(c))
+check('lint: many parameters and none common is pointed out', lintOf(many()).some(w => /marks none of them "common"/.test(w)))
+check('lint: marking some common silences it', !lintOf((() => { const c = many(); c.params.categories[0].commands[0].common = true; return c })()).some(w => /"common"/.test(w)))
 
 console.log(failed === 0 ? '\nAll checks passed' : `\n${failed} check(s) failed`)
 process.exit(failed === 0 ? 0 : 1)

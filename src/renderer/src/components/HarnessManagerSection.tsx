@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Plug, Download, Hammer, RefreshCw, Loader2, AlertCircle, Link2, Folder, Check, ExternalLink, Trash, Terminal } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { buildLogId } from '../../../shared/sourceBuild'
-import { HARNESSES, HARNESS_ORDER, DEFAULT_MAX_OUTPUT_PERCENT, clampMaxOutputPercent, type HarnessId, type HarnessSettings, type HarnessState, type HarnessStatus } from '../../../shared/harnesses'
+import { HARNESSES, HARNESS_ORDER, DEFAULT_MAX_OUTPUT_PERCENT, clampMaxOutputPercent, type HarnessId, type HarnessSettings, type HarnessStatus } from '../../../shared/harnesses'
 
 function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
@@ -22,7 +22,9 @@ function ago(ts: number): string {
 
 export default function HarnessManagerSection() {
   const { setView, setLogsSource } = useStore()
-  const [state, setState] = useState<HarnessState | null>(null)
+  // Read at launch (App.tsx), kept up to date there; the page opens with it.
+  const state = useStore(s => s.harnessState)
+  const setState = useStore(s => s.setHarnessState)
   const [checking, setChecking] = useState(false)
   const [updatingAll, setUpdatingAll] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<HarnessId, string>>>({})
@@ -44,11 +46,8 @@ export default function HarnessManagerSection() {
     } catch { /* main process not ready */ }
   }, [])
 
-  useEffect(() => {
-    void refresh()
-    window.api.onHarnessesChanged(() => { void refresh() })
-    return () => window.api.removeHarnessesChangedListener()
-  }, [refresh])
+  // Asked again quietly when the page opens, in case the launch's answer is old; the page does not wait for it.
+  useEffect(() => { void refresh() }, [refresh])
 
   const settings = state?.settings
   useEffect(() => {
@@ -60,7 +59,7 @@ export default function HarnessManagerSection() {
   }, [settings?.pithagorasUrl, settings?.pithagorasDir, settings?.pithagorasPassword, settings?.pithagorasWorkspacesDir])
 
   if (!state || !settings) {
-    // The first look for harnesses can take a moment; the section shows at once.
+    // Only when the look at launch has not finished (or failed) yet.
     return (
       <div className="settings-section">
         <div className="settings-section-title"><Plug /> Harness Manager</div>
@@ -236,7 +235,7 @@ export default function HarnessManagerSection() {
         <div>
           <div className="settings-row-label">Add XLM Studio Templates as a provider</div>
           <div className="settings-row-sub">
-            Each harness below has its own switch. A switched-on harness gets every Template with its name, context window and vision support, and stays in step when Templates change. A Template runs under its own name, so that name is the model id. Templates that follow the Base URL Override share one provider; any other port gets its own. Only entries named xlm-studio are touched, and the first change to a file keeps a copy as <code>.xlm-studio.bak</code>.
+            Each harness below has its own switch, and one you switch off stays off. A switched-on harness gets every Template with its name, context window and vision support, and stays in step when Templates change. A Template runs under its own name, so that name is the model id. Templates that follow the Base URL Override share one provider; any other port gets its own. Only entries named xlm-studio are touched, and the first change to a file keeps a copy as <code>.xlm-studio.bak</code>.
           </div>
         </div>
         <button className="btn btn-secondary btn-sm" style={{ flexShrink: 0 }} disabled={allOn} onClick={() => patch({ syncOn: [...HARNESS_ORDER] })}>
@@ -282,7 +281,7 @@ export default function HarnessManagerSection() {
         <div>
           <div className="settings-row-label">Update harnesses automatically</div>
           <div className="settings-row-sub">
-            After the check at startup, updates every detected harness that has a newer version. Off by default. DSH is skipped while <code>dsh web</code> runs.
+            After the check at startup, updates every detected harness that has a newer version. DSH is skipped while <code>dsh web</code> runs.
           </div>
         </div>
         <div className="toggle-wrap">

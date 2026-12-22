@@ -105,17 +105,64 @@ const M = bundle('src/main/strataMetrics.ts', 'metrics')
     S.strataDefaults({ variant: 'IQ3_S', vramTotalGb: 24, ramTotalGb: 64, context: 262144 })['--rope-scaling'] === 'none' &&
     S.strataDefaults({ variant: 'IQ3_S', vramTotalGb: 24, ramTotalGb: 64, context: 524288 })['--rope-scaling'] === 'yarn' &&
     S.strataDefaults({ variant: 'IQ3_S', vramTotalGb: 24, ramTotalGb: 64, context: 524288 })['--rope-scale'] === 2)
+  {
+    const base = { variant: 'UD-Q4_K_XL', family: 'qwen4-35b-a3b', vramTotalGb: 24, ramTotalGb: 64 }
+    const at = (context, nativeContext) => S.strataDefaults({ ...base, context, nativeContext })
+    check('rope defaults follow the model\'s own context: none up to 1 048 576, then yarn with the ratio',
+      at(1048576, 1048576)['--rope-scaling'] === 'none' && at(1048576, 1048576)['--rope-scale'] === 1 &&
+      at(2097152, 1048576)['--rope-scaling'] === 'yarn' && at(2097152, 1048576)['--rope-scale'] === 2 && at(524288, 1048576)['--rope-scaling'] === 'none')
+    check('without a native context in the file setup\'s 262144 is used', at(524288, null)['--rope-scale'] === 2 && at(524288, undefined)['--rope-scaling'] === 'yarn')
+  }
+  {
+    const w = { source: 'gguf', denseBytes: 24e9 + 11520258240, expertBytes: 0, pleBytes: 11520258240 }
+    const big = SM.estimateStrataMemoryFor({ family: 'qwen4-35b-a3b', variant: 'UD-Q4_K_XL', weights: w, context: 131072, kv: 'int8', vision: 'none', vramGb: 32, ramGb: 64 })
+    check('Qwen4 GGUF gets its own estimate, not the Flash-Next variant table', big && big.kind === 'qwen4' && big.mode === 'resident' && Math.abs(big.pleGib - 10.73) < 0.01)
+    check('Qwen4 without the PLE size in the cache gets no estimate yet', SM.estimateStrataMemoryFor({ family: 'qwen4-35b-a3b', variant: 'UD-Q4_K_XL', weights: { ...w, pleBytes: undefined }, context: 8192, vision: 'none', vramGb: 24, ramGb: 64 }) === null)
+    {
+      // A 15 GB trunk with a 39 GB BF16 table: the table is read from the drive when RAM cannot hold it.
+      const huge = { source: 'gguf', denseBytes: 15e9 + 39e9, expertBytes: 0, pleBytes: 39e9 }
+      const est = (vramGb, ramGb, weights = huge) => SM.estimateStrataMemoryFor({ family: 'qwen4-35b-a3b', variant: 'UD-Q4_K_XL', weights, context: 131072, kv: 'int8', vision: 'none', vramGb, ramGb })
+      const disk = est(24, 32)
+      check('Qwen4: a table that does not fit RAM is read from the drive, left out of the RAM need and no shortage', disk.pleOnDisk === true && disk.fitsRam === true && disk.mode === 'drive' && Math.abs(disk.ramNeedGb - 6) < 0.01 && Math.abs(disk.pleGib - 36.32) < 0.01, JSON.stringify(disk))
+      const held = est(24, 64)
+      check('Qwen4: a table that fits RAM is still counted there', held.pleOnDisk === false && held.mode === 'resident' && held.ramNeedGb > 36, JSON.stringify(held))
+      const short = est(8, 12)
+      check('Qwen4: a shortage of the rest (spill from the card plus the OS reserve) still warns, with the table counted', short.pleOnDisk === false && short.fitsRam === false && short.mode === 'drive' && short.ramNeedGb > 40, JSON.stringify(short))
+      check('Qwen4: without a RAM figure nothing is said to be read from the drive', est(24, 0).pleOnDisk === false)
+    }
+    const fp = S.summarizeStrataTensors('x', [{ name: 'per_layer_token_embd.weight', type: 'IQ4_NL', bytes: 100 }, { name: 'blk.0.ffn_up_exps.weight', type: 'Q4_K', bytes: 50 }, { name: 'output.weight', type: 'Q6_K', bytes: 7 }])
+    check('the PLE table is counted apart from the experts and the rest', fp.pleBytes === 100 && fp.bytes === 157 && S.strataWeightsFromFingerprint(fp).pleBytes === 100)
+  }
+  {
+    const w = (args, family) => S.strataLaunchWarnings(args, family).join(' | ')
+    check('Qwen4 and Ling flags warn on another family and stay quiet on their own',
+      /Qwen4-35B-A3B/.test(w({ '--effort': 'low' }, 'qwen')) && w({ '--effort': 'low', '--ple': 'q8' }, 'qwen4-35b-a3b') === '' &&
+      /Ling-3.2-Air/.test(w({ '--tier': 'B' }, 'qwen4-35b-a3b')) && w({ '--tier': 'B', '--cpu-coexec': 4 }, 'ling-3.2-air') === '' &&
+      w({ '--thinking': 'on' }, 'ling-3.2-air') === '' && /Thinking/.test(w({ '--thinking': 'on' }, 'qwen')) && w({ '--effort': 'low' }, '') === '')
+  }
+  {
+    const fam = { 'qwen4-35b-a3b': ['Compact', 'UD-Q4_K_XL', 'UD-Q4_K_XL-v2'], unsloth: ['UD-Q4_K_XL'] }
+    const v = S.strataVerdictByName('/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', fam)
+    check('a file named like a family\'s variant gets that family and variant', v && v.kind === 'known' && v.family === 'qwen4-35b-a3b' && v.model === 'UD-Q4_K_XL')
+    check('the shard suffix and the longest variant are taken into account', S.strataVerdictByName('Qwen4-35B-A3B-UD-Q4_K_XL-v2.gguf', fam).model === 'UD-Q4_K_XL-v2')
+    const base = { detail: 'x' }
+    const keep = ['unverified', 'untested', 'layout', 'no'].every(k => { const r = S.strataVerdictWithName({ ...base, kind: k, family: k === 'layout' ? 'unsloth' : undefined }, 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', fam); return r.kind === 'known' && r.family === 'qwen4-35b-a3b' && r.model === 'UD-Q4_K_XL' })
+    check('the name beats an untested, layout, unverified or no answer of the table', keep)
+    check('an exact table match keeps its own family, and an unmatched name keeps the table\'s answer',
+      S.strataVerdictWithName({ ...base, kind: 'known', family: 'unsloth', model: 'UD-Q4_K_XL' }, 'Qwen4-35B-A3B-UD-Q4_K_XL.gguf', fam).family === 'unsloth' &&
+      S.strataVerdictWithName({ ...base, kind: 'untested' }, 'custom-merge.gguf', fam).kind === 'untested')
+    check('a name that matches no family and variant gets no verdict', S.strataVerdictByName('Qwen4-35B-A3B-mmproj-BF16.gguf', fam) === null && S.strataVerdictByName('other-UD-Q4_K_XL.gguf', fam) === null)
+  }
   check('image tokens default depends on where the encoder runs', S.strataDefaults({ vramTotalGb: 24, ramTotalGb: 64, vision: 'cpu' })['--vision-tokens'] === 300 && d['--vision-tokens'] === 1024)
   check('the resident budget default exists only for the Unsloth variants', S.strataDefaults({ variant: 'UD-IQ4_XS', vramTotalGb: 24, ramTotalGb: 64 })['--resident-budget-gib'] === 47 && d['--resident-budget-gib'] === undefined)
   {
     const sch = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf8')).params
     const spec = sch.categories.find(c => c.name === 'Speculative Decoding')
-    const common = sch.categories.flatMap(c => c.commands.filter(p => S.strataIsCommon(p.arg, c.name)).map(p => p.arg))
+    const common = sch.categories.flatMap(c => c.commands.filter(p => p.common && !p.internal).map(p => p.arg))
     check('Speculative Decoding is in the Common view whole, as in llama.cpp mode', !!spec && spec.commands.length > 0 && spec.commands.every(p => common.includes(p.arg)) && common.includes('--drafter') && common.includes('--mtp'))
     check('Common keeps its flags, and leaves out Server, image, setup and the other Full-only ones', ['--context', '--kv', '--parallel', '--low-ram', '--vision'].every(f => common.includes(f)) &&
       !['--host', '--api-key', '--images', '--calibrate', '--replicas', '--cuda', '--gpu-roles', '--resident-budget-gib'].some(f => common.includes(f)))
   }
-  check('Server flags are not in the Common view and context is', !S.STRATA_COMMON_FLAGS.has('--host') && !S.STRATA_COMMON_FLAGS.has('--api-key') && S.STRATA_COMMON_FLAGS.has('--context') && S.STRATA_COMMON_FLAGS.has('--kv'))
 }
 
 // -- argv builder ------------------------------------------------------------
@@ -137,6 +184,15 @@ check('the editor default for image input is the empty (Automatic) choice', !('-
 check('Automatic picks the encoder like setup: CPU under 24 GB, GPU from 24 GB, text only on no',
   S.strataVisionReader(undefined, 12) === 'cpu' && S.strataVisionReader('', 23) === 'cpu' && S.strataVisionReader('yes', 24) === 'gpu' &&
   S.strataVisionReader(undefined, 0) === 'gpu' && S.strataVisionReader('no', 48) === 'none' && S.strataVisionReader('cpu', 48) === 'cpu' && S.strataVisionReader('gpu', 8) === 'gpu')
+{
+  // Custom Arguments go last, so a typed value wins; the flags the builder writes itself and the actions are dropped.
+  const typed = '--foo bar --family evil --port 1 --setup --kv int8 --custom-label x --lora "a b.gguf" 2'
+  const c = S.buildStrataArgv({ ...base, args: { '__customArgs': typed, '--kv': 'q4_0' } })
+  const tail = c.argv.slice(c.argv.indexOf('--foo'))
+  check('Custom Arguments are appended last, as typed', c.argv.indexOf('--foo') > c.argv.indexOf('q4_0') && tail.join(' ') === '--foo bar --kv int8 --lora a b.gguf 2', tail.join(' '))
+  check('Custom Arguments leave out the flags the builder writes and the actions', !c.argv.includes('evil') && !c.argv.includes('--setup') && c.argv.filter(a => a === '--family').length === 1 && c.argv.filter(a => a === '--port').length === 1 && !c.argv.includes('x'))
+  check('without Custom Arguments the command is unchanged', S.buildStrataArgv({ ...base, args: { '__customArgs': '  ' } }).argv.join(' ') === S.buildStrataArgv(base).argv.join(' '))
+}
 r = S.buildStrataArgv({ ...base, host: '0.0.0.0', apiKey: 'k1', dataDir: 'D:\\data', args: { '--host': '127.0.0.1' } })
 check('overrides win for host/api-key and data dir is passed', r.argv.join(' ').includes('--host 0.0.0.0') && !r.argv.join(' ').includes('127.0.0.1') &&
   r.argv.join(' ').includes('--api-key k1') && r.argv.join(' ').includes('--data-dir D:\\data'))
@@ -214,6 +270,21 @@ check('missing family is an error', 'error' in S.buildStrataArgv({ ...base, fami
 const q = S.buildStrataQuickBaseline({ contextLength: 262144 })
 check('quick baseline caps context at 32768 and uses int8', q['--context'] === 32768 && q['--kv'] === 'int8')
 check('quick baseline leaves image input on Automatic, like Full Auto', q['--vision'] === undefined && !('--vision' in q) && !('--vision' in S.buildStrataQuickBaseline({ contextLength: 8192 })))
+// -- Quick context: the longest one the memory plan allows, up to the model's own ---------------
+{
+  const plan = (ramGb, vramGb = 24, extra = {}) => ({ family: 'qwen', variant: '', weights: { source: 'gguf', arch: 'qwen3next', denseBytes: 3e9, expertBytes: 50.3e9 }, kv: 'int8', vision: 'none', vramGb, ramGb, ramTotalGb: ramGb, ...extra })
+  const ctxOf = (len, p) => SM.strataQuickContext(len, p)
+  check('quick context: plenty of memory gives the model\'s own limit', ctxOf(262144, plan(256)) === 262144)
+  check('quick context: a limit that is not a menu step is used as is', ctxOf(200000, plan(256)) === 200000)
+  const mid = ctxOf(262144, plan(62))
+  check('quick context: tight RAM steps down the menu, never past what the plan fits', mid < 262144 && mid >= 8192 && S.STRATA_CONTEXTS.includes(mid) && SM.estimateStrataMemoryFor({ ...plan(62), context: mid }).fitsRam)
+  check('quick context: the next step up does not fit', (() => { const up = S.STRATA_CONTEXTS.find(c => c > mid && c <= 262144); return up === undefined || !SM.estimateStrataMemoryFor({ ...plan(62), context: up }).fitsRam })())
+  check('quick context: a model shorter than the menu is capped at its own limit', ctxOf(16384, plan(256)) === 16384)
+  check('quick context: no plan, no weights or nothing fitting is the flat 32768 cap', ctxOf(262144, null) === 32768 && ctxOf(8192, null) === 8192 && ctxOf(null, null) === 32768 &&
+    ctxOf(262144, plan(256, 24, { weights: null })) === 32768 && ctxOf(262144, plan(4)) === 32768)
+  check('quick context: an unknown limit is judged against the engine\'s native 262144', ctxOf(null, plan(256)) === 262144)
+  check('quick baseline takes a given context over the flat cap', S.buildStrataQuickBaseline({ contextLength: 262144, context: 131072 })['--context'] === 131072 && S.buildStrataQuickBaseline({ contextLength: 262144, family: 'hy4-flash', context: 65536 })['--context'] === 65536)
+}
 
 // -- Hy4-Flash and Inkling-2-Mini ---------------------------------------------
 {
@@ -225,7 +296,7 @@ check('quick baseline leaves image input on Automatic, like Full Auto', q['--vis
     S.buildStrataArgv({ ...shapeBase, family: '', args: { '--family': 'hy4-flash' } }).argv.join(' ').includes('--family hy4-flash') && !S.buildStrataArgv({ ...shapeBase, family: '', args: { '--family': 'hy4-flash' } }).argv.join(' ').includes('--mtp'))
   const dh = S.strataDefaults({ family: 'hy4-flash', variant: 'SQ-64', vramTotalGb: 24, ramTotalGb: 64 })
   const di = S.strataDefaults({ family: 'inkling-2-mini', variant: 'SQ-20', vramTotalGb: 24, ramTotalGb: 64 })
-  check('defaults of these families: their own context, none of the Flash-Next-only settings', dh['--context'] === 131072 && di['--context'] === 32768 &&
+  check('defaults of these families: their own context, none of the Flash-Next-only settings', dh['--context'] === 131072 && di['--context'] === 131072 &&
     ['--kv', '--kv-streaming', '--rope-scaling', '--rope-scale', '--low-ram', '--mtp', '--draft-vocab', '--resident-budget-gib'].every(f => !(f in dh) && !(f in di)) && dh['--drafter'] === 'auto' && dh['--family'] === 'hy4-flash')
   const qs = S.buildStrataQuickBaseline({ contextLength: 262144, family: 'hy4-flash' })
   check('quick baseline of these families is context only', JSON.stringify(qs) === '{"--context":32768}' && S.buildStrataQuickBaseline({ contextLength: 8192, family: 'qwen' })['--kv'] === 'int8')
@@ -480,6 +551,11 @@ make(d+'/other.gguf','llama',[('blk.0.ffn_down.weight',[256,256],12,144*256*256/
   check('catalog: setup.py adds the other families, variants by its own default and "families" rules', eq2(c.other, ['Z']) && !('Q1' in c.other))
   check('catalog: an own-path family brings its models', eq2(c.own, ['A', 'B']))
   check('catalog: setup.py alone is enough, and a table alone', eq2(C.parseStrataCatalog(setup, null).families.qwen, ['Q1']) && eq2(C.parseStrataCatalog(null, tbl).families, { qwen: ['T1', 'T2'] }))
+  {
+    const fixture = 'QWEN9_FAMILIES = {\n    q9.FAMILY: {\n        "title": "x", "models": {**{b: {"about": 1} for b in q9.BUILDS}, **{b: {"about": 2} for b in q9.GGUF_BUILDS[::-1]}},\n        "legacy_models": {b: {} for b in q9.OLD},\n    }\n}\n'
+    const mods = { q9: 'FAMILY = "qwen9"\nBUILDS = ("A", "B")\nGGUF_BUILDS = ("C", D)\nD = "Dee"\nOLD = ("Z",)\n' }
+    check('catalog: any <NAME>_FAMILIES dict is read, with every comprehension of its models and bare constants', eq2(C.parseStrataCatalog(fixture, null, n => mods[n] ?? null).families, { qwen9: ['A', 'B', 'Dee', 'C'] }))
+  }
   check('catalog: nothing to read gives an empty catalog', eq2(C.parseStrataCatalog(null, null).families, {}) && eq2(C.parseStrataCatalog('garbage {', {}).families, {}))
   if (strataDir) {
     const real = C.parseStrataCatalog(fs.readFileSync(path.join(strataDir, 'setup.py'), 'utf8'), JSON.parse(fs.readFileSync(path.join(strataDir, 'data', 'gguf_fingerprints.json'), 'utf8')), readModule).families
@@ -650,6 +726,27 @@ print(json.dumps(rows))`)
     })
     check(`Hy4-Flash placement agrees with hy4_fit.compute (${hy.length} cases)`, hyWrong.length === 0, JSON.stringify(hyWrong.slice(0, 2)))
     check('Hy4-Flash grid reaches VRAM, RAM and SSD', hy.some(r => r[8] > 0) && hy.some(r => r[7] > 0) && hy.some(r => r[8] === 0 && r[7] > 0 && r[6] > 0))
+    const q4Grid = { vram: [0, 6, 8, 12, 16, 24, 32, 48], ram: [16, 32, 64, 128], ctx: [8192, 131072, 524288, 1048576], mtp: [true, false], kv: ['int8', 'fp16', 'k8v4', 'q4_0', 'fp8', null], unified: [false, true] }
+    const q4 = run(`
+from strata_control import qwen4_fit as Q
+g = json.loads(${JSON.stringify(JSON.stringify(q4Grid))})
+rows = []
+tb, pb = Q.gguf_trunk_bytes(), Q.gguf_ple_bytes()
+for v in g['vram']:
+    for r in g['ram']:
+        for c in g['ctx']:
+            for m in g['mtp']:
+                for k in g['kv']:
+                    for u in g['unified']:
+                        need, ram, mode = Q.gguf_plan(v, r, unified=u, ctx=c, mtp=m, kv=k)
+                        rows.append([tb, pb, v, r, c, m, k, u, need, ram, mode])
+print(json.dumps(rows))`)
+    const q4Wrong = q4.filter(([tb, pb, v, r, c, m, k, u, need, ram, mode]) => {
+      const t = SM.qwen4GgufPlan({ trunkBytes: tb, pleBytes: pb, vramGib: v, ramGib: r, ctx: c, mtp: m, kv: k, unified: u })
+      return Math.abs(t.needGib - need) > 1e-9 || Math.abs(t.ramNeedGib - ram) > 1e-9 || t.mode !== mode
+    })
+    check(`Qwen4 GGUF plan agrees with qwen4_fit.gguf_plan (${q4.length} cases)`, q4Wrong.length === 0, JSON.stringify(q4Wrong.slice(0, 2)))
+    check('Qwen4 grid reaches resident, hybrid and drive', ['resident', 'hybrid', 'drive'].every(m => q4.some(r => r[10] === m)))
     const inGrid = { vram: [0, 4, 6, 8, 12, 16, 24, 32], ram: [8, 16, 32, 64, 128], ctx: [4096, 32768, 131072, 262144], parallel: [1, 4, 8, 16, 64], backend: [null, 'cuda', 'hip', 'sycl'], vision: [false, true], dspark: [true, false], fp8: [null, true, false] }
     const ink = run(`
 from strata_control import inkling_fit as I
@@ -717,7 +814,7 @@ print(json.dumps(out))
   grouped.add('--skip-build')
   const ungrouped = Object.keys(bySetup).filter(f => !grouped.has(f))
   check('every setup.py flag is a Template parameter, one XLM sets itself, or a leave-out action', ungrouped.length === 0, ungrouped.join(' '))
-  const gone = [...params.map(p => p.arg), ...S.STRATA_OWN_FLAGS, ...S.STRATA_ACTION_FLAGS].filter(f => !bySetup[f])
+  const gone = [...params.filter(p => !p.internal).map(p => p.arg), ...S.STRATA_OWN_FLAGS, ...S.STRATA_ACTION_FLAGS].filter(f => !bySetup[f])
   check('every flag XLM names exists in setup.py', gone.length === 0, gone.join(' '))
   const both = params.map(p => p.arg).filter(f => S.STRATA_OWN_FLAGS.has(f) && !['--family', '--model', '--host', '--api-key'].includes(f) || S.STRATA_ACTION_FLAGS.has(f))
   check('no Template parameter is also a flag the launch sets or leaves out', both.length === 0, both.join(' '))
@@ -754,13 +851,15 @@ sys.path.insert(0, ${JSON.stringify(strataDir)})
 import setup
 from strata_control import hy4_family, inkling_family
 tags = {}
-for d in (setup.FAMILIES, setup.OWN_PATH_FAMILIES, getattr(setup, "MULTI_FILE_FAMILIES", {}), setup.HY4_FAMILIES, setup.INKLING_FAMILIES):
+own = (setup.HY4_FAMILIES, setup.INKLING_FAMILIES, setup.LING32_FAMILIES, setup.QWEN4_FAMILIES)
+for d in (setup.FAMILIES, setup.OWN_PATH_FAMILIES, getattr(setup, "MULTI_FILE_FAMILIES", {}), *own):
     tags.update({k: v["tag"] for k, v in d.items()})
+models = {k: list(v["models"]) for d in own for k, v in d.items()}
 shape = {}
 for d, mod in ((setup.HY4_FAMILIES, hy4_family), (setup.INKLING_FAMILIES, inkling_family)):
     for k, v in d.items():
         shape[k] = {"title": v["title"], "drafter": mod.DEFAULT_DRAFTER, "drafters": list(mod.DRAFTERS), "context": mod.DEFAULT_CONTEXT, "models": list(v["models"])}
-print(json.dumps({"tags": tags, "shape": shape}))
+print(json.dumps({"tags": tags, "shape": shape, "models": models}))
 `]).toString())
   const realTags = real.tags
   const shapeFams = Object.keys(real.shape)
@@ -778,6 +877,16 @@ print(json.dumps({"tags": tags, "shape": shape}))
     return m && r.title.endsWith(m.title) && m.drafter === r.drafter && m.drafterLabel.toLowerCase() === r.drafter && m.context === r.context && r.drafters.join() === ['off', r.drafter].join()
   }), JSON.stringify(real.shape))
   check('catalog: Hy4 and Inkling variants are the ones setup.py lists, in its order', shapeFams.every(f => JSON.stringify(C.parseStrataCatalog(setup, null, readModule).families[f]) === JSON.stringify(real.shape[f].models)), JSON.stringify(C.parseStrataCatalog(setup, null, readModule).families))
+  {
+    // The names setup.py gives the Qwen4 GGUF builds, placed by the catalog read from the same setup.py.
+    const fams = C.parseStrataCatalog(setup, null, readModule).families
+    const names = JSON.parse(execFileSync('python3', ['-c', `import sys, json\nsys.path.insert(0, ${JSON.stringify(strataDir)})\nfrom strata_control import qwen4_family as Q\nprint(json.dumps([[b, Q.GGUF_QUANTS[b]["shard1"][0]] for b in Q.GGUF_BUILDS]))`]).toString())
+    check('every Qwen4 GGUF build file name is placed in its family and variant, whatever the table says', names.length > 0 && names.every(([b, file]) => {
+      const r = S.strataVerdictWithName({ kind: 'untested', detail: 'x' }, file, fams)
+      return r.kind === 'known' && r.family === 'qwen4-35b-a3b' && r.model === b
+    }), JSON.stringify(names))
+  }
+  check('catalog: every family with its own installer lists the variants setup.py lists, in its order', Object.keys(real.models).length > 0 && Object.keys(real.models).every(f => JSON.stringify(C.parseStrataCatalog(setup, null, readModule).families[f]) === JSON.stringify(real.models[f])), JSON.stringify(C.parseStrataCatalog(setup, null, readModule).families))
   const readTags = C.parseFamilyTags(setup, readModule)
   check('family tags read from setup.py are the ones it names run configs by', Object.keys(realTags).length > 0 && JSON.stringify(Object.entries(realTags).sort()) === JSON.stringify(Object.entries(readTags).sort()), JSON.stringify(readTags))
   // The KV modes (and the schema's --kv choices) follow the newest Strata; a release older than fp8 and k8v8 lacks the file.

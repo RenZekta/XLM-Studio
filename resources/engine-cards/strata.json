@@ -3,9 +3,18 @@
   "id": "strata",
   "label": "Strata",
   "description": "Strata, the inference engine for the models it supports (Hy4-Flash, Inkling-2-Mini and others), run from a git clone.",
-  "native": "Built into XLM Studio, so this is not a card engine and nothing here installs or starts it: the app clones Strata and keeps one clone per operating system, updates it by release tag, runs it in its managed Python environment, checks the model against its fingerprints and handles its data directory, its settings section and its VRAM estimate itself. What the app reads from this card is the parameter list, which is why there is no \"launch\" here. Read it as a reference for writing a card.",
+  "native": "XLM Studio itself clones and updates Strata (one clone per operating system), runs it in its managed Python environment, checks the model against its fingerprints and handles its data directory, so the card has no install steps or launch. The Template editor is drawn from the rest of the card: parameters, groups, widgets, rules, blocks, presets and layout, in the format a custom card uses, so it can be copied. It is the reference for writing a card.",
   "engine": {
-    "folder": "Strata"
+    "folder": "Strata",
+    "detect": {
+      "files": [
+        "setup.py",
+        "serve/server.py"
+      ],
+      "roots": [
+        "terminal"
+      ]
+    }
   },
   "params": {
     "categories": [
@@ -51,7 +60,8 @@
               "gpu": "gpu (encoder on the GPU, about 1.4 GB VRAM)",
               "cpu": "cpu (encoder on the CPU, in RAM)"
             },
-            "emptyLabel": "Automatic (enabled if supported, encoder on the CPU)"
+            "emptyLabel": "Automatic (enabled if supported, encoder on the CPU)",
+            "common": true
           },
           {
             "arg": "--vision-tokens",
@@ -73,7 +83,32 @@
             "description": "Context window in tokens. Left empty, setup picks the recommended size for this GPU and RAM.",
             "type": "number",
             "min": 1024,
-            "placeholder": ""
+            "placeholder": "",
+            "widget": "slider",
+            "slider": {
+              "min": 1024,
+              "max": {
+                "expr": "arg(\"--yarn-auto\") ? 2097152 : coalesce(model.contextLength, 131072)"
+              },
+              "step": 1024,
+              "scale": "linear",
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--ctx-2x",
+            "label": "Use 2x increments",
+            "description": "Moves the context slider along 2k, 4k, 8k, ... instead of in small steps.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--yarn-auto",
+            "label": "Scale automatically with YaRN",
+            "description": "Past the context the model was trained for, sets --rope-scaling yarn and --rope-scale (context / native context).",
+            "type": "boolean",
+            "internal": true
           },
           {
             "arg": "--kv",
@@ -95,7 +130,8 @@
               "fp16": "fp16 (16-bit, twice the memory)",
               "fp8": "fp8 (Inkling-2-Mini)",
               "k8v8": "k8v8 (K and V 8-bit, Inkling-2-Mini, CUDA)"
-            }
+            },
+            "common": true
           },
           {
             "arg": "--kv-streaming",
@@ -106,7 +142,8 @@
               "auto",
               "on",
               "off"
-            ]
+            ],
+            "common": true
           }
         ]
       },
@@ -123,7 +160,8 @@
               "none",
               "linear",
               "yarn"
-            ]
+            ],
+            "common": true
           },
           {
             "arg": "--rope-scale",
@@ -131,7 +169,8 @@
             "description": "Extension factor. Default: the final context over 262144, at least 1.",
             "type": "number",
             "min": 1,
-            "placeholder": "Auto"
+            "placeholder": "Auto",
+            "common": true
           }
         ]
       },
@@ -161,9 +200,9 @@
               "13"
             ],
             "optionLabels": {
-              "auto": "Auto",
               "12": "CUDA 12 (experimental)",
-              "13": "CUDA 13"
+              "13": "CUDA 13",
+              "auto": "Auto"
             }
           },
           {
@@ -238,7 +277,8 @@
             "description": "Up to N requests decode together. Each slot takes VRAM from the expert cache. 1 means one at a time.",
             "type": "number",
             "default": 1,
-            "min": 1
+            "min": 1,
+            "common": true
           }
         ]
       },
@@ -257,7 +297,8 @@
               "off",
               "resident",
               "mmap"
-            ]
+            ],
+            "common": true
           },
           {
             "arg": "--resident-budget-gib",
@@ -276,16 +317,19 @@
           {
             "arg": "--mtp",
             "label": "MTP Draft Layer",
-            "description": "The model's own draft layer. Off gives about 1 GB of VRAM back to the expert cache, at the cost of generation speed. With Drafter on Auto, Off also disables DFlash2.",
+            "description": "The model's own draft layer. Off gives about 1 GB of VRAM back to the expert cache, at the cost of generation speed. Auto (Qwen4-35B-A3B) turns it on for cards of 6 GB or more. With Drafter on Auto, Off also disables DFlash2.",
             "type": "select",
             "options": [
               "on",
-              "off"
+              "off",
+              "auto"
             ],
             "optionLabels": {
               "on": "On",
-              "off": "Off"
-            }
+              "off": "Off",
+              "auto": "Auto"
+            },
+            "common": true
           },
           {
             "arg": "--drafter",
@@ -305,7 +349,8 @@
               "dflash2": "DFlash2",
               "dfly2": "DFly2 (Hy4-Flash)",
               "off": "Off"
-            }
+            },
+            "common": true
           },
           {
             "arg": "--draft-vocab",
@@ -319,7 +364,8 @@
               "fr",
               "latin",
               "arabic"
-            ]
+            ],
+            "common": true
           },
           {
             "arg": "--experimental-speed-projection",
@@ -329,7 +375,154 @@
             "options": [
               "off",
               "on"
-            ]
+            ],
+            "common": true
+          }
+        ]
+      },
+      {
+        "name": "Qwen4 Options",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--thinking",
+            "label": "Thinking",
+            "description": "Ling-3.2-Air and Qwen4-35B-A3B: whether the model thinks before it answers (off unless asked; a request can ask the other way). For Qwen4-35B-A3B, On is Effort high and Off is Effort off.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            },
+            "emptyLabel": "Leave as is"
+          },
+          {
+            "arg": "--effort",
+            "label": "Thinking Effort",
+            "description": "Qwen4-35B-A3B only: how much it thinks before it answers. Left alone, the model's own default (high) applies; a request can ask the other way.",
+            "type": "select",
+            "options": [
+              "off",
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "optionLabels": {
+              "off": "Off",
+              "low": "Low",
+              "high": "High",
+              "xhigh": "Extra high"
+            },
+            "emptyLabel": "Leave as is"
+          },
+          {
+            "arg": "--loop",
+            "label": "Loop",
+            "description": "Qwen4-35B-A3B only: Loop (2 steps). The looped transformer runs each word twice: slower, higher quality with much less thinking.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            },
+            "emptyLabel": "Leave as is"
+          },
+          {
+            "arg": "--ple",
+            "label": "PLE Table",
+            "description": "Qwen4-35B-A3B only: the PLE table to download and use. Left alone, q4, or q8 (Q8_0, 21.8 GB) when the RAM holds it.",
+            "type": "select",
+            "options": [
+              "q4",
+              "q8"
+            ],
+            "optionLabels": {
+              "q4": "Q4",
+              "q8": "Q8"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--prepared-beside-files",
+            "label": "Prepared Files Beside Model",
+            "description": "Qwen4-35B-A3B GGUF builds: write the prepared files (the engine's model view, the expert table, the draft layer's runtime) next to your model files. By default they go in Strata's own folder, so nothing is added to yours.",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "Ling Options",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--tier",
+            "label": "Expert Tier",
+            "description": "Ling-3.2-Air only: where its experts go. Automatic lets Strata choose from your video memory, RAM and disk. A is all in video memory, B the hot ones in video memory and the rest in RAM, C the rest read from the SSD (slow).",
+            "type": "select",
+            "options": [
+              "auto",
+              "A",
+              "B",
+              "C"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "A": "A: all in video memory",
+              "B": "B: video memory and RAM",
+              "C": "C: also the SSD"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--vram-budget-gib",
+            "label": "Video Memory Budget (GiB)",
+            "description": "Ling-3.2-Air only: use at most this many GiB of the card. Left empty, what is free.",
+            "type": "number",
+            "min": 1,
+            "placeholder": "free memory"
+          },
+          {
+            "arg": "--ram-budget-gib",
+            "label": "RAM Budget (GiB)",
+            "description": "Ling-3.2-Air only: let the engine hold at most this many GiB of RAM. Left empty, the available RAM less 6 GiB.",
+            "type": "number",
+            "min": 1,
+            "placeholder": "available RAM less 6"
+          },
+          {
+            "arg": "--expert-skip",
+            "label": "Expert Skip",
+            "description": "Ling-3.2-Air only: medium is faster and slightly less exact (about 1 word in 60 differs); offered on every Ling engine except the Mac's. Off unless asked.",
+            "type": "select",
+            "options": [
+              "off",
+              "medium"
+            ],
+            "optionLabels": {
+              "off": "Off",
+              "medium": "Medium"
+            },
+            "emptyLabel": "Leave as is"
+          },
+          {
+            "arg": "--turbo-ssd",
+            "label": "Turbo SSD",
+            "description": "Ling-3.2-Air only: faster, may change answers. In tier C the engine skips a cold expert read from the SSD once the experts in memory cover enough of the routing weight. Off unless asked.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--cpu-coexec",
+            "label": "CPU Expert Threads",
+            "description": "Ling-3.2-Air only: this many CPU threads work on the experts that are not on the card. Answers stay bit-identical. Off unless asked.",
+            "type": "number",
+            "min": 1,
+            "placeholder": "off"
           }
         ]
       },
@@ -515,6 +708,152 @@
             "placeholder": "URL or folder"
           }
         ]
+      }
+    ],
+    "rules": [
+      {
+        "id": "yarn-auto",
+        "when": "arg(\"--yarn-auto\") && model.contextLength && arg(\"--context\") > model.contextLength",
+        "then": [
+          {
+            "force": {
+              "--rope-scaling": "yarn",
+              "--rope-scale": {
+                "expr": "round(arg(\"--context\") / model.contextLength, 2)"
+              }
+            }
+          },
+          {
+            "warn": "The context is ${round(arg(\"--context\") / model.contextLength, 2)}x the native ${model.contextLength}, so YaRN scaling is applied.",
+            "tone": "info",
+            "at": "Context"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "context",
+        "kind": "context",
+        "section": "Context",
+        "arg": "--context",
+        "ladder": "--ctx-2x",
+        "checks": [
+          {
+            "arg": "--yarn-auto"
+          }
+        ],
+        "common": true
+      },
+      {
+        "id": "speculation",
+        "kind": "speculation",
+        "section": "Speculative Decoding",
+        "label": "Speculative decoding",
+        "methods": [
+          {
+            "id": "auto",
+            "label": "Auto",
+            "description": "Strata picks the drafter that suits the model.",
+            "args": {
+              "--drafter": "auto"
+            }
+          },
+          {
+            "id": "mtp",
+            "label": "MTP",
+            "description": "The model's own multi-token-prediction head drafts the tokens.",
+            "args": {
+              "--drafter": "mtp"
+            }
+          },
+          {
+            "id": "dflash2",
+            "label": "DFlash2",
+            "description": "A DFlash2 drafter; its vocabulary can be chosen.",
+            "args": {
+              "--drafter": "dflash2"
+            },
+            "fields": [
+              "--draft-vocab"
+            ]
+          },
+          {
+            "id": "dfly2",
+            "label": "DFly2",
+            "description": "A DFly2 drafter; its vocabulary can be chosen.",
+            "args": {
+              "--drafter": "dfly2"
+            },
+            "fields": [
+              "--draft-vocab"
+            ]
+          },
+          {
+            "id": "off",
+            "label": "Disabled",
+            "description": "No drafter, whatever the model offers.",
+            "args": {
+              "--drafter": "off"
+            }
+          }
+        ],
+        "common": true
+      }
+    ],
+    "chrome": {
+      "header": [
+        "preset-bar",
+        "view-toggle",
+        "locked-note",
+        "preset-note"
+      ],
+      "top": [
+        "memory-estimate",
+        "shards-note",
+        "guard-warning",
+        "launch-warnings",
+        "verdict-note"
+      ]
+    },
+    "presets": [
+      {
+        "id": "fullauto",
+        "name": "FULL AUTO",
+        "role": "auto",
+        "mode": "replace",
+        "keep": [
+          "--host",
+          "--api-key"
+        ],
+        "description": "Sends only the model's identity: every value is left to Strata's own recommendation for this machine.",
+        "args": {
+          "__ctxUse2xIncrements": null,
+          "__ignoreBaseUrlOverride": null,
+          "__yarnAutoScale": null
+        }
+      },
+      {
+        "id": "quick",
+        "name": "Quick",
+        "role": "quick",
+        "mode": "replace",
+        "keep": [
+          "--host",
+          "--api-key"
+        ],
+        "description": "Carries over the longest context that fits in memory, up to the model's own (32768 where that cannot be told), and, for families that have one, the int8 KV cache; the rest is Strata's recommendation.",
+        "args": {
+          "__ctxUse2xIncrements": null,
+          "__ignoreBaseUrlOverride": null,
+          "__yarnAutoScale": null,
+          "--context": {
+            "expr": "overrides.defaultContext == 0 ? null : min(coalesce(fitContext(coalesce(overrides.defaultContext, 32768)), model.contextLength, coalesce(overrides.defaultContext, 32768)), coalesce(overrides.defaultContext, 32768))"
+          },
+          "--kv": {
+            "expr": "contains('hy4-flash inkling-2-mini', lower(coalesce(engineFamily(), '?'))) ? null : 'int8'"
+          }
+        }
       }
     ]
   }

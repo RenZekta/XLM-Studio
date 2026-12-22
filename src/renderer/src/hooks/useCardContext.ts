@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useStore } from '../store/useStore'
-import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../../../shared/cardContext'
+import { defaultContextFor } from '../../../shared/cardGlobals'
+import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext, type CardEngineFacts } from '../../../shared/cardContext'
 
 const PLATFORM = /win/i.test(navigator.platform) ? 'win32' : /mac/i.test(navigator.platform) ? 'darwin' : 'linux'
 
@@ -14,16 +15,19 @@ export function useCardContext(opts: {
   port: number
   host?: string | null
   apiKeySet?: boolean
+  // What the installed build says about itself (useEngineFacts).
+  engineFacts?: CardEngineFacts
 }): CardContext {
-  const { vramInfo, systemRam, cpuInfo, ggufMetadata, engineOverrides } = useStore()
+  const { vramInfo, systemRam, cpuInfo, ggufMetadata, engineOverrides, modelDefaults } = useStore()
   const meta = opts.modelPath ? ggufMetadata[opts.modelPath] : null
   const fields = engineOverrides[opts.engine]
   return useMemo(() => ({
     ...emptyCardContext(PLATFORM),
     system: buildSystemContext(PLATFORM, systemRam, vramInfo as any, cpuInfo),
     model: buildModelContext(opts.modelPath, meta),
+    engine: opts.engineFacts ?? { architectures: null },
     args: opts.args,
-    overrides: { port: opts.port, host: opts.host ?? null, apiKeySet: !!opts.apiKeySet, engine: fields ?? {} },
+    overrides: { port: opts.port, host: opts.host ?? null, apiKeySet: !!opts.apiKeySet, engine: fields ?? {}, defaultContext: defaultContextFor(modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
     template: { name: opts.templateName, port: opts.port }
-  }), [vramInfo, systemRam, cpuInfo, meta, fields, opts.args, opts.modelPath, opts.templateName, opts.port, opts.host, opts.apiKeySet])
+  }), [vramInfo, systemRam, cpuInfo, meta, fields, modelDefaults, opts.args, opts.modelPath, opts.templateName, opts.port, opts.host, opts.apiKeySet, opts.engineFacts])
 }

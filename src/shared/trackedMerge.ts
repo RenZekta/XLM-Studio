@@ -39,15 +39,16 @@ export function mergeDefaultTracked(saved: TrackedBackend[], defaults: TrackedBa
 // made from a card follows the card (name, branch, parameters) and goes away
 // with it. A hand-made entry for the same repo and branch is taken over in
 // place, keeping its folder so installed builds and pinned Templates still
-// resolve. A built-in entry for the same repo and branch has parameters of its
-// own, so a card for it is left out.
+// resolve. A built-in entry for the same repo and branch is kept as it is and
+// takes the parameters of a fork card shipped with the app (`builtinForks`);
+// any other card for it is left out.
 //
 // A fork card defines a llama.cpp fork. An engine card with a `source` defines
 // a git-installed engine in the folder the card names; branches and forks of it
 // that were added by hand keep their own entries and folders.
 export function mergeCardEntries(
   saved: TrackedBackend[],
-  cards: { forks: ForkCard[]; engines: EngineCard[] },
+  cards: { forks: ForkCard[]; engines: EngineCard[]; builtinForks?: ReadonlySet<string> },
   folderFor: (repo: string, taken: Set<string>, branch?: string) => string
 ): TrackedBackend[] {
   const ids = new Set([...cards.forks.map(f => f.id), ...cards.engines.map(e => e.id)])
@@ -60,7 +61,16 @@ export function mergeCardEntries(
     const branch = fork.source.branch || undefined
     const own = tracked.findIndex(t => t.fromCard === fork.id)
     const at = own !== -1 ? own : tracked.findIndex(t => !t.isDefault && !t.fromCard && sameAs(t, repo, branch))
-    if (at === -1 && tracked.some(t => t.isDefault && sameAs(t, repo, branch))) continue
+    const builtIn = at === -1 ? tracked.findIndex(t => t.isDefault && sameAs(t, repo, branch)) : -1
+    if (builtIn !== -1) {
+      if (cards.builtinForks?.has(fork.id)) {
+        const entry = { ...tracked[builtIn] }
+        if (fork.params) entry.extraCommands = fork.params.categories; else delete entry.extraCommands
+        if (fork.defaultOptions) entry.defaultOptions = fork.defaultOptions; else delete entry.defaultOptions
+        tracked[builtIn] = entry
+      }
+      continue
+    }
     const base = at !== -1 ? tracked[at] : null
     const taken = new Set(tracked.map(t => t.folderName.toLowerCase()))
     const entry: TrackedBackend = {

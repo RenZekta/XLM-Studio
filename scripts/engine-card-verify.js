@@ -10,6 +10,8 @@ const esbuild = require('esbuild')
 
 const root = path.join(__dirname, '..')
 let failed = 0
+const cardDetect = card => !!card.engine.detect && card.engine.detect.files.length > 0 && (card.engine.detect.repo ?? []).length > 0
+const pending = []
 function check(name, ok, extra) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && extra ? '  -> ' + extra : ''}`)
   if (!ok) failed++
@@ -28,7 +30,7 @@ const TM = bundle('src/shared/trackedMerge.ts', 'merge')
 const R = bundle('src/shared/cardReport.ts', 'report')
 
 const base = () => ({
-  cardVersion: 1, id: 'my-engine', label: 'My Engine', engine: { folder: 'MyEngine' },
+  cardVersion: 1, id: 'my-engine', label: 'My Engine', engine: { detect: { files: ['run'] }, folder: 'MyEngine' },
   launch: {
     file: { windows: 'start.bat', default: 'start.sh' },
     argv: ['--model', '{model}', '--port', '{port}', ['--host', '{host}'], ['--api-key', '{apiKey}'], '{params}']
@@ -87,6 +89,12 @@ check('params expand in card order with offArg, bare flags and =', built.argv.sl
 built = C.buildCardArgv(card, { ...input, args: { '--warm': false, '--context': '' } })
 check('false without offArg and empty values send nothing', !built.argv.includes('--warm') && !built.argv.includes('--context'))
 check('a missing model is reported', 'error' in C.buildCardArgv(card, { ...input, modelPath: '' }))
+check('cardReservedFlags: the flags the launch gives Template values', [...C.cardReservedFlags(card)].sort().join() === '--api-key,--host,--model,--port', [...C.cardReservedFlags(card)].join())
+const ownFlags = { ...card, launch: { ...card.launch, argv: ['-m', '{model}', '-p', '{port}', '--no-browser', '--name={name}', '--threads', '4', '{params}'] } }
+check('cardReservedFlags: each card names its own (-m, -p, --name=), fixed words are not reserved', [...C.cardReservedFlags(ownFlags)].sort().join() === '--name,-m,-p', [...C.cardReservedFlags(ownFlags)].join())
+built = C.buildCardArgv(ownFlags, { ...input, args: { __customArgs: '-p 1 --port 2 --name x --threads 9' } })
+check('Custom Arguments drop the card\'s own reserved flags and pass the others, including llama.cpp\'s --port when the card does not use it',
+  built.argv.join(' ').endsWith('--port 2 --threads 9') && !built.argv.includes('x') && !built.argv.includes('-p 1'), built.argv.join(' '))
 const noModel = { ...card, launch: { ...card.launch, argv: ['--port', '{port}'] } }
 check('a card that never uses the model does not need one', !('error' in C.buildCardArgv(noModel, { ...input, modelPath: '' })))
 check('env placeholders fill', C.cardEnv({ launch: { env: { A: '{modelDir}|{port}' } } }, input).A === 'D:\\m|8081')
@@ -135,6 +143,27 @@ check('merge: a changed card updates the entry (name, no branch, no parameters)'
 const builtIn = { id: 'llama-cpp', repo: 'ggml-org/llama.cpp', name: 'llama.cpp', folderName: 'llama.cpp', isDefault: true }
 m = TM.mergeCardEntries([builtIn], { forks: [{ ...f1, source: { repo: 'ggml-org/llama.cpp' } }], engines: [] }, folderFor)
 check('merge: a card for a built-in entry is left out', m.length === 1 && m[0].id === 'llama-cpp')
+{
+  const shipped = id => C.validateEngineCard(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'resources', 'engine-cards', id + '.json'), 'utf-8')))
+  const tq = shipped('turboquant')
+  const bee = shipped('beellama')
+  check('built-in forks: the shipped TurboQuant and BeeLlama cards are valid fork cards', tq.fork && bee.fork && tq.errors.length === 0 && bee.errors.length === 0 && tq.warnings.length === 0 && bee.warnings.length === 0, [...tq.errors, ...bee.errors, ...tq.warnings, ...bee.warnings].join('; '))
+  check('built-in forks: KV types of the target and draft caches, and BeeLlama\'s own parameters',
+    tq.fork.defaultOptions['--cache-type-k'].includes('turbo3') && tq.fork.defaultOptions['--spec-draft-type-v'].includes('turbo4') &&
+    bee.fork.defaultOptions['--cache-type-v'].includes('kvarn4') && bee.fork.defaultOptions['--spec-draft-type-k'].includes('q2_0') &&
+    bee.fork.params.categories.flatMap(c => c.commands).some(c => c.arg === '--kv-tail-tokens') && !tq.fork.params)
+  const defaults = [
+    { id: 'atomic-llama-cpp-turboquant', repo: 'AtomicBot-ai/atomic-llama-cpp-turboquant', name: 'atomic-llama-cpp-turboquant', folderName: 'atomic-llama-cpp-turboquant', isDefault: true, defaultOptions: { '--stale': ['x'] }, extraCommands: [{ name: 'Old', commands: [] }] },
+    { id: 'beellama-cpp', repo: 'Anbeeld/beellama.cpp', name: 'beellama.cpp', folderName: 'beellama.cpp', isDefault: true }
+  ]
+  const merged = TM.mergeCardEntries(defaults, { forks: [tq.fork, bee.fork], engines: [], builtinForks: new Set(['turboquant', 'beellama']) }, folderFor)
+  check('built-in forks: the built-in entries keep their id, folder and default flag and take their parameters from the cards',
+    merged.length === 2 && merged.every(t => t.isDefault && !t.fromCard) && merged[0].folderName === 'atomic-llama-cpp-turboquant' && merged[1].id === 'beellama-cpp' &&
+    merged[0].defaultOptions['--cache-type-k'].includes('turbo2') && merged[0].defaultOptions['--stale'] === undefined && merged[0].extraCommands === undefined &&
+    merged[1].extraCommands.some(c => c.name === 'KV Cache') && merged[1].defaultOptions['--cache-type-k'].includes('kvarn2'), JSON.stringify(merged.map(t => Object.keys(t))))
+  const other = TM.mergeCardEntries(defaults, { forks: [tq.fork, bee.fork], engines: [] }, folderFor)
+  check('built-in forks: a fork card that is not shipped with the app does not touch a built-in entry', other[1].extraCommands === undefined && other[0].extraCommands !== undefined)
+}
 m = TM.mergeCardEntries([{ id: 'x', repo: 'a/b', name: 'b', folderName: 'llama.cpp@main', isDefault: false }], { forks: [f1], engines: [] }, folderFor)
 check('merge: a new entry gets a free folder name', m.length === 2 && m[1].folderName === 'llama.cpp@main_', m.map(t => t.folderName).join())
 
@@ -191,7 +220,7 @@ check('install mode: the card\'s own branch can still be downloaded', C.cardInst
 // ----- scanning an engine folder: builds, clones and downloaded releases -----
 {
   const eng = path.join(tmp, 'rel-engines')
-  const card = C.validateEngineCard({ ...base(), id: 'rel-eng', engine: { folder: 'RelEng' }, launch: { file: ['target/release/eng', 'eng'], argv: ['--model', '{model}'] } }).card
+  const card = C.validateEngineCard({ ...base(), id: 'rel-eng', engine: { detect: { files: ['run'] }, folder: 'RelEng' }, launch: { file: ['target/release/eng', 'eng'], argv: ['--model', '{model}'] } }).card
   const dir = path.join(eng, 'RelEng')
   fs.mkdirSync(path.join(dir, 'clone', 'target', 'release'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'clone', 'target', 'release', 'eng'), '')
@@ -209,7 +238,7 @@ check('install mode: the card\'s own branch can still be downloaded', C.cardInst
 
 // ----- engine.platforms (systems the engine runs on) -----
 {
-  const plat = (platforms, extra = {}) => ({ ...base(), engine: { folder: 'MyEngine', ...(platforms ? { platforms } : {}) }, ...extra })
+  const plat = (platforms, extra = {}) => ({ ...base(), engine: { detect: { files: ['run'] }, folder: 'MyEngine', ...(platforms ? { platforms } : {}) }, ...extra })
   const linuxOnly = C.validateEngineCard(plat(['linux']))
   check('platforms: a card for one system is valid', !!linuxOnly.card && linuxOnly.errors.length === 0, linuxOnly.errors.join('; '))
   check('platforms: it is kept on the card', JSON.stringify(linuxOnly.card.engine.platforms) === '["linux"]')
@@ -259,8 +288,8 @@ fs.mkdirSync(customDir, { recursive: true })
 fs.writeFileSync(path.join(customDir, 'my-engine.json'), JSON.stringify(base()))
 fs.writeFileSync(path.join(customDir, 'broken.json'), JSON.stringify({ cardVersion: 1, id: 'broken' }))
 fs.writeFileSync(path.join(customDir, 'syntax.json'), '{ nope')
-fs.writeFileSync(path.join(builtinDir, 'shipped.json'), JSON.stringify({ ...base(), id: 'shipped', label: 'Shipped', engine: { folder: 'Shipped' } }))
-fs.writeFileSync(path.join(customDir, 'shipped.json'), JSON.stringify({ ...base(), id: 'shipped', label: 'Mine', engine: { folder: 'Shipped' } }))
+fs.writeFileSync(path.join(builtinDir, 'shipped.json'), JSON.stringify({ ...base(), id: 'shipped', label: 'Shipped', engine: { detect: { files: ['run'] }, folder: 'Shipped' } }))
+fs.writeFileSync(path.join(customDir, 'shipped.json'), JSON.stringify({ ...base(), id: 'shipped', label: 'Mine', engine: { detect: { files: ['run'] }, folder: 'Shipped' } }))
 fs.writeFileSync(path.join(customDir, 'my-fork.json'), JSON.stringify({ ...forkBase(), params: { categories: [{ name: 'Fork', commands: [{ arg: '--fork-flag', label: 'Fork flag', type: 'boolean' }, { arg: '--ctx-size', label: 'Context', type: 'number' }] }] } }))
 fs.writeFileSync(path.join(customDir, 'bad-fork.json'), JSON.stringify({ ...forkBase(), id: 'bad-fork', launch: {} }))
 L.initEngineCards(builtinDir, customDir, () => {}, () => ['--ctx-size', '--parallel'])
@@ -272,7 +301,7 @@ check('errors file is written beside the card', fs.existsSync(path.join(customDi
 check('a valid card has no errors file', !fs.existsSync(path.join(customDir, 'my-engine.errors.txt')))
 {
   // A card that loads but has something to say gets the resolved launcher and sample command lines in its report.
-  const lintCard = { ...base(), id: 'lint-card', label: 'Lint', engine: { folder: 'Lint' }, launch: { file: 'run.bat', argv: ['--model', '{model}', '{params}'] } }
+  const lintCard = { ...base(), id: 'lint-card', label: 'Lint', engine: { detect: { files: ['run'] }, folder: 'Lint' }, launch: { file: 'run.bat', argv: ['--model', '{model}', '{params}'] } }
   fs.writeFileSync(path.join(customDir, 'lint-card.json'), JSON.stringify(lintCard))
   L.refreshEngineCards()
   const rep = fs.existsSync(path.join(customDir, 'lint-card.errors.txt')) ? fs.readFileSync(path.join(customDir, 'lint-card.errors.txt'), 'utf-8') : ''
@@ -281,7 +310,7 @@ check('a valid card has no errors file', !fs.existsSync(path.join(customDir, 'my
   L.refreshEngineCards()
 }
 check('a custom card replaces the built-in one', L.engineCardOf('shipped').label === 'Mine' && list.some(c => c.replaces))
-fs.writeFileSync(path.join(customDir, 'broken.json'), JSON.stringify({ ...base(), id: 'broken', label: 'Fixed', engine: { folder: 'Broken' } }))
+fs.writeFileSync(path.join(customDir, 'broken.json'), JSON.stringify({ ...base(), id: 'broken', label: 'Fixed', engine: { detect: { files: ['run'] }, folder: 'Broken' } }))
 L.refreshEngineCards()
 check('fixing a card removes its errors file and loads it', !fs.existsSync(path.join(customDir, 'broken.errors.txt')) && L.engineCardOf('broken')?.label === 'Fixed')
 check('folder lookup is case-insensitive', L.cardForFolder('myengine')?.card.id === 'my-engine')
@@ -308,7 +337,7 @@ check('fork loader: a refused fork card gets an errors file', /Errors/.test(fs.r
 {
   const shipped = path.join(root, 'resources', 'engine-cards')
   const read = name => JSON.parse(fs.readFileSync(path.join(shipped, name), 'utf8'))
-  const nativeBase = () => ({ cardVersion: 1, id: 'llama.cpp', label: 'llama.cpp', native: 'The app runs it.', engine: { folder: 'llama.cpp' }, params: { categories: [{ name: 'Server', icon: 'Server', commands: [{ arg: '--port', label: 'Port', description: 'Port.', type: 'number' }] }] } })
+  const nativeBase = () => ({ cardVersion: 1, id: 'llama.cpp', label: 'llama.cpp', native: 'The app runs it.', engine: { detect: { files: ['run'] }, folder: 'llama.cpp' }, params: { categories: [{ name: 'Server', icon: 'Server', commands: [{ arg: '--port', label: 'Port', description: 'Port.', type: 'number' }] }] } })
   const nv = C.validateEngineCard(nativeBase(), { native: true })
   check('native: a card for a built-in engine is valid in native mode, without launch', !!nv.card && nv.errors.length === 0, nv.errors.join('; '))
   check('native: the note is kept on the card', nv.card.native === 'The app runs it.')
@@ -340,13 +369,67 @@ check('fork loader: a refused fork card gets an errors file', /Errors/.test(fs.r
   const nl = L.listLoadedCards()
   check('native loader: both shipped cards are listed as built-in', ['llama.cpp', 'strata'].every(id => nl.some(c => c.id === id && c.source === 'built-in' && c.card?.native)))
   check('native loader: the parameter list is there for each', L.nativeCardOf('llama.cpp').params.categories.length > 5 && L.nativeCardOf('strata').params.categories.length > 5)
-  check('native loader: they are not card engines', L.engineCardOf('llama.cpp') === null && L.engineCardOf('strata') === null && L.activeEngineCards().length === 0)
+  check('native loader: they are not card engines', L.engineCardOf('llama.cpp') === null && L.engineCardOf('strata') === null)
+  check('native loader: Ares, Basalt and Caldera are the shipped engines that are card engines', L.activeEngineCards().map(c => c.id).join() === 'ares,basalt,caldera' && ['ares', 'basalt', 'caldera'].every(id => L.listLoadedCards().find(c => c.id === id).source === 'built-in' && L.nativeCardOf(id) === null))
+
+  // The shipped Ares card (github.com/prometheion/ares).
+  {
+    const ares = L.engineCardOf('ares')
+    const loaded = L.listLoadedCards().find(c => c.id === 'ares')
+    check('ares: the shipped card loads with no errors and no warnings', loaded.errors.length === 0 && loaded.warnings.length === 0, JSON.stringify([...loaded.errors, ...loaded.warnings]))
+    check('ares: it is a Linux-only card engine built from prometheion/ares', ares.engine.platforms.join() === 'linux' && ares.source.repo === 'prometheion/ares' && ares.source.branch === 'main' && !ares.native)
+    check('ares: the Engine Tracker builds it with cargo and starts target/release/ares', JSON.stringify(ares.install.steps) === JSON.stringify([{ run: ['cargo', 'build', '--release'], platform: ['linux'] }]) && ares.launch.file === 'target/release/ares')
+    check('ares: the app gives it the model, port, host and key, and nothing else', JSON.stringify(ares.launch.argv) === JSON.stringify(['--model', '{model}', '--port', '{port}', ['--host', '{host}'], ['--api-key', '{apiKey}'], '{params}']))
+    check('ares: ready means /health answers (a single model is loaded before it listens)', ares.launch.ready.http === '/health')
+    check('ares: it names the files that identify it in a folder and in the repository', cardDetect(ares))
+    const all = ares.params.categories.flatMap(c => c.commands)
+    const args = all.flatMap(c => [c.arg, ...(c.aliases ?? []), ...(c.short ? [c.short] : [])])
+    check('ares: no parameter repeats the ones the app passes itself', !['--model', '--port', '--host', '--api-key'].some(a => args.includes(a)))
+    check('ares: every parameter is unique and has a label and a description', new Set(all.map(c => c.arg)).size === all.length && all.every(c => c.label && c.description))
+    check('ares: a Common view of a sensible size', (n => n >= 10 && n <= 20)(all.filter(c => c.common).length), String(all.filter(c => c.common).length))
+    check('ares: the switch that defaults on can be turned off', all.find(c => c.arg === '--reasoning-preserve').offArg === '--no-reasoning-preserve')
+    check('ares: it has FULL AUTO and the presets are valid', ares.params.presets.some(p => p.role === 'auto') && loaded.warnings.length === 0)
+  }
+
   check('native loader: the built-in engines keep their own definitions', E.ENGINES['llama.cpp'].install === 'release' && E.ENGINES.strata.kind === 'model-specific')
   check('native loader: a custom card cannot take a built-in id', ['imposter.json', 'imposter2.json'].every(f => !L.listLoadedCards().find(c => c.file.endsWith(f)).card))
   check('native loader: fork cards are checked against the llama.cpp card', L.listLoadedCards().find(c => c.id === 'nfork').warnings.some(w => /--ctx-size/.test(w)))
+  check('native loader: the shipped fork cards are built-in forks, with no warning about llama.cpp\'s own parameters',
+    L.builtinForkCards().map(f => f.id).sort().join() === 'beellama,turboquant' && ['beellama', 'turboquant'].every(id => L.listLoadedCards().find(c => c.id === id).warnings.length === 0) && !L.builtinForkCards().some(f => f.id === 'nfork'))
   check('native loader: a card without a note is not native', L.nativeCardOf('my-engine') === null)
 }
 
-fs.rmSync(tmp, { recursive: true, force: true })
-console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
-process.exit(failed ? 1 : 0)
+// ----- engine.detect: which files say a folder or repository is this engine -----
+{
+  const withDetect = d => ({ ...base(), engine: { folder: 'MyEngine', detect: d } })
+  const ok = C.validateEngineCard(withDetect({ files: [['bin/server', 'bin/server.exe'], 'setup.py'], repo: ['setup.py', 'src/server.py'], roots: ['terminal'] }))
+  check('detect: a card can say which files identify its engine', !!ok.card && ok.errors.length === 0 && ok.card.engine.detect.roots[0] === 'terminal')
+  check('detect: a path outside the folder is refused', C.validateEngineCard(withDetect({ files: ['../x'] })).errors.some(e => /engine\.detect\.files/.test(e)))
+  check('detect: an empty list is refused', C.validateEngineCard(withDetect({ files: [] })).errors.length > 0)
+  check('detect: a * is fine in a folder but not in a repo', !!C.validateEngineCard(withDetect({ files: ['*.exe'] })).card && C.validateEngineCard(withDetect({ files: ['a'], repo: ['src/*.py'] })).errors.some(e => /\*/.test(e)))
+  check('detect: an unknown key is warned about', C.validateEngineCard(withDetect({ files: ['a'], oops: 1 })).warnings.some(w => /oops/.test(w)))
+  const noDetect = base(); delete noDetect.engine.detect
+  check('detect: a card without it is refused', C.validateEngineCard(noDetect).errors.some(e => /engine\.detect: required/.test(e)))
+  check('detect: the launcher files no longer stand in for it', C.validateEngineCard(noDetect).card === null)
+  check('detect: the repository list falls back to the folder list', JSON.stringify(C.cardRepoDetect(C.validateEngineCard(withDetect({ files: ['a.py'] })).card)) === JSON.stringify({ files: ['a.py'], roots: [''] }))
+  pending.push(C.detectionMet([['a', 'b'], 'c'], p => ['b', 'c'].includes(p)).then(v => check('detect: every entry must be found, any file of a list will do', v === true)))
+  pending.push(C.detectionMet([['a', 'b'], 'c'], p => p === 'c').then(v => check('detect: a missing entry fails it', v === false)))
+  for (const id of ['llama.cpp', 'strata']) {
+    const card = JSON.parse(fs.readFileSync(path.join(root, 'resources/engine-cards', id + '.json'), 'utf8'))
+    const v = C.validateEngineCard(card, { native: true })
+    check(`detect: the ${id} card carries its detection files`, !!v.card && !!v.card.engine.detect && C.cardRepoDetect(v.card).files.length > 0, JSON.stringify(v.errors))
+  }
+  const SL = bundle('src/main/strataLayout.ts', 'layout')
+  const strataCard = JSON.parse(fs.readFileSync(path.join(root, 'resources/engine-cards/strata.json'), 'utf8'))
+  check('detect: the Strata card names the files the app itself looks for', JSON.stringify(strataCard.engine.detect.files) === JSON.stringify(SL.GIT_ENGINE_MARKERS))
+  for (const f of fs.readdirSync(path.join(root, 'resources/engine-cards/examples'))) {
+    const v = C.validateEngineCard(JSON.parse(fs.readFileSync(path.join(root, 'resources/engine-cards/examples', f), 'utf8')))
+    if (f === 'example-engine.json') check('detect: the example engine card carries its detection files', !!v.card?.engine.detect && v.errors.length === 0, JSON.stringify(v.errors))
+  }
+}
+
+Promise.all(pending).then(() => {
+  fs.rmSync(tmp, { recursive: true, force: true })
+  console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
+  process.exit(failed ? 1 : 0)
+})

@@ -13,8 +13,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { McpSettings } from '../shared/types'
 import { MCP_TOOL_IDS } from '../shared/types'
-import { initControlLayer, TOOL_DEFS, type ControlDeps } from './mcpControl'
-import { writeSkillFiles, removeSkillFiles } from './skillGenerator'
+import { initControlLayer, cardMaterialForSkill, TOOL_DEFS, type ControlDeps } from './mcpControl'
+import { writeSkillFiles, removeSkillFiles, skillDir, skillInstalled } from './skillGenerator'
 
 let httpServer: http.Server | null = null
 let currentSettings: McpSettings | null = null
@@ -151,6 +151,13 @@ async function startServer(settings: McpSettings) {
   httpServer.timeout = 0
   httpServer.requestTimeout = 0
   httpServer.keepAliveTimeout = 15 * 60 * 1000
+  // A port still held by the app's previous instance (an update relaunching it while
+  // the old one is on its way out) raises an unhandled 'error' event that would take
+  // the whole app down on startup; the rest of the app must keep working instead.
+  httpServer.on('error', (err: any) => {
+    console.error(`[mcp] Could not listen on port ${settings.port}:`, err)
+    httpServer = null
+  })
   httpServer.listen(settings.port, '127.0.0.1')
 }
 
@@ -184,19 +191,15 @@ export async function applyMcpSettings(mcp: McpSettings | undefined) {
   currentSettings = mcp
   if (!mcp.enabled) {
     await stopServer()
-    removeSkillFiles()
     return
   }
   await startServer(mcp)
-  if (mcp.skillMode) {
-    // Auto-(re)write on enabling skill mode, or whenever the enabled tool
-    // set / restrict-edit switch changes, so the generated SKILL.md never
-    // drifts from what's actually being served.
-    const toolsChanged = !prev || JSON.stringify(prev.tools) !== JSON.stringify(mcp.tools) || prev.restrictEditToMcpMade !== mcp.restrictEditToMcpMade || prev.port !== mcp.port || prev.token !== mcp.token || !prev.skillMode
-    if (toolsChanged) writeSkillFiles(mcp)
-  } else if (prev?.skillMode && !mcp.skillMode) {
-    // Left skill mode for the live-server-only mode.
-    removeSkillFiles()
+  // The skill is added and removed by the user. When it is there, or skill mode is on, it is
+  // rewritten whenever the enabled tool set, the restrict-edit switch, the port or the token
+  // changes, so the generated SKILL.md never drifts from what is actually served.
+  const toolsChanged = !prev || JSON.stringify(prev.tools) !== JSON.stringify(mcp.tools) || prev.restrictEditToMcpMade !== mcp.restrictEditToMcpMade || prev.port !== mcp.port || prev.token !== mcp.token || !prev.skillMode
+  if (toolsChanged && (mcp.skillMode || skillInstalled())) {
+    try { writeSkillFiles(mcp, await cardMaterialForSkill()) } catch (err) { console.error('[mcp] Could not refresh the skill files:', err) }
   }
 }
 
@@ -218,10 +221,10 @@ export function registerMcpHandlers() {
   })
   ipcMain.handle('add-skill-files', async () => {
     const s = await loadFullSettingsFn!()
-    if (!s.mcp?.enabled) return { success: false, error: 'Turn on MCP Server first.' }
-    writeSkillFiles(s.mcp)
-    return { success: true }
+    const r = writeSkillFiles(s.mcp, await cardMaterialForSkill())
+    return r.success ? { success: true } : { success: false, error: r.error }
   })
+  ipcMain.handle('get-skill-state', () => ({ installed: skillInstalled(), dir: skillDir() }))
   ipcMain.handle('remove-skill-files', async () => {
     removeSkillFiles()
     return { success: true }

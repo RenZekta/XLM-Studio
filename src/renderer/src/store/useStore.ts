@@ -1,6 +1,8 @@
 import { create } from 'zustand'
-import { setBackendKeyAliases } from '../../../shared/backendPin'
-import type { EngineId } from '../../../shared/engines'
+import { restoreGlobalBackend, setBackendKeyAliases } from '../../../shared/backendPin'
+import type { HarnessState } from '../../../shared/harnesses'
+import { LOG_LINES_PER_SOURCE } from '../../../shared/logSources'
+import { engineOf, type EngineId } from '../../../shared/engines'
 import {
   activeLayoutPreset, addLayoutPreset, defaultLayoutId, deleteLayoutPreset, findLayoutPreset, isDefaultLayoutId,
   newLayoutPresetId, parseLayoutLibrary, setActiveLayout, shownLayout, updateLayoutPreset,
@@ -35,9 +37,8 @@ function storeLayoutLibrary(lib: LayoutLibrary) {
 // Monotonic id handed to each log entry, so the Logs list can key rows on
 // something stable while the per-source cap drops lines off the front.
 let logSeq = 0
-const LOG_LINES_PER_SOURCE = 10000
 
-interface CardState {
+export interface CardState {
   template: Template
   status: RunningStatus
   pid?: number
@@ -118,11 +119,13 @@ interface AppStore {
   speculationApplied: Record<string, boolean>
   // New state for features 12-34
   ggufMetadata: Record<string, any>  // keyed by modelPath
+  // What the Harnesses page shows, read at launch in the background so the page opens with it.
+  harnessState: HarnessState | null
   // Per-model metadata extraction status (for the "extracting…" notification).
   metadataExtractions: Record<string, { name: string; status: 'extracting' | 'done' | 'error' }>
   vramInfo: { freeVRAMMB: number; totalVRAMMB: number; hasNvidia: boolean; gpuName: string | null; vendor?: string | null; gpuType?: string | null; gpuCount?: number } | null
   systemRam: { totalRAMMB: number; freeRAMMB: number } | null
-  modelDefaults: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailMode: string; customMaxSizeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; perfMaxSessions?: number; autoOpenChatUI?: boolean }
+  modelDefaults: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailMode: string; customMaxSizeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; defaultContextDense?: number; defaultContextDenseMax?: boolean; defaultContextMoe?: number; defaultContextMoeMax?: boolean; defaultContextDense2x?: boolean; defaultContextMoe2x?: boolean; perfMaxSessions?: number; autoOpenChatUI?: boolean }
   baseUrlOverride: { enabled: boolean; port: number; serveOnLocalNetwork: boolean; apiKeyEnabled: boolean; apiKey: string }
   kvCacheCheckpoints: KvCacheCheckpointSettings
   engineOverrides: Record<string, Record<string, unknown>>
@@ -208,6 +211,7 @@ interface AppStore {
   setDetectedSpeculation: (modelPath: string, result: SpecDetectionResult) => void
   markSpeculationApplied: (templateId: string, applied: boolean) => void
   setGgufMetadata: (modelPath: string, meta: any) => void
+  setHarnessState: (next: HarnessState | null | ((prev: HarnessState | null) => HarnessState | null)) => void
   setGgufMetadataBulk: (cache: Record<string, any>) => void
   // Wipes the renderer's in-memory metadata cache — the "Reextract
   // models' data" button calls this right after clearing the persisted
@@ -262,10 +266,11 @@ export const useStore = create<AppStore>((set, get) => ({
   detectedSpeculation: {},
   speculationApplied: {},
   ggufMetadata: {},
+  harnessState: null,
   metadataExtractions: {},
   vramInfo: null,
   systemRam: null,
-  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailMode: 'strict', customMaxSizeGB: 0, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default to MAX+ForceMoEtoCPU */, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, perfMaxSessions: 20, autoOpenChatUI: false },
+  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailMode: 'strict', customMaxSizeGB: 0, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default to MAX+ForceMoEtoCPU */, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, defaultContextDense: 32768, defaultContextDenseMax: false, defaultContextMoe: 65536, defaultContextMoeMax: true, defaultContextDense2x: false, defaultContextMoe2x: false, perfMaxSessions: 20, autoOpenChatUI: false },
   baseUrlOverride: { enabled: true, port: 1234, serveOnLocalNetwork: false, apiKeyEnabled: false, apiKey: '' },
   kvCacheCheckpoints: { enabled: false, mode: 'model', autoDeleteRedundant: false, externalFolders: [], mainFolder: null },
   engineOverrides: {},
@@ -304,7 +309,22 @@ export const useStore = create<AppStore>((set, get) => ({
     set(schema ? { activeBackend: b, commandsSchema: schema } : { activeBackend: b })
   },
   setCommandsSchema: (s) => set({ commandsSchema: s }),
-  setBackends: (b) => set({ backends: b }),
+  setBackends: (b) => {
+    const active = get().activeBackend
+    set({ backends: b })
+    // An engine update replaces a build folder, so the active build can vanish
+    // from the list mid-session. Follow it to its successor (same repo and
+    // type, newest first) right away, keeping the persisted global selection
+    // in sync, instead of leaving the sidebar unselected until the next launch
+    // restore picks another fork.
+    if (active && engineOf(active) === 'llama.cpp' && !b.some(x => x.id === active.id)) {
+      const mine = b.filter(x => engineOf(x) === 'llama.cpp')
+      if (mine.length === 0) return
+      const next = restoreGlobalBackend({ backendKey: active.backendKey, backendVersion: active.name, backendType: active.backendType ?? null }, mine) ?? mine[0]
+      window.api.setGlobalBackend({ backendKey: next.backendKey, backendVersion: next.name, backendType: next.backendType ?? null }).catch(() => {})
+      void get().switchBackend(next)
+    }
+  },
   setModels: (m) => set({ models: m }),
   setCards: (c) => set({ cards: c }),
   setReleaseInfo: (r) => set({ releaseInfo: r }),
@@ -390,6 +410,7 @@ export const useStore = create<AppStore>((set, get) => ({
   markSpeculationApplied: (templateId, applied) => set((s) => ({
     speculationApplied: { ...s.speculationApplied, [templateId]: applied }
   })),
+  setHarnessState: (next) => set((s) => ({ harnessState: typeof next === 'function' ? next(s.harnessState) : next })),
   setGgufMetadata: (modelPath, meta) => set((s) => ({ ggufMetadata: { ...s.ggufMetadata, [modelPath]: meta } })),
   setGgufMetadataBulk: (cache) => set((s) => ({ ggufMetadata: { ...cache, ...s.ggufMetadata } })),
   clearGgufMetadataAll: () => set({ ggufMetadata: {} }),
@@ -429,7 +450,7 @@ export const useStore = create<AppStore>((set, get) => ({
     if (excess.size === 0) return { logs: next }
     return { logs: next.filter(l => { const e = excess.get(l.id); if (!e) return true; excess.set(l.id, e - 1); return false }) }
   }),
-  clearLogs: () => set({ logs: [] }),
+  clearLogs: () => { void window.api?.clearLogs?.(); set({ logs: [] }) },
   setLogsSource: (source) => set({ logsSource: source }),
 
   requestLayoutGroup: (y) => set((s) => s.layoutEdit ? { layoutGroupRequest: { y, id: (s.layoutGroupRequest?.id ?? 0) + 1 } } : {}),

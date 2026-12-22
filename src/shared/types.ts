@@ -1,3 +1,4 @@
+import type { CardBlock, CardPreset } from './cardLogic'
 // ============================================================================
 // Shared types used by main process, preload and renderer.
 // ============================================================================
@@ -5,11 +6,6 @@
 import type { EngineId, InstallKind } from './engines'
 import type { StrataVerdictKind, StrataWeights } from './strata'
 import type { BuildPlatform } from './assetPlatform'
-
-export interface ModelFile {
-  name: string
-  path: string
-}
 
 // A single .gguf model file that lives inside a model group (folder).
 export interface ModelEntry {
@@ -55,6 +51,7 @@ export interface ModelGroup {
   folder: string        // display name (folder basename)
   folderPath: string    // absolute path to the folder
   external: boolean     // true when the folder is under an external model folder
+  rootPath?: string     // the models folder the group was detected in (set by the model listing)
   models: ModelEntry[]  // .gguf/.bin/.ggml/.strata files excluding mmproj, Strata companions and spec-decode sidecars
   // The projector used by default: the most precise one found (see mmprojRank).
   mmproj: MmprojFile | null
@@ -73,6 +70,33 @@ export interface StrataCompanionFile {
   path: string
   size: number
   role: 'vision' | 'engram'
+}
+
+// XLM Studio's own update (main/appUpdate.ts): the commit this app was built from against the newest one.
+export interface AppUpdateView {
+  version: string
+  repo: string
+  branch: string
+  current: string | null
+  latest: string | null
+  behind: boolean
+  phase: 'idle' | 'checking' | 'building' | 'ready' | 'error'
+  error: string | null
+  checkedAt: number | null
+  ready: { commit: string } | null
+  auto: boolean
+  canInstall: boolean
+}
+
+// What the last look for engines put into the engines folder by hand did (see main/engineAdopt.ts).
+export interface EngineAdoption {
+  adopted: Array<{ from: string; to: string; label: string }>
+  // The same engine, type and version is already installed by the app.
+  conflicts: Array<{ from: string; existing: string; label: string }>
+  // Looks like an engine but could not be checked or classified.
+  unchecked: Array<{ from: string; reason: string }>
+  // Copies of one install that match exactly; only one of them is listed.
+  identical?: Array<{ label: string; kept: string; hidden: string[] }>
 }
 
 export interface BackendVersion {
@@ -100,6 +124,19 @@ export interface BackendVersion {
   engine?: EngineId
   rootDir: string         // backend root folder (default BACKEND_DIR or external)
   external: boolean       // true when discovered inside an external backend folder
+  // Installed by the app (it left an install marker), as opposed to a folder
+  // put into the engines folder by hand. Only these are ever deleted automatically.
+  tracked?: boolean
+  // The folder that carries the install marker (the version folder, or the clone).
+  installDir?: string
+  // The commit a git-based install is on, or the one a build was made from.
+  commit?: string | null
+  // The version as shown (see shared/engineVariants.ts): `old-` when the
+  // Engine Tracker knows a newer one, `-custom[-N]` for modified or differing
+  // copies of the same version. `name` stays the folder name, except for those copies.
+  versionLabel?: string
+  // True for an install older than the Engine Tracker's latest.
+  old?: boolean
 }
 
 export interface CommandParam {
@@ -145,6 +182,8 @@ export interface CommandParam {
   slider?: { step?: number; scale?: 'linear' | 'ladder'; allowAuto?: boolean; recommended?: number; recommendedLabel?: string }
   // Stored and shown, never sent: a switch that rules and groups react to.
   internal?: boolean
+  // Part of the Common view: the parameters most Templates touch. With none marked, an engine has no Common view.
+  common?: boolean
   // List widgets: one flag per item, or one flag with the items joined.
   repeat?: boolean
   join?: string
@@ -161,9 +200,40 @@ export interface CommandCategory {
   icon: string
   commands: CommandParam[]
 }
+// How an app-drawn editor lays itself out, from the card of its engine (see cardLogic.nativeLayoutOf).
+export interface NativeLayoutBlock {
+  id: string
+  block: CardBlock
+  section: string
+  title: string
+  keywords: string
+  // False leaves the block out of the Common view; left out, it is shown in both.
+  common?: boolean
+}
+// A section of an app-drawn editor's parameter list: rows taken from categories (all of them, or `only`
+// those, or all but `skip`), `lead` first in that order. The icon is the one of category `iconFrom`.
+export interface NativeSectionDef {
+  key: string
+  iconFrom: string
+  from: Array<{ category: string; only?: string[]; skip?: string[] }>
+  lead?: string[]
+}
+export interface NativeLayout {
+  // Left out, every category is a section.
+  sections?: NativeSectionDef[]
+  // Parameters the editor has no row for: another widget sets them, or the app does.
+  hidden: string[]
+  // The card's presets (see cardLogic.CardPreset), for the editor's FULL AUTO / Quick / Manual bar.
+  presets?: CardPreset[]
+  blocks: NativeLayoutBlock[]
+  // Widgets above the sections: `header` goes to the Template card's header, `top` above the list.
+  chrome: { header: string[]; top: string[] }
+}
 export interface CommandsSchema {
   version: string
   categories: CommandCategory[]
+  // Only for an engine the app draws itself: its card's layout.
+  layout?: NativeLayout
 }
 export interface EngineValues {
   args: Record<string, string | number | boolean | null>
@@ -248,13 +318,24 @@ export interface Template {
 export interface BenchmarkRecord {
   tag: string          // ISO date-time the benchmark ran, doubles as its identifier
   ranAt: number         // epoch ms, same instant as `tag`
-  results: { prompt: string; kind: 'cold' | 'warm'; ttftMs: number; totalMs: number; tokensPredicted: number; genTps: number }[]
+  results: { prompt: string; kind: 'cold' | 'warm'; ttftMs: number; totalMs: number; tokensPredicted: number; genTps: number; promptTokens?: number; promptTps?: number }[]
   measurementConditions: string
   error: string | null
   // The Template's full args dict AT THE TIME this benchmark ran — what
   // display-benchmark's diff/full modes compare against the Template's
   // CURRENT args.
   paramsSnapshot: Record<string, any>
+}
+
+export interface BenchmarkRunResult {
+  success: boolean
+  error?: string
+  template?: string
+  selfBenchmark?: boolean
+  measurementConditions?: string
+  callerRestartNote?: string
+  results?: BenchmarkRecord['results']
+  cancelled?: boolean
 }
 
 // MCP tool identifiers exposed by the control layer. Kept as a single list
@@ -264,9 +345,11 @@ export const MCP_TOOL_IDS = [
   'template-action',
   'info-templates',
   'info-models',
-  'info-backends',
+  'info-engines',
   'info-tracked-backends',
   'list-engine-parameters',
+  'engine-card-guide',
+  'engine-card-check',
   'template-duplicate',
   'template-create',
   'template-edit',
@@ -278,10 +361,16 @@ export const MCP_TOOL_IDS = [
   'display-preview',
   'display-ts',
   'benchmark',
-  'display-benchmark',
-  'switch-template'
+  'logs',
+  'switch-template',
+  'engine',
+  'folder'
 ] as const
 export type McpToolId = typeof MCP_TOOL_IDS[number]
+
+// Tools that install software or delete files start switched off: an agent gets them only when
+// the user turns them on in Settings > MCP.
+export const MCP_TOOLS_OFF_BY_DEFAULT: readonly string[] = ['engine', 'folder']
 
 export interface McpSettings {
   enabled: boolean
@@ -465,11 +554,6 @@ export interface StrataSettings {
   parallelOverride: number | null
 }
 
-// Aggregated result of the global "Check for updates" action.
-export interface BackendsTrackerResult {
-  results: TrackedBackendRelease[]
-}
-
 // Theme preference stored in settings.json.
 export type ThemePref = 'system' | 'dark' | 'light'
 
@@ -553,6 +637,10 @@ export interface GgufMetadata {
   // many the set promises. fileSizeMB counts the ones that exist.
   shardsPresent?: number
   shardsTotal?: number
+  // The per-layer token embedding table (the "n-gram" table, per_layer_token_embd) of a GGUF, in MB, summed over
+  // its shards; 0 when it has none. It is a row lookup that stays on the CPU and is read from the file, so the
+  // memory estimates leave it out of the weights. Undefined until read, and while a shard is missing.
+  perLayerEmbdMB?: number
   error?: string
 }
 
@@ -586,9 +674,6 @@ export interface SystemRamInfo {
   freeRAMMB: number
 }
 
-// Model Loading Guardrail mode.
-export type GuardrailMode = 'off' | 'relaxed' | 'balanced' | 'strict' | 'custom'
-
 // Sampling preset for the presets manager.
 export interface SamplingPreset {
   id: string
@@ -603,28 +688,6 @@ export interface SamplingPreset {
     repeatPenalty?: number
     presencePenalty?: number
   }
-}
-
-// Model Defaults settings.
-export interface ModelDefaultsSettings {
-  autoFitEnabled: boolean
-  autoFitContextLength: number
-  guardrailMode: GuardrailMode
-  customMaxSizeGB: number
-  // When true, memory calculations use the currently-available Free
-  // VRAM / Free RAM (polled every 10s). When false (default), they use the
-  // static maximum VRAM / RAM totals — more conservative & stable.
-  useCurrentMemState?: boolean
-  // MoE offloading strategy. 'offload' = find a good GPU layer count
-  // (default). 'max' = push as many layers to GPU as possible, forcing MoE
-  // expert weights onto CPU (--n-cpu-moe).
-  moeOffloadStrategy?: 'offload' | 'max'
-  // "Open Chat UI automatically on Template startup" — off by default. The
-  // per-Template Chat UI/API Only switch was removed: the bundled webui is
-  // always available, "Open Chat" is always offered once a Template is
-  // running, and this is the only remaining control over auto-popping it
-  // open on startup.
-  autoOpenChatUI?: boolean
 }
 
 // Base URL Override settings.

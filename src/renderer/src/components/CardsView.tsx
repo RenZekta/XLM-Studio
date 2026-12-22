@@ -3,9 +3,11 @@ import { useStore } from '../store/useStore'
 import ModelCard from './ModelCard'
 import FolderCard from './FolderCard'
 import ContextMenu, { MenuEntry } from './ContextMenu'
+import BenchmarkDialog from './BenchmarkDialog'
+import BenchmarkHistoryDialog from './BenchmarkHistoryDialog'
 import {
   Plus, Download, Search, ArrowUp, Settings, Star, Copy, Upload, Terminal, FolderPlus, FolderOpen,
-  FolderMinus, Scissors, ClipboardPaste, Trash, Pencil, CopyPlus, LayoutList, X
+  FolderMinus, Scissors, ClipboardPaste, Trash, Pencil, CopyPlus, LayoutList, X, Gauge, SlidersHorizontal, History
 } from 'lucide-react'
 import type { CardState, Template } from '../../../shared/types'
 import { engineOf } from '../../../shared/engines'
@@ -289,6 +291,11 @@ export default function CardsView() {
     }
   }, [view])
 
+  // The Benchmark window of the Template the menu was opened on.
+  const [benchmark, setBenchmark] = useState<{ template: Template; custom: boolean } | null>(null)
+  // The id of the Template whose benchmark history is open (read live, so a finished run shows up).
+  const [historyId, setHistoryId] = useState<string | null>(null)
+
   function buildMenu(ids: string[], y: number): MenuEntry[] {
     const layoutItems: MenuEntry[] = layoutEdit
       ? [
@@ -334,6 +341,11 @@ export default function CardsView() {
           key: 'star', icon: <Star size={14} />, onClick: () => toggleMain(t),
           label: isMain ? 'Unstar Main Template' : `Star as Main Template (port ${effectiveTemplatePort(t, baseUrlOverride)})`
         })
+        items.push({ key: 'benchmark', label: 'Benchmark', icon: <Gauge size={14} />, onClick: () => setBenchmark({ template: t, custom: false }) })
+        items.push({ key: 'custom-benchmark', label: 'Custom Benchmark', icon: <SlidersHorizontal size={14} />, onClick: () => setBenchmark({ template: t, custom: true }) })
+        if (t.benchmarkHistory && t.benchmarkHistory.length > 0) {
+          items.push({ key: 'benchmark-history', label: 'Benchmark History', icon: <History size={14} />, onClick: () => setHistoryId(t.id) })
+        }
         items.push({ key: 'launch-cmd', label: 'Copy the launch command to clipboard', icon: <Terminal size={14} />, onClick: () => copyLaunchCommand(t.id) })
         items.push({ key: 'export', label: 'Export', icon: <Upload size={14} />, onClick: () => exportTemplate(t) })
       }
@@ -807,6 +819,11 @@ export default function CardsView() {
         </>
       )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={buildMenu(menu.ids, menu.y)} onClose={() => setMenu(null)} />}
+      {benchmark && <BenchmarkDialog template={benchmark.template} custom={benchmark.custom} onClose={() => setBenchmark(null)} />}
+      {historyId && (() => {
+        const t = cards.find(c => c.template.id === historyId)?.template
+        return t ? <BenchmarkHistoryDialog template={t} onClose={() => setHistoryId(null)} /> : null
+      })()}
     </div>
   )
 }

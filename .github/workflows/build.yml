@@ -3,8 +3,8 @@ name: Build Installers and Release
 # Fully automatic releases, driven by the .github/VERSION file.
 #
 #   New version   Edit .github/VERSION (e.g. 2.2.0 -> 2.3.0) and push to main.
-#                 The installers are built on Windows, Linux and macOS, then a
-#                 release and tag 2.3.0 are created with auto-generated notes.
+#                 The installers are built and a release and tag 2.3.0 are
+#                 created with auto-generated notes.
 #
 #   Same version  Push to main without touching .github/VERSION.
 #                   - App code changed: the installers are rebuilt and replace
@@ -15,18 +15,19 @@ name: Build Installers and Release
 #                   - Nothing changed since the tag: nothing happens.
 #
 # package.json and package-lock.json are filled in from .github/VERSION by
-# scripts/sync-version.js, so the version is never edited anywhere else. The
-# release is only touched after all three platforms built successfully.
+# scripts/sync-version.js, so the version is never edited anywhere else.
 # Run it by hand any time: Actions -> Build Installers and Release -> Run
 # workflow (optionally forcing a rebuild). Logic lives in
-# .github/scripts/release.sh.
+# .github/scripts/release.sh; the per-OS build is package.yml.
 #
-# Retry loop for unavailable hosted runners: a queued build job is cancelled by
-# GitHub after ~15 minutes without ever getting a runner, which fails the run
-# and leaves the release untouched. The schedule trigger re-runs this workflow
-# every 20 minutes until it succeeds; once the release matches main, plan
-# reports `none` and a run costs seconds. Scheduled workflows are disabled by
-# default on forks (Settings -> Actions -> General).
+# Platforms are independent. Windows and Linux are published as soon as they
+# build, whatever macOS does. macOS runners are the scarce ones: a job can
+# wait for hours without a runner and is then cancelled. Its installer is
+# attached to the release whenever it finishes, and a platform that is missing
+# or outdated is listed in the release notes until then. The notes carry that
+# state, so the schedule trigger below retries only what is pending, every
+# 20 minutes, and does nothing while another run is still active. Scheduled
+# workflows are disabled by default on forks (Settings -> Actions -> General).
 
 on:
   push:
@@ -38,26 +39,24 @@ on:
         type: boolean
         default: false
   schedule:
-    # Runs against the latest commit on main, the commit a pending release waits for.
+    # Runs against the latest commit on main.
     - cron: '*/20 * * * *'
 
 permissions:
   contents: read
-
-concurrency:
-  # One release at a time. A run arriving while another runs waits as `pending`,
-  # and a newer pending run replaces an older one, so the schedule cannot pile up
-  # attempts and the next try starts as soon as the lock frees.
-  group: release
-  cancel-in-progress: false
 
 jobs:
   plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # lists the other runs of this workflow
     outputs:
       action: ${{ steps.plan.outputs.action }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      mac: ${{ steps.plan.outputs.mac }}
     steps:
       - name: Check out Git repository
         uses: actions/checkout@v4
@@ -73,60 +72,34 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.action == 'create' || needs.plan.outputs.action == 'rebuild'
-    runs-on: ${{ matrix.os }}
-    # timeout-minutes does not count the wait for a runner, so this only bounds a
-    # build that actually started. Set just above the slowest successful build
-    # (windows-latest ~6 min) so a stuck build frees the `release` lock instead
-    # of running to the 6-hour default.
-    timeout-minutes: 30
+    if: needs.plan.outputs.desktop != '[]'
     strategy:
-      fail-fast: false   # a failed platform can be re-run alone
+      fail-fast: false   # a failed platform does not stop the others
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.desktop) }}
+    uses: ./.github/workflows/package.yml
+    with:
+      os: ${{ matrix.os }}
+      artifact: installers-desktop-${{ matrix.os }}
 
-    steps:
-      - name: Check out Git repository
-        uses: actions/checkout@v4
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build and Package
-        run: npm run package
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-
-      - name: Keep installers for the release job
-        uses: actions/upload-artifact@v4
-        with:
-          name: installers-${{ matrix.os }}
-          path: |
-            dist/*.exe
-            dist/*.zip
-            dist/*.AppImage
-            dist/*.dmg
-          if-no-files-found: error
-          retention-days: 10
+  build-mac:
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      os: macos-latest
+      artifact: installers-macos
 
   publish:
     needs: [plan, build]
-    if: >-
-      ${{ !cancelled()
-      && needs.plan.result == 'success'
-      && needs.plan.outputs.action != 'none'
-      && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
     steps:
       - name: Check out Git repository
         uses: actions/checkout@v4
@@ -134,10 +107,10 @@ jobs:
           fetch-depth: 0
 
       - name: Download installers
-        if: needs.plan.outputs.action != 'retag'
+        if: needs.plan.outputs.desktop != '[]'
         uses: actions/download-artifact@v4
         with:
-          pattern: installers-*
+          pattern: installers-desktop-*
           merge-multiple: true
           path: installers
 
@@ -145,4 +118,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ACTION: ${{ needs.plan.outputs.action }}
+          DESKTOP_OS: ${{ needs.plan.outputs.desktop }}
+          BUILD_MAC: ${{ needs.plan.outputs.mac }}
         run: bash .github/scripts/release.sh publish installers
+
+  publish-mac:
+    needs: [plan, publish, build-mac]
+    if: >-
+      ${{ !cancelled()
+      && needs.build-mac.result == 'success'
+      && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download installers
+        uses: actions/download-artifact@v4
+        with:
+          name: installers-macos
+          path: installers
+
+      - name: Attach the macOS installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release.sh publish-mac installers

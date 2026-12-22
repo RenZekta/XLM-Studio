@@ -1,19 +1,19 @@
 {
   "name": "xlm-studio",
   "desktopName": "xlm-studio.desktop",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "XLM Studio — a GUI for llama.cpp (fork of Hexllama)",
   "main": "out/main/index.js",
   "homepage": "./",
   "author": "Ren Zekta",
   "license": "MPL-2.0",
   "scripts": {
-    "predev": "node scripts/sync-version.js",
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
-    "preview": "electron-vite preview",
-    "prepackage": "node scripts/sync-version.js",
-    "package": "electron-vite build && electron-builder"
+    "predev": "node scripts/sync-version.js && node scripts/write-build-info.js",
+    "dev": "node node_modules/electron-vite/bin/electron-vite.js dev",
+    "build": "node node_modules/electron-vite/bin/electron-vite.js build",
+    "preview": "node node_modules/electron-vite/bin/electron-vite.js preview",
+    "prepackage": "node scripts/sync-version.js && node scripts/write-build-info.js",
+    "package": "node node_modules/electron-vite/bin/electron-vite.js build && node node_modules/electron-builder/cli.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",

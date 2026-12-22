@@ -18,11 +18,19 @@ export function lintCard(v: CardValidation): string[] {
   if (!card) return out
   const argvText = JSON.stringify(card.launch.argv)
   const params = cardParams(card)
+  // A card of one of the app's own engines only describes its parameters: the app
+  // starts that engine itself, so its launch section is not read.
+  const native = card.native !== undefined
 
-  if (!/\{port\}/.test(argvText) && !JSON.stringify(card.launch.env ?? {}).includes('{port}') && !params.some(p => /port/i.test(p.arg))) {
+  // The Common view and the list an agent starts from are made of the parameters marked common.
+  if (!native && params.filter(x => !x.internal).length >= 15 && !params.some(x => x.common)) {
+    out.push('The card has many parameters and marks none of them "common": true, so there is no Common view and everything is always listed.')
+  }
+
+  if (!native && !/\{port\}/.test(argvText) && !JSON.stringify(card.launch.env ?? {}).includes('{port}') && !params.some(p => /port/i.test(p.arg))) {
     out.push('The launch arguments never pass {port}. XLM Studio waits for the engine on its port, so the engine must be told to listen on it.')
   }
-  if (params.length > 0 && !card.launch.argv.includes('{params}')) {
+  if (!native && params.length > 0 && !card.launch.argv.includes('{params}')) {
     out.push('The card lists parameters but "launch.argv" has no "{params}" entry, so none of them is ever sent.')
   }
   const platformFiles = card.launch.file
@@ -36,7 +44,7 @@ export function lintCard(v: CardValidation): string[] {
       if (!(declared && !declared.includes('windows'))) out.push(`The launcher (${list.join(', ')}) is a shell script, so the engine cannot start on Windows. If it does not run there, leave windows out of "engine.platforms"; otherwise add a "windows" launcher.`)
     }
   }
-  if (all.length === 0) out.push('The card names no launcher.')
+  if (!native && all.length === 0) out.push('The card names no launcher.')
   for (const p of params) {
     if (!p.description && p.exprs?.description === undefined) out.push(`${p.arg} has no description, so a user cannot tell what it does.`)
     if (!p.arg.startsWith('-')) out.push(`${p.arg} does not start with "-". Parameters are command-line flags; check that this is what the engine takes.`)

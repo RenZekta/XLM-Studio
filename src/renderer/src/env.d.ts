@@ -1,8 +1,9 @@
 import type {
   Template, TemplateFolder, BackendVersion, CommandsSchema, ReleaseInfo,
   ModelGroup, TrackedBackend, TrackedBackendRelease, ThemePref,
-  CpuInfo, SpeculationMode, KvCacheCheckpointSettings, RedundantCheckpoint, CheckpointMode, StrataSettings, EngineInstallMode
+  CpuInfo, SpeculationMode, KvCacheCheckpointSettings, RedundantCheckpoint, CheckpointMode, StrataSettings, EngineInstallMode, EngineAdoption, AppUpdateView, BenchmarkRunResult
 } from '../../shared/types'
+import type { EngineCleanupSettings } from '../../shared/engineCleanup'
 import type { EngineId } from '../../shared/engines'
 import type { EngineCardInfo } from '../../shared/engineCard'
 import type { HarnessSettings, HarnessState } from '../../shared/harnesses'
@@ -50,6 +51,15 @@ interface LlamaCppApi {
 
   // Backends
   listBackends: () => Promise<BackendVersion[]>
+  getAppUpdate: () => Promise<AppUpdateView>
+  checkAppUpdate: () => Promise<AppUpdateView>
+  buildAppUpdate: () => Promise<{ success: boolean; error?: string }>
+  cancelAppUpdate: () => Promise<{ success: boolean }>
+  setAppUpdateAuto: (on: boolean) => Promise<AppUpdateView>
+  installAppUpdate: () => Promise<{ success: boolean; error?: string; manual?: boolean }>
+  onAppUpdateChanged: (cb: (view: AppUpdateView) => void) => () => void
+  getEngineAdoption: () => Promise<EngineAdoption>
+  scanEngines: () => Promise<EngineAdoption>
   deleteBackend: (backendId: string) => Promise<{ success: boolean; error?: string }>
   deleteBackendType: (backendKey: string, backendType: string, platform?: string) => Promise<{ success: boolean; deleted?: boolean; error?: string }>
   getCommands: (backendKey: string, engine?: string) => Promise<CommandsSchema | null>
@@ -86,6 +96,8 @@ interface LlamaCppApi {
   deleteTemplate: (id: string) => Promise<{ success: boolean }>
   importTemplate: () => Promise<Template | null>
   exportTemplate: (template: object) => Promise<{ success: boolean }>
+  getEngineFacts: (engineId: string, backendPath: string, exe: string) => Promise<{ architectures: string[] | null }>
+  saveBenchmarkMarkdown: (markdown: string, fileName: string) => Promise<{ success: boolean; cancelled?: boolean; error?: string; path?: string; copied?: boolean; copyError?: string }>
 
   // File pickers
   pickModelFile: () => Promise<{ name: string; path: string } | null>
@@ -97,6 +109,7 @@ interface LlamaCppApi {
   // Run model
   runModel: (opts: { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown> }) => Promise<{ success: boolean; pid?: number; error?: string; port?: number }>
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => Promise<{ success: boolean; error?: string; alreadyStopped?: boolean }>
+  getRunningTemplates: () => Promise<{ id: string; pid: number; port: number }[]>
   onModelError: (cb: (data: { id: string; error: string }) => void) => void
   onModelExited: (cb: (data: { id: string }) => void) => void
   onModelStarted: (cb: (data: { id: string; pid?: number; port: number }) => void) => void
@@ -105,9 +118,7 @@ interface LlamaCppApi {
   refreshEngineCards: () => Promise<void>
   openEngineCardsFolder: () => Promise<string>
   openEngineFolder: (cardId: string) => Promise<string>
-  getCardSkillState: () => Promise<{ installed: boolean; dir: string }>
-  addCardSkill: () => Promise<{ success: boolean; dir?: string; error?: string }>
-  removeCardSkill: () => Promise<{ success: boolean }>
+  getSkillState: () => Promise<{ installed: boolean; dir: string }>
   checkForkCard: (cardId: string) => Promise<{ checked: number; missing: string[]; build?: string; error?: string }>
   onEngineCardsChanged: (cb: () => void) => void
 
@@ -183,7 +194,11 @@ interface LlamaCppApi {
   updateTrackedEngines: () => Promise<{ updated: string[]; errors: string[] }>
   installGitEngine: (trackedId: string) => Promise<{ success: boolean; error?: string; path?: string }>
   updateGitEngine: (trackedId: string, opts?: { pull?: boolean }) => Promise<{ success: boolean; error?: string; updated?: boolean; skipped?: string }>
-  getEngineSettings: () => Promise<{ autoUpdateTrackedEngines: boolean; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>
+  getEngineSettings: () => Promise<{ autoUpdateTrackedEngines: boolean; engineCleanup: EngineCleanupSettings; engineInstallModes: Record<string, EngineInstallMode>; autoUpdateBuildTools: boolean; buildToolsOnPath: boolean; rocmChannel: 'stable' | 'nightly'; rocmSource: 'tarball' | 'pip'; strata: StrataSettings; strataDataDir: string; strataRememberedDataDir: string | null; gitAvailable: boolean }>
+  runBenchmark: (templateId: string, opts?: { prompts?: string[]; promptTokens?: number }) => Promise<BenchmarkRunResult>
+  cancelBenchmark: () => Promise<{ success: boolean }>
+  setEngineTracked: (buildId: string, tracked: boolean) => Promise<{ success: boolean; error?: string; notice?: string; deleted?: boolean }>
+  setEngineCleanup: (patch: Partial<EngineCleanupSettings>) => Promise<{ success: boolean; settings: EngineCleanupSettings; deleted: string[] }>
   setAutoUpdateTrackedEngines: (enabled: boolean) => Promise<{ success: boolean }>
   setEngineInstallMode: (trackedId: string, mode: EngineInstallMode) => Promise<{ success: boolean }>
   buildFromSource: (opts: { trackedId: string; type: string; extraArgs?: string; installTools?: boolean; gpuTarget?: string; pull?: boolean }) => Promise<{ success: boolean; path?: string; error?: string }>
@@ -253,6 +268,7 @@ interface LlamaCppApi {
   // Server log stream
   onServerLog: (cb: (data: { id: string; name: string; stream: string; line: string; ts: number }) => void) => void
   removeServerLogListener: () => void
+  clearLogs: () => Promise<void>
 }
 declare global {
   interface Window { api: LlamaCppApi }

@@ -28,12 +28,12 @@ export function requiredToolsFor(type: string, platform: string = 'linux', rocmS
 }
 
 // Tools the app fetches and installs itself instead of asking a package
-// manager: the ROCm SDK (see main/rocmSdk.ts) and, on Windows, the CUDA
-// Toolkit (main/cudaInstaller.ts).
+// manager: the ROCm SDK (see main/rocmSdk.ts) and the CUDA Toolkit, on Windows
+// from its installer (main/cudaInstaller.ts) and on Linux from NVIDIA's
+// redistributable archives (main/cudaRedist.ts, no root needed). A toolkit that
+// is already on the machine is used as it is; this is for when there is none.
 export function isManagedTool(tool: ToolId, platform: string): boolean {
-  // The CUDA Toolkit is managed on Windows only: there its installer is fetched
-  // and run by the app; on Linux the package manager has it.
-  return (tool === 'hip' && (platform === 'win32' || platform === 'linux')) || (tool === 'cuda' && platform === 'win32')
+  return (tool === 'hip' && (platform === 'win32' || platform === 'linux')) || (tool === 'cuda' && (platform === 'win32' || platform === 'linux'))
 }
 
 interface WingetPackage { id: string; override?: string }

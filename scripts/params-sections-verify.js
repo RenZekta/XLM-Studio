@@ -22,16 +22,16 @@ function check(name, ok, extra) {
 }
 
 const P = bundle('src/shared/paramSections.ts', 'sections')
-const { COMMON_PARAM_FLAGS } = bundle('src/shared/commonParams.ts', 'common')
 const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'llama.cpp.json'), 'utf8')).params
 const cats = schema.categories
+const COMMON_PARAM_FLAGS = new Set(cats.flatMap(c => c.commands.filter(x => x.common).map(x => x.arg)))
 const cat = name => cats.find(c => c.name === name).commands.map(c => c.arg)
 const all = cats.flatMap(c => c.commands.map(p => p.arg))
 const rows = secs => secs.flatMap(s => s.rows.map(r => r.arg))
 const sec = (secs, key) => secs.find(s => s.key === key)
 const keys = secs => secs.map(s => s.key)
-const build = (query, full) => P.buildParamSections(cats, { query, full, common: COMMON_PARAM_FLAGS })
-const widgetFree = a => !P.CUSTOM_PARAMS.includes(a)
+const build = (query, full) => P.buildParamSections(cats, { query, full, common: COMMON_PARAM_FLAGS, sections: schema.sections, hidden: schema.hidden })
+const widgetFree = a => !schema.hidden.includes(a)
 
 // Every flag without a widget appears once, in Full and (the curated ones) in Common
 const full = build('', true)
@@ -39,21 +39,22 @@ const common = build('', false)
 check('Full shows every flag that has no widget, exactly once', rows(full).length === new Set(rows(full)).size && JSON.stringify([...rows(full)].sort()) === JSON.stringify(all.filter(widgetFree).sort()))
 check('Common shows the curated flags that have no widget, exactly once', rows(common).length === new Set(rows(common)).size &&
   JSON.stringify([...rows(common)].sort()) === JSON.stringify(all.filter(a => widgetFree(a) && COMMON_PARAM_FLAGS.has(a)).sort()))
-check('no flag with a widget of its own gets a row', !rows(full).some(a => P.CUSTOM_PARAMS.includes(a)))
+check('no flag with a widget of its own gets a row', !rows(full).some(a => schema.hidden.includes(a)))
 
 // Section order
 check('sections run Model, Context Window, GPU, Performance, then the rest', JSON.stringify(keys(full)) === JSON.stringify(['Model', 'Context Window', 'GPU', 'Performance', 'Sampling', 'RoPE / YaRN', 'Server', 'Logging']))
 check('KV Cache and Speculative Decoding have no section of their own', !keys(full).includes('KV Cache') && !keys(full).includes('Speculative Decoding'))
-check('a category the table does not know follows the known sections', JSON.stringify(keys(P.buildParamSections([...cats, { name: 'Fork Only', icon: 'Box', commands: [{ arg: '--fork-flag', label: 'Fork', type: 'boolean', description: '' }] }], { query: '', full: true, common: COMMON_PARAM_FLAGS })).slice(-2)) === JSON.stringify(['Logging', 'Fork Only']))
+check('a category the table does not know follows the known sections', JSON.stringify(keys(P.buildParamSections([...cats, { name: 'Fork Only', icon: 'Box', commands: [{ arg: '--fork-flag', label: 'Fork', type: 'boolean', description: '' }] }], { query: '', full: true, common: COMMON_PARAM_FLAGS, sections: schema.sections, hidden: schema.hidden })).slice(-2)) === JSON.stringify(['Logging', 'Fork Only']))
 
 // Model: the speculative decoding rows follow the block, then the model rows
 const specRows = cat('Speculative Decoding').filter(widgetFree)
 const modelRows = cat('Model').filter(a => widgetFree(a) && a !== '--ctx-size')
 check('Model has the speculative decoding rows first, then its own, without the context size', JSON.stringify(sec(full, 'Model').rows.map(r => r.arg)) === JSON.stringify([...specRows, ...modelRows]))
 
-// Context Window: the context size, then the KV cache entries
-check('Context Window has the context size, then the KV cache entries', JSON.stringify(sec(full, 'Context Window').rows.map(r => r.arg)) === JSON.stringify(['--ctx-size', ...cat('KV Cache')]) &&
-  JSON.stringify(sec(common, 'Context Window').rows.map(r => r.arg)) === JSON.stringify(['--ctx-size', ...cat('KV Cache')].filter(a => COMMON_PARAM_FLAGS.has(a))))
+// Context Window: the KV cache entries; the context size row is the generic context block's, after the two override widgets
+check('Context Window has the KV cache entries, the context size being drawn by its block', JSON.stringify(sec(full, 'Context Window').rows.map(r => r.arg)) === JSON.stringify(cat('KV Cache')) &&
+  JSON.stringify(sec(common, 'Context Window').rows.map(r => r.arg)) === JSON.stringify(cat('KV Cache').filter(a => COMMON_PARAM_FLAGS.has(a))) && schema.hidden.includes('--ctx-size') &&
+  schema.blocks.filter(b => b.section === 'Context Window').map(b => b.id).join() === 'context,auto-fill,ctx-size' && schema.blocks.find(b => b.id === 'ctx-size').auto === true)
 
 // GPU leads with its layers
 check('GPU leads with GPU layers', sec(full, 'GPU').rows[0].arg === '--gpu-layers' && sec(common, 'GPU').rows[0].arg === '--gpu-layers')
@@ -69,28 +70,44 @@ check('Common keeps the same relative order in Performance', JSON.stringify(sec(
 
 // Search spans every section, whatever the view, and never returns a flag that only has a widget
 check('search ignores the Common/Full view and finds a Full-only flag', JSON.stringify(rows(build('flash', false))) === '["--flash-attn"]' && rows(build('numa', false)).join() === '--numa')
-check('search finds the context size in Context Window only', JSON.stringify(rows(build('ctx-size', true))) === '["--ctx-size"]' && sec(build('ctx-size', true), 'Context Window').rows.length === 1)
+check('search does not return the context size row, which only its block draws', rows(build('ctx-size', true)).length === 0)
 check('search finds KV cache entries under Context Window', sec(build('KV Cache Type', true), 'Context Window').rows.map(r => r.arg).join() === '--cache-type-k,--cache-type-v')
 check('search by label and by short flag work', rows(build('Flash Attention', true)).includes('--flash-attn') && rows(build('-ngl', true)).includes('--gpu-layers'))
-check('a flag that only has a widget gives no row', rows(build('mmproj', true)).length === 0 && rows(build('spec-type', true)).length === 0)
+check('a flag that only has a widget gives no row', rows(build('mmproj', true)).join() === '--mmproj-url' && rows(build('spec-type', true)).length === 0)
 check('search is case-insensitive and ignores surrounding spaces', JSON.stringify(rows(build('  FLASH ', true))) === '["--flash-attn"]')
 check('a search with no match leaves every section without rows', rows(build('zzzz-no-such-flag', true)).length === 0)
 
 // The component places every block once, search right under the memory control
 const src = fs.readFileSync(path.join(root, 'src', 'renderer', 'src', 'components', 'CmdParamsEditor.tsx'), 'utf8')
 const count = needle => src.split(needle).length - 1
-const blockCalls = ['renderMmprojWidget', 'renderContextBlock', 'renderMoeWidget', 'renderSpecWidget', 'renderServerBlock', 'renderBaseUrlOverrideBlock', 'renderAutoCheckpointBlock', 'renderJinjaWidget', 'renderReasoningWidget']
+const blockCalls = []
 check('each block is defined once and placed in exactly one section', blockCalls.every(n => count(`const ${n} = `) === 1 && count(`${n}()`) === 1), blockCalls.filter(n => count(`${n}()`) !== 1).join(' '))
-check('Sampling Presets and Custom Arguments are each placed once', count('<SamplingPresets') === 1 && count('node: samplingPresetsRow') === 1 && count('<CustomArgsEditor') === 1)
-const blocksOf = src.slice(src.indexOf('const blocksOf'), src.indexOf('const customArgs: ParamBlock'))
-const order = id => blocksOf.indexOf(`id: '${id}'`)
-check('the Speculative Decoding block follows the multimodal projector under Model', blocksOf.indexOf("'Model': [") !== -1 && order('mmproj') !== -1 && order('mmproj') < order('spec') && order('spec') < blocksOf.indexOf("'Context Window': ["))
-check('the Context block is under Context Window, MoE under GPU', blocksOf.indexOf("'Context Window': [") < order('context') && order('context') < blocksOf.indexOf("'GPU': [") && blocksOf.indexOf("'GPU': [") < order('moe'))
-const tail = src.slice(src.indexOf('<div className="params-editor-container">'))
-const at = needle => tail.indexOf(needle)
-check('Search parameters comes right after the memory control and before every section', at('{renderMemoryEngineBlock()}') !== -1 && at('{renderMemoryEngineBlock()}') < at('placeholder="Search parameters..."') &&
-  at('placeholder="Search parameters..."') < at('<LayoutSections') && count('placeholder="Search parameters..."') === 1 &&
-  !/\{render(Mmproj|Jinja|Spec|Moe|Reasoning)Widget\(\)\}|\{render(Context|Server|BaseUrlOverride|AutoCheckpoint)Block\(\)\}/.test(tail))
+check('Custom Arguments is placed once and the editor draws no sampling presets of its own', count('<CustomArgsEditor') === 1 && count('<SamplingPresets') === 0)
+
+// The card places the widgets; the component supplies each one by name, once
+const H = bundle('src/shared/cardLogic.ts', 'logic')
+const mine = H.NATIVE_HOOKS['llama.cpp']
+const drawn = schema.blocks.filter(b => H.NATIVE_GENERIC_KINDS.includes(b.kind))
+const slotNames = (from, to) => [...src.slice(src.indexOf(from), src.indexOf(to)).matchAll(/^ {4}'([a-z-]+)': /gm)].map(m => m[1])
+const headerSlots = slotNames('const headerSlots', 'const topSlots')
+const topSlots = slotNames('const topSlots', 'const slotsOf')
+check('no block of the card names a widget of the editor, and the editor keeps no slots for blocks', schema.blocks.every(b => !('hook' in b)) && count('blockSlots') === 0)
+check('the widgets above the list are the ones the editor has, each once', headerSlots.slice().sort().join() === mine.header.slice().sort().join() && topSlots.slice().sort().join() === mine.top.slice().sort().join() &&
+  JSON.stringify(schema.chrome.header) === JSON.stringify(['preset-bar', 'view-toggle', 'locked-note', 'cpu-info', 'model-info', 'vram-budget']))
+check('Search parameters comes right after the memory control, as the card lists them', JSON.stringify(schema.chrome.top) === JSON.stringify(['memory-control', 'search']) && count('<ParamSearchBox') === 1 &&
+  src.indexOf('slotsOf(cardLayout?.chrome.top, topSlots)') < src.indexOf('<LayoutSections'))
+const idIn0 = (id, section) => schema.blocks.some(b => b.id === id && b.section === section)
+const atId = id => schema.blocks.findIndex(b => b.id === id)
+check('the Speculative Decoding block follows the multimodal projector under Model', idIn0('mmproj', 'Model') && idIn0('spec', 'Model') && atId('mmproj') < atId('spec'))
+check('the Context blocks are under Context Window, MoE under GPU', idIn0('context', 'Context Window') && idIn0('auto-fill', 'Context Window') && idIn0('moe', 'GPU'))
+const idIn = (id, section) => schema.blocks.some(b => b.id === id && b.section === section)
+check('the generic server, base URL, checkpoint, chat template and reasoning blocks are under Server', ['server', 'base-url', 'checkpoint'].every(i => idIn0(i, 'Server')) && idIn0('jinja', 'Server') && idIn0('reasoning', 'Server'))
+check('the multimodal projector is drawn by the generic component, with the app\'s own handling switched on', (b => b && b.kind === 'mmproj' && b.auto === true && b.offload === '--no-mmproj-offload' && b.device === '--mmproj-device')(schema.blocks.find(b => b.id === 'mmproj')) && count('renderMmprojWidget') === 0)
+check('the speculative decoding block is drawn by the generic component, with the app\'s own handling switched on', (b => b && b.kind === 'speculation' && b.auto === true && b.title && b.keywords)(schema.blocks.find(b => b.id === 'spec')) && count('renderSpecWidget') === 0)
+check('the chat template and reasoning blocks are drawn by the generic components, not by a widget of the editor', schema.blocks.filter(b => b.id === 'jinja' || b.id === 'reasoning').length === 2 && schema.blocks.filter(b => b.id === 'jinja' || b.id === 'reasoning').every(b => ['chatTemplate', 'reasoning'].includes(b.kind)) && count('renderJinja') === 0 && count('renderReasoning') === 0 && count('renderGenericBlock(b.block)') === 1)
+check('the sampling presets are drawn by the generic component, in the Sampling section, under the id saved layouts use', (b => b && b.kind === 'sampling' && b.section === 'Sampling')(schema.blocks.find(b => b.id === 'sampling-presets')))
+check('every block the editor draws has the title and the search words it is listed by', drawn.every(b => b.title && b.keywords && b.keywords === b.keywords.toLowerCase()) && schema.blocks.find(b => b.id === 'spec').keywords.includes('dflash'))
+check('every block of the card is in a section the card has', schema.blocks.every(b => !b.section || schema.sections.some(d => d.key === b.section) || cats.some(c => c.name === b.section)))
 
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed')

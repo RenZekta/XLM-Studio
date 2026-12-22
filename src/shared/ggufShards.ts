@@ -16,6 +16,14 @@ export function parseShardName(fileName: string): ShardName | null {
   return m ? { prefix: m[1], index: parseInt(m[2], 10), total: parseInt(m[3], 10), ext: m[4] } : null
 }
 
+// A model file's name without its folder, extension or shard suffix; '' for no path.
+export function modelNameOfPath(modelPath: string): string {
+  const base = modelPath.slice(Math.max(modelPath.lastIndexOf('/'), modelPath.lastIndexOf('\\')) + 1)
+  const stem = base.replace(/\.[^.]*$/, '')
+  // The parts of a .basalt pack are NAME-01.basalt, NAME-02.basalt, ...
+  return (/\.basalt$/i.test(base) ? stem.replace(/-\d{2}$/, '') : stem).replace(/-\d{5}-of-\d{5}$/i, '')
+}
+
 export function shardName(set: Pick<ShardName, 'prefix' | 'total' | 'ext'>, index: number): string {
   return `${set.prefix}-${String(index).padStart(5, '0')}-of-${String(set.total).padStart(5, '0')}${set.ext}`
 }

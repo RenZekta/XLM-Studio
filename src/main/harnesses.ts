@@ -952,10 +952,26 @@ export function initHarnessManager(deps: HarnessDeps) {
     return h.syncOn.includes(id)
   }
 
+  // An installed harness gets the provider unless the person switched it off. Pithagoras waits for its
+  // portal password, which writing the provider needs.
+  async function adoptDetected(): Promise<{ all: SettingsLike & Record<string, any>; h: HarnessSettings; adopted: HarnessId[] }> {
+    const { all, h } = await settings()
+    const adopted: HarnessId[] = []
+    for (const id of HARNESS_ORDER) {
+      if (h.syncOn.includes(id) || h.syncOff.includes(id)) continue
+      if (id === 'pithagoras' && !h.pithagorasPassword) continue
+      if ((await detectCached(id, h)).installed) adopted.push(id)
+    }
+    if (!adopted.length) return { all, h, adopted }
+    const next = migrateHarnessSettings({ ...h, syncOn: [...h.syncOn, ...adopted] })
+    await deps.saveSettings({ ...all, harnesses: next })
+    return { all: { ...all, harnesses: next }, h: next, adopted }
+  }
+
   // One pass over every located harness. `force` ignores the check that
   // nothing relevant changed since the last pass.
   async function applySync(force: boolean): Promise<void> {
-    const { all, h } = await settings()
+    const { all, h } = await adoptDetected()
     if (!h.syncOn.length) return
     const { providers } = await providersNow(all, h)
     const jobs: Array<{ id: HarnessId; files: ConfigFile[]; api?: string }> = []
@@ -1045,7 +1061,8 @@ export function initHarnessManager(deps: HarnessDeps) {
   }
 
   async function getState(): Promise<HarnessState> {
-    const { all, h } = await settings()
+    const { all, h, adopted } = await adoptDetected()
+    if (adopted.length) scheduleSync(0)
     const { providers, skipped } = await providersNow(all, h)
     const statuses = await Promise.all(HARNESS_ORDER.map(id => status(id, h, all)))
     return {
@@ -1167,7 +1184,13 @@ export function initHarnessManager(deps: HarnessDeps) {
   ipcMain.handle('harness-get-state', () => getState())
   ipcMain.handle('harness-set-settings', async (_e, patch: Partial<HarnessSettings>) => {
     const { all, h } = await settings()
-    const next = migrateHarnessSettings({ ...h, ...patch })
+    const merged = { ...h, ...patch }
+    // A switch moved by hand is remembered: off stays off for later installs, on clears it.
+    if (patch.syncOn && !patch.syncOff) {
+      const on = new Set(patch.syncOn)
+      merged.syncOff = [...h.syncOff.filter(id => !on.has(id)), ...h.syncOn.filter(id => !on.has(id))]
+    }
+    const next = migrateHarnessSettings(merged)
     await deps.saveSettings({ ...all, harnesses: next })
     broadcast()
     // The files are written behind the switch, not before it answers.

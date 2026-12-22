@@ -6,6 +6,33 @@ import { delimiter, dirname, join } from 'path'
 // needs at launch. Toolkits install side by side (v12.4 and v13.4 together), so
 // a build asks for a series, not just "CUDA".
 
+// The toolkit the app assembles itself on Linux from NVIDIA's redistributable archives (cudaRedist.ts) lives
+// in <engines folder>/.sdk/cuda/<release>-<platform>/ and says so with this file.
+export const CUDA_APP_MARKER = '.xlm-cuda.json'
+
+export function appCudaDir(enginesFolder: string): string {
+  return join(enginesFolder, '.sdk', 'cuda')
+}
+
+// The engines folder the app keeps its SDKs in (the main one). Set where the app learns it, so that
+// finding a toolkit does not need the folder handed to every caller.
+let appEnginesFolder: string | null = null
+export function setAppCudaFolder(folder: string | null): void {
+  appEnginesFolder = folder
+}
+
+// The toolkits the app installed in an engines folder, the ones with their marker and an nvcc.
+export function appCudaRoots(enginesFolder: string): string[] {
+  try {
+    return readdirSync(appCudaDir(enginesFolder), { withFileTypes: true })
+      .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+      .map(e => join(appCudaDir(enginesFolder), e.name))
+      .filter(dir => existsSync(join(dir, CUDA_APP_MARKER)) && existsSync(join(dir, 'bin', 'nvcc')))
+  } catch {
+    return []
+  }
+}
+
 function nvccName(): string {
   return process.platform === 'win32' ? 'nvcc.exe' : 'nvcc'
 }
@@ -31,7 +58,7 @@ export function cudaVersionOf(root: string): string | null {
 
 // Every toolkit with an nvcc: those named by the environment, the one nvcc on
 // the PATH belongs to, and the folders the installers use.
-export function allCudaRoots(): string[] {
+export function allCudaRoots(enginesFolder?: string): string[] {
   const candidates: (string | undefined)[] = [process.env.CUDA_PATH, process.env.CUDA_HOME]
   for (const [k, v] of Object.entries(process.env)) if (/^CUDA_PATH_V\d+_\d+$/i.test(k)) candidates.push(v)
   for (const dir of (process.env.PATH || '').split(delimiter)) {
@@ -44,7 +71,12 @@ export function allCudaRoots(): string[] {
     candidates.push('/usr/local/cuda')
     try { for (const e of readdirSync('/usr/local', { withFileTypes: true })) if (e.name.startsWith('cuda-')) candidates.push(join('/usr/local', e.name)) } catch { /* none */ }
   }
+  for (const folder of new Set([appEnginesFolder, enginesFolder])) if (folder) candidates.push(...appCudaRoots(folder))
   return [...new Set(candidates.map(cleanRoot).filter((r): r is string => !!r))]
+}
+
+export function compareCudaVersions(a: string, b: string): number {
+  return compareVersions(a, b)
 }
 
 function compareVersions(a: string, b: string): number {
@@ -59,10 +91,13 @@ export interface CudaToolkit {
   version: string | null
 }
 
-// The toolkit of a series ("12.4"), or the newest installed one when none is given.
-export function findCudaRoot(series?: string): CudaToolkit | null {
-  const found = allCudaRoots().map(root => ({ root, version: cudaVersionOf(root) }))
-  const fits = series ? found.filter(t => t.version === series || t.version?.startsWith(`${series}.`)) : found
+// The toolkit of a series ("12.4"), or the newest installed one when none is given. `minVersion` leaves out
+// the ones older than it (a build that needs CUDA 13 does not take a 12.x toolkit).
+// `enginesFolder`: also the toolkits the app installed in that folder, besides those of the main one.
+export function findCudaRoot(series?: string, minVersion?: string, enginesFolder?: string): CudaToolkit | null {
+  const found = allCudaRoots(enginesFolder).map(root => ({ root, version: cudaVersionOf(root) }))
+  const named = series ? found.filter(t => t.version === series || t.version?.startsWith(`${series}.`)) : found
+  const fits = minVersion ? named.filter(t => !!t.version && compareVersions(t.version, minVersion) >= 0) : named
   fits.sort((a, b) => compareVersions(b.version ?? '0', a.version ?? '0'))
   return fits[0] ?? null
 }
@@ -84,13 +119,36 @@ const WINDOWS_CUDA_PARTS: { label: string; anyOf: string[] }[] = [
   { label: 'thrust and cub (include/thrust or include/cccl/thrust)', anyOf: ['include/thrust/version.h', 'include/cccl/thrust/version.h'] }
 ]
 
-// What a toolkit lacks to build llama.cpp, empty when it is whole. Only Windows
-// toolkits are judged: there the app picks the installer's components itself.
-// Elsewhere the distribution's packages or NVIDIA's runfile are laid out in
-// ways that differ too much to tell a lean install from a complete one.
+// The same for the toolkit the app assembles on Linux. A name ending in * stands for any file that begins so
+// (libcublas.so is a link to a versioned file).
+const APP_CUDA_PARTS: { label: string; anyOf: string[] }[] = [
+  { label: 'the compiler (bin/nvcc)', anyOf: ['bin/nvcc'] },
+  { label: 'the PTX assembler (bin/ptxas)', anyOf: ['bin/ptxas'] },
+  { label: 'the NVVM compiler (nvvm/bin/cicc)', anyOf: ['nvvm/bin/cicc'] },
+  { label: 'the CRT headers (include/crt/host_config.h)', anyOf: ['include/crt/host_config.h'] },
+  { label: 'the runtime headers (include/cuda_runtime.h)', anyOf: ['include/cuda_runtime.h'] },
+  { label: 'the runtime library (libcudart_static.a)', anyOf: ['lib64/libcudart_static.a', 'lib/libcudart_static.a'] },
+  { label: 'the cuBLAS headers (include/cublas_v2.h)', anyOf: ['include/cublas_v2.h'] },
+  { label: 'the cuBLAS library (libcublas.so)', anyOf: ['lib64/libcublas.so*', 'lib/libcublas.so*'] },
+  { label: 'thrust and cub (include/thrust or include/cccl/thrust)', anyOf: ['include/thrust/version.h', 'include/cccl/thrust/version.h'] }
+]
+
+function partExists(root: string, rel: string): boolean {
+  if (!rel.endsWith('*')) return existsSync(join(root, ...rel.split('/')))
+  const parts = rel.slice(0, -1).split('/')
+  const prefix = parts.pop() ?? ''
+  try { return readdirSync(join(root, ...parts)).some(n => n.startsWith(prefix)) } catch { return false }
+}
+
+// What a toolkit lacks to build llama.cpp, empty when it is whole. Only toolkits the app put together
+// are judged, on Windows from the installer's components and on Linux from NVIDIA's archives (they
+// carry the app's marker): the app picks the pieces itself, so a missing one is a failed install.
+// Elsewhere the distribution's packages or NVIDIA's runfile are laid out in ways that differ too much
+// to tell a lean install from a complete one.
 export function missingCudaParts(root: string, platform: string = process.platform): string[] {
-  if (platform !== 'win32') return []
-  return WINDOWS_CUDA_PARTS.filter(p => !p.anyOf.some(rel => existsSync(join(root, ...rel.split('/'))))).map(p => p.label)
+  if (platform === 'win32') return WINDOWS_CUDA_PARTS.filter(p => !p.anyOf.some(rel => existsSync(join(root, ...rel.split('/'))))).map(p => p.label)
+  if (platform === 'linux' && existsSync(join(root, CUDA_APP_MARKER))) return APP_CUDA_PARTS.filter(p => !p.anyOf.some(rel => partExists(root, rel))).map(p => p.label)
+  return []
 }
 
 // A few lines on what is in a toolkit's folders, for the log when nvcc fails in

@@ -30,6 +30,8 @@ export interface LoadedCard {
 let loaded: LoadedCard[] = []
 let active = new Map<string, EngineCard>()
 let activeForks = new Map<string, ForkCard>()
+// The fork cards shipped with the app (a custom card with the same id replaces one).
+let builtinForks = new Set<string>()
 // The cards of the app's own engines: they supply the parameter list and are not card engines.
 let nativeCards = new Map<string, EngineCard>()
 let dirs: { builtin: string; custom: string } = { builtin: '', custom: '' }
@@ -93,6 +95,7 @@ export function refreshEngineCards(): LoadedCard[] {
   loaded = [...builtin, ...custom]
   active = new Map()
   activeForks = new Map()
+  builtinForks = new Set()
   nativeCards = new Map()
   let base: Set<string> | null = null
   // The parameter lists of the app's own engines come first: fork cards are checked against llama.cpp's.
@@ -101,6 +104,7 @@ export function refreshEngineCards(): LoadedCard[] {
     if (c.card && c.card.native === undefined) active.set(c.card.id, c.card)
     if (c.fork) {
       activeForks.set(c.fork.id, c.fork)
+      if (c.source === 'built-in') builtinForks.add(c.fork.id)
       // A parameter llama.cpp already has is shown once, from its own list.
       base ??= new Set(baseArgs())
       for (const cat of c.fork.params?.categories ?? []) {
@@ -152,6 +156,11 @@ export function nativeCardOf(id: string): EngineCard | null {
 // The fork cards in effect, merged into the Engine Tracker's list.
 export function activeForkCards(): ForkCard[] {
   return Array.from(activeForks.values())
+}
+
+// The fork cards that ship with the app: their built-in tracker entries take their parameters from them.
+export function builtinForkCards(): ForkCard[] {
+  return activeForkCards().filter(f => builtinForks.has(f.id))
 }
 
 // Tracker entries of card engines, by folder. A branch or fork of a card's

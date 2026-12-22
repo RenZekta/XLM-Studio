@@ -3,6 +3,7 @@ import { AlertCircle, Download, FolderOpen, Puzzle, RefreshCw, ScanSearch, Termi
 import { useStore } from '../store/useStore'
 import { cardPlatformsLabel, cardSupportsPlatform, type EngineCardInfo } from '../../../shared/engineCard'
 import { hostPlatform } from './SourceBuildPanel'
+import CollapsibleGroup from './CollapsibleGroup'
 
 // Engines described by a card file. Cards are plain JSON in the cards folder;
 // a card that fails validation lists what to fix here and in a .errors.txt
@@ -13,31 +14,12 @@ export default function EngineCardsSection() {
   const setView = useStore(s => s.setView)
   const setLogsSource = useStore(s => s.setLogsSource)
   const [cards, setCards] = useState<EngineCardInfo[]>([])
-  // The skill that teaches an agent to write a card, added and removed like the control skill under MCP.
-  const [skill, setSkill] = useState<{ installed: boolean; dir: string } | null>(null)
-  const [skillBusy, setSkillBusy] = useState(false)
-  const [skillMsg, setSkillMsg] = useState<string | null>(null)
   const [notes, setNotes] = useState<Record<string, string>>({})
 
   const load = useCallback(() => {
     window.api.getEngineCards().then(setCards).catch(() => setCards([]))
   }, [])
   useEffect(() => { load() }, [load, backends])
-  useEffect(() => { window.api.getCardSkillState().then(setSkill).catch(() => setSkill(null)) }, [])
-
-  async function skillAction(add: boolean) {
-    setSkillBusy(true); setSkillMsg(null)
-    try {
-      if (add) {
-        const res = await window.api.addCardSkill()
-        setSkillMsg(res.success ? 'Skill files written.' : (res.error || 'Failed to write the skill files.'))
-      } else {
-        await window.api.removeCardSkill()
-        setSkillMsg('Skill files removed.')
-      }
-      setSkill(await window.api.getCardSkillState())
-    } finally { setSkillBusy(false) }
-  }
 
   // Only a card with install steps and no repository is installed from here;
   // one with a repository is installed in the Engine Tracker. Output goes to the Logs tab.
@@ -60,6 +42,7 @@ export default function EngineCardsSection() {
   return (
     <div className="settings-section">
       <div className="settings-section-title"><Puzzle /> Engine Cards</div>
+      <CollapsibleGroup title="Cards" summary={cards.length === 1 ? '1 card' : `${cards.length} cards`}>
       <div className="flex gap-2" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
         <button type="button" className="btn btn-ghost" onClick={() => window.api.openEngineCardsFolder()}>
           <FolderOpen size={14} /> Open cards folder
@@ -67,21 +50,6 @@ export default function EngineCardsSection() {
         <button type="button" className="btn btn-ghost" onClick={() => window.api.refreshEngineCards().then(load)}>
           <RefreshCw size={14} /> Reload
         </button>
-      </div>
-
-      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8, borderBottom: 'none', paddingLeft: 0, paddingRight: 0 }}>
-        <div>
-          <div className="settings-row-label">Skill for writing engine cards</div>
-          <div className="settings-row-sub">
-            Teaches a skill-based agent (Claude Code, Codex, OpenCode and others) to make a card for an engine from a request like "make a card for this engine (GitHub link) for XLM Studio (GitHub link)". It carries the card guide, a checker the agent runs on its card, and examples, and it tells the agent where this machine keeps cards and engines. It does not need MCP or XLM Studio to be running. Written to <code>{skill?.dir ?? '~/.agents/skills/xlm-studio-engine-card'}</code>
-            {skill?.installed ? ' (added)' : ''}.
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-secondary btn-sm" disabled={skillBusy} onClick={() => skillAction(true)}>{skill?.installed ? 'Update SKILL' : 'Add SKILL'}</button>
-          <button className="btn btn-secondary btn-sm" disabled={skillBusy || !skill?.installed} onClick={() => skillAction(false)}>Remove SKILL</button>
-          {skillMsg && <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>{skillMsg}</span>}
-        </div>
       </div>
 
       {cards.length === 0 ? (
@@ -101,8 +69,7 @@ export default function EngineCardsSection() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>
                     {c.label}
-                    <span className="version-badge" style={{ marginLeft: 8 }}>{c.source}</span>
-                    {c.native && <span className="version-badge" style={{ marginLeft: 6 }} title={c.native}>native</span>}
+                    <span className="version-badge" style={{ marginLeft: 8 }} title={c.native}>{c.source}</span>
                     {c.replaces && <span className="version-badge" style={{ marginLeft: 6 }}>replaces built-in</span>}
                     {platformLabel && <span className="version-badge" style={{ marginLeft: 6 }} title="The systems this engine runs on">{platformLabel}</span>}
                   </div>
@@ -113,7 +80,7 @@ export default function EngineCardsSection() {
                   ) : c.valid ? (
                     <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
                       {c.native
-                        ? `Built into XLM Studio${installed > 0 ? `, ${installed} installed` : ''}. ${c.paramCount} parameters are read from this card.`
+                        ? `Installed and started by XLM Studio${installed > 0 ? `, ${installed} installed` : ''}. The editor and its ${c.paramCount} parameters come from this card.`
                         : unsupported
                         ? `Not available on this system: it runs on ${platformLabel?.replace(/ only$/, '')} only.`
                         : installed > 0
@@ -161,6 +128,7 @@ export default function EngineCardsSection() {
           })}
         </div>
       )}
+      </CollapsibleGroup>
     </div>
   )
 }

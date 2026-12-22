@@ -3,6 +3,7 @@
 // so a preview and a launch resolve a card the same way.
 
 import type { CpuInfo, GgufMetadata, SystemRamInfo, VramInfo } from './types'
+import type { ExprAppFunction } from './cardExpr'
 
 export type CardOs = 'windows' | 'macos' | 'linux'
 
@@ -23,18 +24,32 @@ export interface CardModel {
   contextLength: number | null
   layers: number | null
   expertCount: number | null
+  // Experts used per token; null when the file does not say.
+  expertUsedCount: number | null
   hiddenSize: number | null
   headCount: number | null
   kvHeads: number | null
   isMoe: boolean
+  // The file carries its own multi-token-prediction head (speculative decoding without a draft model).
+  hasMtp: boolean
+}
+
+// What the app learned from the installed engine itself (CardProbe in engineCard.ts); null where it does not know:
+// no build chosen yet, the card has no probe, or this build does not answer it (an older one).
+export interface CardEngineFacts {
+  // The `general.architecture` names the build loads (`--help-json` of Ares).
+  architectures: string[] | null
 }
 
 export interface CardContext {
   args: Record<string, unknown>
   system: CardSystem
   model: CardModel | null
-  overrides: { port: number | null; host: string | null; apiKeySet: boolean; engine: Record<string, unknown> }
+  engine: CardEngineFacts
+  overrides: { port: number | null; host: string | null; apiKeySet: boolean; engine: Record<string, unknown>; defaultContext: number | null }
   template: { name: string; port: number }
+  // What the app computes for expressions (cardExpr.EXPR_APP_FUNCTIONS); left out where the app is not running.
+  app?: Partial<Record<ExprAppFunction, (...args: unknown[]) => unknown>>
 }
 
 export const PLATFORM_OS: Record<string, CardOs> = { win32: 'windows', darwin: 'macos', linux: 'linux' }
@@ -53,7 +68,8 @@ export function emptyCardContext(platform: string = 'linux'): CardContext {
     args: {},
     system: emptySystem(platform),
     model: null,
-    overrides: { port: null, host: null, apiKeySet: false, engine: {} },
+    engine: { architectures: null },
+    overrides: { port: null, host: null, apiKeySet: false, engine: {}, defaultContext: null },
     template: { name: '', port: 0 }
   }
 }
@@ -92,9 +108,11 @@ export function buildModelContext(modelPath: string, meta: Partial<GgufMetadata>
     contextLength: meta?.contextLength ?? null,
     layers: meta?.blockCount ?? null,
     expertCount: meta?.expertCount ?? null,
+    expertUsedCount: meta?.expertUsedCount ?? null,
     hiddenSize: meta?.hiddenSize ?? null,
     headCount: meta?.headCount ?? null,
     kvHeads: meta?.kvHeads ?? null,
-    isMoe: !!meta?.isMoe
+    isMoe: !!meta?.isMoe || (meta?.expertCount ?? 0) > 0,
+    hasMtp: !!meta?.hasNativeMtp
   }
 }

@@ -3,7 +3,10 @@
   "id": "example-engine",
   "label": "Example Engine",
   "description": "A Python server installed from GitHub. Shows install steps, a launcher per platform, widgets, rules, presets and an override section.",
-  "engine": { "folder": "ExampleEngine" },
+  "engine": {
+    "folder": "ExampleEngine",
+    "detect": { "files": [[".venv/bin/example-server", ".venv/Scripts/example-server.exe"], "pyproject.toml"], "repo": ["pyproject.toml", "example_engine/server.py"] }
+  },
   "source": { "repo": "example-org/example-engine", "branch": "main" },
   "install": {
     "steps": [
@@ -24,13 +27,13 @@
         "name": "Generation",
         "icon": "Zap",
         "commands": [
-          { "arg": "--max-context", "label": "Context size", "description": "Tokens of context. The slider stops at the model's own limit.", "type": "number", "widget": "slider",
+          { "arg": "--max-context", "label": "Context Size", "description": "Tokens of context. The slider stops at the model's own limit.", "type": "number", "widget": "slider", "common": true,
             "slider": { "min": 512, "max": { "expr": "min(model.contextLength, 131072)" }, "step": 256, "scale": "ladder", "allowAuto": true, "recommended": 8192 } },
-          { "arg": "--max-parallel", "label": "Parallel requests", "description": "Requests decoded at the same time.", "type": "number", "min": 1, "max": 8 },
-          { "arg": "--batch", "label": "Batch size", "description": "Prompt tokens processed together.", "type": "number", "min": 1, "max": 4096 },
-          { "arg": "--kv-dtype", "label": "KV cache type", "description": "Precision of the KV cache.", "type": "select", "widget": "segmented", "options": ["f16", "q8_0", "q4_0"] },
-          { "arg": "--spec", "label": "Speculative decoding", "description": "Draft tokens with a small model.", "type": "boolean", "internal": true },
-          { "arg": "--draft-model", "label": "Draft model", "description": "GGUF of the draft model.", "type": "string", "widget": "file" }
+          { "arg": "--max-parallel", "label": "Parallel Requests", "description": "Requests decoded at the same time.", "type": "number", "min": 1, "max": 8, "common": true },
+          { "arg": "--batch", "label": "Batch Size", "description": "Prompt tokens processed together.", "type": "number", "min": 1, "max": 4096 },
+          { "arg": "--kv-dtype", "label": "KV Cache Type", "description": "Precision of the KV cache.", "type": "select", "options": ["f16", "q8_0", "q4_0"], "optionLabels": { "f16": "f16 (16-bit)", "q8_0": "q8_0 (8-bit)", "q4_0": "q4_0 (4-bit)" }, "emptyLabel": "Engine default", "common": true },
+          { "arg": "--spec", "label": "Speculative Decoding", "description": "Draft tokens with a small model.", "type": "boolean", "internal": true },
+          { "arg": "--draft-model", "label": "Draft Model", "description": "GGUF of the draft model.", "type": "string", "placeholder": "/path/to/draft.gguf" }
         ]
       }
     ],

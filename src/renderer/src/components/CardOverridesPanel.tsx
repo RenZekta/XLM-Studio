@@ -14,7 +14,8 @@ function paramOf(f: OverrideField): CommandParam {
   return {
     arg: f.id, label: f.label, description: f.description ?? '', type: f.type === 'boolean' ? 'boolean' : f.type,
     ...(f.min !== undefined ? { min: f.min } : {}), ...(f.max !== undefined ? { max: f.max } : {}),
-    ...(f.options ? { options: f.options } : {}), requireValue: true
+    ...(f.options ? { options: f.options } : {}), requireValue: true,
+    ...(f.widget === 'slider' ? { widget: 'slider' as const, slider: { step: f.step ?? 1, allowAuto: false } } : {})
   }
 }
 
@@ -50,6 +51,18 @@ export default function CardOverridesPanel({ card }: { card: EngineCard }) {
         <div className="settings-section" key={section.id}>
           <div className="settings-section-title"><Server /> {section.title}</div>
           {section.fields.map(f => {
+            // A field without a parameter to force is a setting the card's presets read: always on, no switch.
+            if (!f.applyTo) {
+              return (
+                <div className="settings-row" key={f.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+                  <div>
+                    <div className="settings-row-label">{f.label}</div>
+                    {f.description && <div className="settings-row-sub">{f.description}</div>}
+                  </div>
+                  <ParamControl cmd={paramOf(f)} view={{ label: f.label, description: '', min: f.min, max: f.max, options: f.options }} value={values[f.id] ?? f.default} onChange={v => save(f.id, v)} />
+                </div>
+              )
+            }
             const on = values[f.id] !== undefined
             return (
               <div className="settings-row" key={f.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>

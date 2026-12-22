@@ -1,0 +1,1399 @@
+{
+  "cardVersion": 1,
+  "id": "basalt",
+  "label": "Basalt",
+  "description": "An inference engine and OpenAI-compatible server for NVIDIA GPUs through CUDA, built around the .basalt model container: Qwen3.8 Flash-Next, Qwen3.5, Qwen4 35B-A3B, DeepSeek V4.1 Flash, Hy4 Flash, Inkling 2, Ernie 5.5 and others, with mixture-of-experts weights split over VRAM, RAM and SSD. Linux and Windows. Built from source: it needs CMake 3.28 or newer, a C++20 compiler, the CUDA toolkit, git and Python 3.11 or newer (uv is fetched by the build). Models are .basalt files, converted from a GGUF with its own converter.",
+  "engine": {
+    "folder": "Basalt",
+    "platforms": [
+      "linux",
+      "windows"
+    ],
+    "modelExtensions": [
+      ".basalt"
+    ],
+    "sdk": "cuda",
+    "sdkMin": "13.0",
+    "detect": {
+      "files": [
+        "data/flags.toml",
+        [
+          "bin/basalt",
+          "bin/basalt.exe"
+        ]
+      ],
+      "repo": [
+        "data/flags.toml",
+        "serve/server.py",
+        "include/basalt/core/model_format.hpp"
+      ]
+    }
+  },
+  "source": {
+    "repo": "jesdga95/basalt",
+    "branch": "main"
+  },
+  "install": {
+    "steps": [
+      {
+        "run": [
+          "cmake",
+          "--workflow",
+          "--preset",
+          "release"
+        ]
+      }
+    ]
+  },
+  "launch": {
+    "file": {
+      "windows": "bin/basalt.exe",
+      "default": "bin/basalt"
+    },
+    "argv": [
+      "serve",
+      "--model",
+      "{model}",
+      "--port",
+      "{port}",
+      [
+        "--host",
+        "{host}"
+      ],
+      [
+        "--api-key",
+        "{apiKey}"
+      ],
+      "--alias",
+      "{name}",
+      "--health-loading",
+      "503",
+      "{params}"
+    ],
+    "ready": {
+      "http": "/health"
+    },
+    "stop": {
+      "graceMs": 30000
+    },
+    "metrics": {
+      "path": "/metrics?format=prometheus",
+      "format": "basalt"
+    }
+  },
+  "params": {
+    "categories": [
+      {
+        "name": "Model",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--expert-profile",
+            "label": "Expert Profile",
+            "description": "A profile that says which experts to keep on the GPU, in the format of the engine's data/profiles folder, instead of the engine's own for the model.",
+            "type": "string",
+            "placeholder": "/path/to/profile"
+          },
+          {
+            "arg": "--drafter",
+            "label": "Drafter",
+            "description": "For a pack that carries both an MTP block and a block drafter: dmtp (the MTP first token plus a DFlash 2 block behind it), dflash2 (the block drafter alone) or mtp. Default: dmtp where the pack has it and the setup allows, else dflash2.",
+            "type": "select",
+            "options": [
+              "mtp",
+              "dflash2",
+              "dmtp"
+            ],
+            "optionLabels": {
+              "mtp": "MTP",
+              "dflash2": "DFlash 2",
+              "dmtp": "DMTP"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--spec",
+            "label": "Speculation Window",
+            "description": "Verify windows of at most N tokens: the last accepted one plus up to N-1 drafts. 0 or 1 turns speculation off. Default: the pack's drafter decides (8 with an MTP drafter, 6 with a DSpark or DFly2 one, 0 without a drafter).",
+            "type": "number",
+            "min": 0,
+            "max": 64
+          },
+          {
+            "arg": "--suffix-draft",
+            "label": "Suffix Draft",
+            "description": "Prompt lookup: draft from an earlier repeat of the last N tokens of the context when it pays. 0 leaves drafting to the drafter. Default: 3.",
+            "type": "number",
+            "min": 0,
+            "max": 64,
+            "default": 3
+          },
+          {
+            "arg": "--mtp-window",
+            "label": "MTP Window",
+            "description": "The MTP drafter attends to the last N cells of the context. 0 means every cell. Default: 32768.",
+            "type": "number",
+            "min": 0,
+            "default": 32768
+          },
+          {
+            "arg": "--mtp-max-t",
+            "label": "MTP Max Window",
+            "description": "Caps the MTP's windows at N tokens; longer ones come from suffixes. 0 uses the speculation window. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--draft-experts",
+            "label": "Draft Experts",
+            "description": "A DSpark drafter's experts per stage. Default: 32.",
+            "type": "number",
+            "min": 1,
+            "default": 32
+          },
+          {
+            "arg": "--draft-vocab",
+            "label": "Draft Vocabulary",
+            "description": "A token list the drafter's head scores instead of the model's own: a text file of ids, or int32 ids. Without it the model's own list is used.",
+            "type": "string",
+            "placeholder": "/path/to/vocab"
+          },
+          {
+            "arg": "--vision",
+            "label": "Image Input",
+            "description": "Image and video input. Dynamic encodes inside the engine and borrows expert-cache slots while it reads an image; CPU uses no VRAM but is slow. To run the encoder on a card of its own, write --vision N (the GPU number) in Custom Arguments. Default: off.",
+            "type": "select",
+            "options": [
+              "dynamic",
+              "cpu"
+            ],
+            "optionLabels": {
+              "dynamic": "Dynamic",
+              "cpu": "CPU"
+            },
+            "emptyLabel": "Off"
+          },
+          {
+            "arg": "--video-max-tokens",
+            "label": "Video Max Tokens",
+            "description": "The most image tokens one video may take over all its frames; frames are sampled at 2 a second. Default: the model's own budget, else 8192.",
+            "type": "number",
+            "min": 1
+          }
+        ]
+      },
+      {
+        "name": "Context Window",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--ctx-2x",
+            "label": "Use 2x increments",
+            "description": "Moves the context slider along 2k, 4k, 8k, ... instead of in small steps.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--max-context",
+            "label": "Context Size",
+            "description": "Tokens of context the server holds, for all running requests together. Default: 8192.",
+            "type": "number",
+            "widget": "slider",
+            "slider": {
+              "min": 2048,
+              "max": {
+                "expr": "coalesce(model.contextLength, 262144)"
+              },
+              "step": 1024,
+              "scale": "linear",
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--rope-scaling",
+            "label": "RoPE Scaling",
+            "description": "Extends the context past the trained one: linear (position interpolation) or yarn. Default: the model file's rope keys, else none.",
+            "type": "select",
+            "options": [
+              "none",
+              "linear",
+              "yarn"
+            ],
+            "optionLabels": {
+              "none": "None",
+              "linear": "Linear",
+              "yarn": "YaRN"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--rope-scale",
+            "label": "RoPE Scale",
+            "description": "The extension factor for linear and yarn. Default: the model file's factor, else 1 (off).",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--rope-freq-base",
+            "label": "RoPE Frequency Base",
+            "description": "The raw frequency base. 0 is the model's own.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--rope-freq-scale",
+            "label": "RoPE Frequency Scale",
+            "description": "The angle shrink. 0 is 1 divided by the RoPE scale.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--yarn-orig-ctx",
+            "label": "YaRN Original Context",
+            "description": "The trained context the YaRN correction targets. 0 is the model's own.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--yarn-ext-factor",
+            "label": "YaRN Extrapolation Mix",
+            "description": "YaRN extrapolation mix factor.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--yarn-attn-factor",
+            "label": "YaRN Attention Factor",
+            "description": "YaRN attention magnitude scale.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--yarn-beta-fast",
+            "label": "YaRN Beta Fast",
+            "description": "YaRN low correction dimension.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--yarn-beta-slow",
+            "label": "YaRN Beta Slow",
+            "description": "YaRN high correction dimension.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--kv",
+            "label": "KV Cache Format",
+            "description": "Storage format of the KV cache. fp16 is the default for most models; int8 halves the VRAM; nvfp4 is 4-bit and about half of int8; k8v4 and k8v5 are hybrids; fp8 is the default of the compressed-attention models. Each model takes only its own values and the engine refuses another one.",
+            "type": "select",
+            "options": [
+              "fp16",
+              "int8",
+              "nvfp4",
+              "k8v4",
+              "k8v5",
+              "fp8"
+            ],
+            "common": true,
+            "optionLabels": {
+              "fp16": "fp16",
+              "int8": "int8",
+              "nvfp4": "nvfp4 (4-bit)",
+              "k8v4": "k8v4 (hybrid)",
+              "k8v5": "k8v5 (hybrid)",
+              "fp8": "fp8"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--kv-resident",
+            "label": "KV Resident Cells",
+            "description": "Keeps N cells of each attention layer in VRAM and the rest of the K/V in pinned RAM; the freed VRAM goes to expert slots. 0 keeps all of it in VRAM. At least 20480 for a mixture of experts. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--kv-pool",
+            "label": "KV Pool",
+            "description": "on: one pool backs every slot and grows with the conversations. full: the whole context of every running request is allocated at start. A token count (300k, 1M): that much is held as a floor. Default: on.",
+            "type": "string",
+            "placeholder": "on"
+          },
+          {
+            "arg": "--max-running",
+            "label": "Parallel Requests",
+            "description": "The most requests that run at once; the rest queue. More costs more memory. A model of one slot refuses it. Default: 1.",
+            "type": "number",
+            "min": 1,
+            "max": 64,
+            "default": 1,
+            "common": true
+          }
+        ]
+      },
+      {
+        "name": "GPU",
+        "icon": "Cpu",
+        "commands": [
+          {
+            "arg": "--gpu",
+            "label": "GPUs",
+            "description": "The GPUs to use, as nvidia-smi numbers them: a number, a list whose first is the main card (0,1), or all. Default: GPU 0 alone.",
+            "type": "string",
+            "placeholder": "0,1"
+          },
+          {
+            "arg": "--gpu-mode",
+            "label": "Multi-GPU Mode",
+            "description": "What two or more GPUs do together, required with them. peer: the main card runs every layer and the others help. split: the layers are divided. pool: every card holds whole requests.",
+            "type": "select",
+            "options": [
+              "peer",
+              "split",
+              "pool"
+            ],
+            "optionLabels": {
+              "peer": "Peer",
+              "split": "Split",
+              "pool": "Pool"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--gpu-share",
+            "label": "GPU Share",
+            "description": "The cards' relative shares, one positive number per card in the order of the GPU list (3,1). Default: by the mode.",
+            "type": "string",
+            "placeholder": "3,1"
+          },
+          {
+            "arg": "--vram-reserve-mib",
+            "label": "VRAM Reserve (MiB)",
+            "description": "VRAM left free on the main GPU for graphs and scratch, which the automatic expert cache also leaves. Default: the model's own spare.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--peer-reserve-mib",
+            "label": "Peer VRAM Reserve (MiB)",
+            "description": "VRAM each peer card leaves free; a list gives one value per peer in GPU order. Default: 600.",
+            "type": "string",
+            "placeholder": "600"
+          },
+          {
+            "arg": "--min-free-vram-mib",
+            "label": "Minimum Free VRAM (MiB)",
+            "description": "Loads a model only when this much VRAM is free, else answers 503.",
+            "type": "number",
+            "min": 0
+          }
+        ]
+      },
+      {
+        "name": "Performance",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--expert-cache",
+            "label": "Expert Cache",
+            "description": "How many experts stay resident in VRAM and compute on the GPU: a number, or auto for as many as fit after the weights, the session and the VRAM reserve. Default: auto when the model has an expert profile, else none.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--ram-reserve-mib",
+            "label": "RAM Reserve (MiB)",
+            "description": "RAM left free for the rest of the system; the expert tiers leave it and the RAM guard holds it. 0 keeps nothing and turns the guard off. Default: 2048.",
+            "type": "number",
+            "min": 0,
+            "default": 2048
+          },
+          {
+            "arg": "--resident-experts",
+            "label": "Resident Experts",
+            "description": "The low-RAM resident mode: experts held in a page-locked RAM copy when it fits. Default: on with an expert profile.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--mmap-experts",
+            "label": "Map Experts From File",
+            "description": "Opts out of the resident RAM copy and back to a file mapping.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--resident-budget-gib",
+            "label": "Resident Budget (GiB)",
+            "description": "The resident mode with at most N GiB of experts in RAM, the hottest first. A budget that would leave less than the RAM floor free is refused. Default: what fits.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--peer-exclusive",
+            "label": "Peer Exclusive",
+            "description": "With resident experts: experts on a peer are held only there, not in RAM as well.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--pool-workers",
+            "label": "CPU Expert Workers",
+            "description": "Worker count of the CPU expert pool. 0 is automatic: every physical core. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--pool-affinity",
+            "label": "Worker Pool Cores",
+            "description": "Which cores size the worker pool: all (one worker per physical core), p-cores (the performance cores minus the host's) or auto (the choice for hybrid CPUs). Workers are not pinned.",
+            "type": "select",
+            "options": [
+              "auto",
+              "p-cores",
+              "all"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "p-cores": "P-cores",
+              "all": "All cores"
+            },
+            "emptyLabel": "Auto"
+          },
+          {
+            "arg": "--prefill",
+            "label": "Prefill Chunk",
+            "description": "Batched prompt processing in chunks of this many tokens, or auto (the fewest equal chunks of at most 16384), or auto:N to set the ceiling (8192, 16384, 32768 or 65536). Default: auto.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--prefill-cpu-share",
+            "label": "Prefill CPU Share",
+            "description": "The share of streamed prompt experts the CPU computes, 0 to 1. Default: 0.6.",
+            "type": "number",
+            "min": 0,
+            "max": 1,
+            "default": 0.6
+          },
+          {
+            "arg": "--adapt-every",
+            "label": "Adapt Every (windows)",
+            "description": "Adaptive expert tier: a round every N decode windows. Default: 1 on a server, 4 with a split.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--adapt-decay",
+            "label": "Adapt Decay",
+            "description": "The factor the routing counts are multiplied by after each round. Default: 0.85 (0.7 with a split).",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--adapt-swaps",
+            "label": "Adapt Swaps",
+            "description": "The most experts a round swaps into the main GPU. 0 turns the rounds off. Default: 96.",
+            "type": "number",
+            "min": 0,
+            "default": 96
+          },
+          {
+            "arg": "--peer-adapt-swaps",
+            "label": "Peer Adapt Swaps",
+            "description": "Peer cache swaps per adaptation step. Default: the same as Adapt Swaps.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--ple-io",
+            "label": "PLE Reads",
+            "description": "How the n-gram embedding table is read: direct (4 KiB reads from the SSD) or ram. Default: direct.",
+            "type": "select",
+            "options": [
+              "direct",
+              "ram"
+            ],
+            "optionLabels": {
+              "direct": "Direct (SSD)",
+              "ram": "RAM"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--ple-row-cache",
+            "label": "PLE Row Cache",
+            "description": "Rows of the n-gram table cached after a fetch, 90 bytes each. 0 is off. Default: 1048576.",
+            "type": "number",
+            "min": 0,
+            "default": 1048576
+          },
+          {
+            "arg": "--ple-inflight",
+            "label": "PLE Reads In Flight",
+            "description": "Outstanding SSD reads for the n-gram table. Default: 256.",
+            "type": "number",
+            "min": 1,
+            "default": 256
+          },
+          {
+            "arg": "--relaxed-drafting",
+            "label": "Relaxed Drafting",
+            "description": "A sampled request keeps a draft the target gives a probability of at least P, even when it was not the one drawn. It changes the output. Leave unset for exact drafting.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--route-tail-skip",
+            "label": "Route Tail Skip",
+            "description": "A decode window drops a routed expert no GPU holds when it ranks R or lower by router weight. Faster, but less accurate than the model: it changes the output. R is 1 to k-1, lower drops more. Leave unset for exact routing.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--route-prior",
+            "label": "Route Prior",
+            "description": "A decode window picks its experts with a prior toward the ones a GPU holds, by this weight. Faster, but less accurate than the model: it changes the output. Leave unset for exact routing.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--stall-seconds",
+            "label": "Stall Timeout (seconds)",
+            "description": "Ends the engine and restarts it when a request's heartbeat stops for this long. Default: 60.",
+            "type": "number",
+            "min": 0,
+            "default": 60
+          }
+        ]
+      },
+      {
+        "name": "Prompt Cache",
+        "icon": "Database",
+        "commands": [
+          {
+            "arg": "--prompt-cache",
+            "label": "Prompt Checkpoints",
+            "description": "Conversation checkpoints kept between requests (about 118 MB each). Default: 6.",
+            "type": "number",
+            "min": 0,
+            "default": 6
+          },
+          {
+            "arg": "--prompt-cache-root",
+            "label": "Checkpoint Root Tokens",
+            "description": "Checkpoints a prompt's first turn boundary when it is at least this many tokens. Default: 2048.",
+            "type": "number",
+            "min": 0,
+            "default": 2048
+          },
+          {
+            "arg": "--prompt-cache-every",
+            "label": "Checkpoint Every (tokens)",
+            "description": "Also checkpoints every N fresh prompt tokens. 0 is off. Default: 16384.",
+            "type": "number",
+            "min": 0,
+            "default": 16384
+          },
+          {
+            "arg": "--checkpoint-pool-mib",
+            "label": "Checkpoint Pool (MiB)",
+            "description": "Page-locked RAM every slot's checkpoints share, held from the start. Default: 4096.",
+            "type": "number",
+            "min": 0,
+            "default": 4096
+          },
+          {
+            "arg": "--short-read",
+            "label": "Short Read (tokens)",
+            "description": "Reads at most N fresh text tokens through the decode windows instead of a batched prefill. Default: 64.",
+            "type": "number",
+            "min": 0,
+            "default": 64
+          },
+          {
+            "arg": "--conversation-cache-mib",
+            "label": "Conversation Cache (MiB)",
+            "description": "RAM budget for parked conversations, held page-locked. 0 turns parking off. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--conversation-cache-slots",
+            "label": "Conversation Cache Slots",
+            "description": "At most this many parked conversations. Default: 4.",
+            "type": "number",
+            "min": 1,
+            "default": 4
+          },
+          {
+            "arg": "--conversation-cache-min-free-mib",
+            "label": "Conversation Cache RAM Floor (MiB)",
+            "description": "Physical RAM that must stay free when parking. Default: 2560.",
+            "type": "number",
+            "min": 0,
+            "default": 2560
+          },
+          {
+            "arg": "--conversation-cache-min-tokens",
+            "label": "Conversation Cache Min Tokens",
+            "description": "Parks only conversations of at least this many tokens. 0 parks every one. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--conversation-idle-seconds",
+            "label": "Conversation Idle (seconds)",
+            "description": "An idle conversation leaves VRAM after this many seconds without a turn. 0 is off. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--conversation-cache-eviction",
+            "label": "Conversation Eviction",
+            "description": "Which parked conversation leaves the RAM cache first: the least recently used or the least valuable. Default: lru.",
+            "type": "select",
+            "options": [
+              "lru",
+              "value"
+            ],
+            "optionLabels": {
+              "lru": "Least recently used",
+              "value": "Least valuable"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--conversation-cache-disk-mib",
+            "label": "Conversation Disk Cache (MiB)",
+            "description": "Parks conversations on disk, at most this many MiB, and reads them back. 0 is off. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--conversation-cache-dir",
+            "label": "Conversation Disk Folder",
+            "description": "The disk tier's folder; required with a disk budget unless the engine has a default one.",
+            "type": "string",
+            "placeholder": "/path/to/folder"
+          },
+          {
+            "arg": "--conversation-cache-disk-min-tokens",
+            "label": "Disk Tier Min Tokens",
+            "description": "The disk tier stores only conversations of at least this many tokens. Default: -1 (the engine decides).",
+            "type": "number",
+            "min": -1
+          },
+          {
+            "arg": "--conversation-cache-disk-queue-mib",
+            "label": "Disk Write Queue (MiB)",
+            "description": "At most this much RAM for queued conversation writes. Default: 4096.",
+            "type": "number",
+            "min": 0,
+            "default": 4096
+          }
+        ]
+      },
+      {
+        "name": "Sampling",
+        "icon": "Sliders",
+        "commands": [
+          {
+            "arg": "--temperature",
+            "label": "Temperature",
+            "description": "What a request gets when it names none, over the model file's. 0 picks the most probable token.",
+            "type": "number",
+            "min": 0,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 2,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--top-k",
+            "label": "Top-K",
+            "description": "Keep the N most probable tokens, 0 for all. Default: the model file's.",
+            "type": "number",
+            "min": 0,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1000,
+              "step": 1,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--top-p",
+            "label": "Top-P",
+            "description": "Keep the most probable tokens that hold P of the probability, above 0 and at most 1 (1 cuts nothing).",
+            "type": "number",
+            "min": 0,
+            "max": 1,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--min-p",
+            "label": "Min-P",
+            "description": "Drop tokens less than P times as probable as the best, from 0 (cuts nothing) to 1.",
+            "type": "number",
+            "min": 0,
+            "max": 1,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--repetition-penalty",
+            "label": "Repetition Penalty",
+            "description": "Multiplicative penalty on tokens already seen, above 0. 1 is off.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--presence-penalty",
+            "label": "Presence Penalty",
+            "description": "A flat penalty on a token seen in the window.",
+            "type": "number"
+          },
+          {
+            "arg": "--frequency-penalty",
+            "label": "Frequency Penalty",
+            "description": "A penalty that grows with how often a token was seen.",
+            "type": "number"
+          },
+          {
+            "arg": "--penalty-last-n",
+            "label": "Penalty Window",
+            "description": "How far back the penalties look, in tokens, at most 4096.",
+            "type": "number",
+            "min": 0,
+            "max": 4096
+          },
+          {
+            "arg": "--thinking-temperature",
+            "label": "Thinking Temperature",
+            "description": "The temperature inside the thinking block; Temperature applies after it closes.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--seed",
+            "label": "Seed",
+            "description": "The seed of a request that names none, a whole number, which then draws the same for the same prompt. Default: a new one for every request.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--more-samplers",
+            "label": "More Samplers",
+            "description": "On lets a request set tfs, typical, top_a, xtc, dynatemp and smoothing (they need top_k between 1 and 64); off answers such a request with a 400.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            },
+            "emptyLabel": "Engine default"
+          },
+          {
+            "arg": "--tfs",
+            "label": "Tail-Free Cutoff",
+            "description": "Tail-free sampling cutoff, 0 to 1 (0 or 1 is off). Needs More Samplers.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--typical",
+            "label": "Typical Cutoff",
+            "description": "Locally typical sampling cutoff, 0 to 1 (0 or 1 is off). Needs More Samplers.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--top-a",
+            "label": "Top-A",
+            "description": "Keeps p >= top_a * p_max^2, 0 to 1 (0 is off). Needs More Samplers.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--xtc-threshold",
+            "label": "XTC Threshold",
+            "description": "XTC's drop threshold, 0 to 0.5. Needs More Samplers.",
+            "type": "number",
+            "min": 0,
+            "max": 0.5
+          },
+          {
+            "arg": "--xtc-probability",
+            "label": "XTC Probability",
+            "description": "XTC's drop chance, 0 to 1 (0 is off). Needs More Samplers.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--dynatemp-min",
+            "label": "Dynamic Temperature Min",
+            "description": "Dynamic temperature floor (off when equal to the ceiling). Needs More Samplers.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--dynatemp-max",
+            "label": "Dynamic Temperature Max",
+            "description": "Dynamic temperature ceiling. Needs More Samplers.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--dynatemp-exponent",
+            "label": "Dynamic Temperature Exponent",
+            "description": "Dynamic temperature entropy exponent. Needs More Samplers.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--smoothing-factor",
+            "label": "Smoothing Factor",
+            "description": "Smoothing strength (0 is off). Needs More Samplers.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--smoothing-curve",
+            "label": "Smoothing Curve",
+            "description": "Smoothing curve. Needs More Samplers.",
+            "type": "number"
+          },
+          {
+            "arg": "--grammar",
+            "label": "Tool-Call Grammar",
+            "description": "Holds every tool call and JSON response format to a grammar in the engine. Default: on.",
+            "type": "boolean",
+            "offArg": "--no-grammar"
+          },
+          {
+            "arg": "--gbnf-grammar",
+            "label": "GBNF Grammar",
+            "description": "On lets a request hold its text to its own grammar (GBNF text) or JSON schema; off refuses such a request. Default: off.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            },
+            "emptyLabel": "Engine default"
+          },
+          {
+            "arg": "--script-filter",
+            "label": "Script Filter",
+            "description": "Suppresses cross-lingual script leakage (CJK, Hangul, Kana, Cyrillic, Thai, ...): auto decides from the request, ban-cjk and ban-latin ban one script. Default: off.",
+            "type": "select",
+            "options": [
+              "auto",
+              "ban-cjk",
+              "ban-latin",
+              "off"
+            ],
+            "optionLabels": {
+              "auto": "Auto",
+              "ban-cjk": "Ban CJK",
+              "ban-latin": "Ban Latin",
+              "off": "Off"
+            },
+            "emptyLabel": "Engine default"
+          }
+        ]
+      },
+      {
+        "name": "Server",
+        "icon": "Server",
+        "commands": [
+          {
+            "arg": "--reasoning-effort",
+            "label": "Reasoning Effort",
+            "description": "The effort for requests that name none (no effort, thinking switch or budget). Default: the model's chat template decides.",
+            "type": "select",
+            "options": [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "optionLabels": {
+              "none": "None",
+              "low": "Low",
+              "medium": "Medium",
+              "high": "High",
+              "xhigh": "Extra high",
+              "max": "Max"
+            },
+            "emptyLabel": "Automatic"
+          },
+          {
+            "arg": "--reasoning-budget-tokens",
+            "label": "Reasoning Budget (tokens)",
+            "description": "The thinking budget for requests that name none, 0 for none. At the budget the thinking is closed and the answer starts.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--answer-room",
+            "label": "Answer Room",
+            "description": "Output tokens kept for closing the thinking and the answer: auto (a quarter of the cap, at least 512, at most half) or a number of tokens, 0 for none. Default: auto.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--thinking-loop-tokens",
+            "label": "Thinking Loop Guard (tokens)",
+            "description": "Ends the thinking and lets the model answer when it repeats one token this many times in a row inside the thinking. 0 is never. Default: 256.",
+            "type": "number",
+            "min": 0,
+            "default": 256
+          },
+          {
+            "arg": "--thinking-max-codeblocks",
+            "label": "Thinking Code Block Limit",
+            "description": "Ends the thinking once it completes this many fenced code blocks (6 to 8 stops runaway draft-rewrite loops). 0 is off. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--force-call-on-reopen",
+            "label": "Force Tool Call On Reopen",
+            "description": "For models that think in blocks: when tools are offered and the model opens a second thinking block before saying anything or calling a tool, close it and make the call.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--fit-max-tokens",
+            "label": "Fit Max Tokens",
+            "description": "Clamps max_tokens to the remaining context instead of rejecting the request with a 400.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--cors-origin",
+            "label": "CORS Origins",
+            "description": "Web page origins allowed to use /v1/*.",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "https://example.com"
+          },
+          {
+            "arg": "--allowed-host",
+            "label": "Allowed Hosts",
+            "description": "Host names the server also answers to; * turns the check off.",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "example.com"
+          },
+          {
+            "arg": "--session-headers",
+            "label": "Session Headers",
+            "description": "Comma-separated HTTP header names prepended to the session-id lookup order.",
+            "type": "string",
+            "placeholder": "x-session-id"
+          },
+          {
+            "arg": "--max-payload-mib",
+            "label": "Max Request Size (MiB)",
+            "description": "The largest request body the server reads; a bigger one gets a 413. Default: 256.",
+            "type": "number",
+            "min": 1,
+            "default": 256
+          },
+          {
+            "arg": "--image-url-host",
+            "label": "Image URL Hosts",
+            "description": "Lets requests from other machines name http(s) image URLs on exactly this host (without a port, 80 and 443).",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "images.example.com"
+          },
+          {
+            "arg": "--image-dir",
+            "label": "Image Folders",
+            "description": "Lets requests from other machines name image files under this folder. Requests from this machine need none.",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "/path/to/images"
+          },
+          {
+            "arg": "--image-remote-only",
+            "label": "Treat Local Requests As Remote",
+            "description": "Gives requests from this machine only data: URLs and what the image hosts and folders allow, for a server behind a proxy.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--lazy",
+            "label": "Lazy Load",
+            "description": "Starts the API unloaded and loads the model on the first request. The Template reads it as running while it is not loaded yet.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--idle-unload",
+            "label": "Idle Unload (seconds)",
+            "description": "Unloads the model after this many seconds without requests; the next request loads it again.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--idle-sleep",
+            "label": "Idle Sleep (seconds)",
+            "description": "Puts the model to sleep after this many seconds without requests: its VRAM is freed; its RAM copy, conversations and learned expert placement stay.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--max-queue",
+            "label": "Max Queue",
+            "description": "The most requests waiting for their turn; one more gets a 429. 0 is no limit. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          },
+          {
+            "arg": "--queue-timeout",
+            "label": "Queue Timeout (seconds)",
+            "description": "The longest a request waits for its turn before a 503. 0 is no limit. Default: 0.",
+            "type": "number",
+            "min": 0,
+            "default": 0
+          }
+        ]
+      },
+      {
+        "name": "Logging",
+        "icon": "Wrench",
+        "commands": [
+          {
+            "arg": "--debug",
+            "label": "Debug Log",
+            "description": "Logs one line per request, the raw model text after each reply, and the engine's decode-gap warnings.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--request-lines",
+            "label": "Request Lines",
+            "description": "Echoes the engine's per-request summary on stdout.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--gap-warnings",
+            "label": "Gap Warnings (ms)",
+            "description": "A warning line per decode gap over N ms (50 when empty), with its cause; all removes the per-slot limit.",
+            "type": "string",
+            "format": "equals",
+            "placeholder": "50"
+          },
+          {
+            "arg": "--trace-ring",
+            "label": "Trace Ring (seconds)",
+            "description": "A flight recorder of the last seconds (at most 60) of trace events, dumped on a decode gap.",
+            "type": "string",
+            "format": "equals",
+            "placeholder": "30"
+          },
+          {
+            "arg": "--trace-gap-ms",
+            "label": "Trace Gap (ms)",
+            "description": "A decode gap of this many ms or more dumps the flight recorder.",
+            "type": "string",
+            "format": "equals",
+            "placeholder": "500"
+          },
+          {
+            "arg": "--trace-dir",
+            "label": "Trace Folder",
+            "description": "Where the trace dumps go. Default: basalt-traces.",
+            "type": "string",
+            "placeholder": "/path/to/folder"
+          },
+          {
+            "arg": "--profile",
+            "label": "Stage Profile",
+            "description": "Logs GPU stage times of the decode windows.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--draft-log",
+            "label": "Draft Log File",
+            "description": "Writes one line per decode window for draft-policy study.",
+            "type": "string",
+            "placeholder": "/path/to/log"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "ctx-size",
+        "kind": "context",
+        "section": "Context Window",
+        "arg": "--max-context",
+        "ladder": "--ctx-2x",
+        "common": true
+      },
+      {
+        "id": "spec",
+        "kind": "speculation",
+        "section": "Model",
+        "label": "Drafter",
+        "offLabel": "Automatic",
+        "when": "model.arch == null || model.arch == 'qwen4exp'",
+        "offDescription": "The pack's drafter decides: dmtp where the pack has the section and the setup allows it, else dflash2.",
+        "methods": [
+          {
+            "id": "mtp",
+            "label": "MTP",
+            "description": "The pack's multi-token-prediction block drafts the tokens.",
+            "args": {
+              "--drafter": "mtp"
+            }
+          },
+          {
+            "id": "dflash2",
+            "label": "DFlash 2",
+            "description": "The plain block drafter.",
+            "args": {
+              "--drafter": "dflash2"
+            }
+          },
+          {
+            "id": "dmtp",
+            "label": "DMTP",
+            "description": "The MTP's first token plus a DFlash 2 block behind it.",
+            "args": {
+              "--drafter": "dmtp"
+            }
+          }
+        ],
+        "common": true
+      },
+      {
+        "id": "sampling-presets",
+        "kind": "sampling",
+        "section": "Sampling",
+        "map": {
+          "temperature": "--temperature",
+          "topP": "--top-p",
+          "topK": "--top-k",
+          "minP": "--min-p",
+          "repeatPenalty": "--repetition-penalty",
+          "presencePenalty": "--presence-penalty"
+        },
+        "common": true
+      },
+      {
+        "id": "reasoning",
+        "kind": "reasoning",
+        "section": "Server",
+        "label": "Reasoning Budget",
+        "arg": "--reasoning-budget-tokens",
+        "start": 8192,
+        "top": 65536
+      }
+    ],
+    "presets": [
+      {
+        "id": "auto",
+        "name": "FULL AUTO",
+        "role": "auto",
+        "mode": "replace",
+        "description": "Leave everything to Basalt: its own 8192-token context, and the cache, GPU placement and drafter that its own checks pick for the model.",
+        "keep": [
+          "category:Sampling",
+          "category:Server",
+          "category:Logging"
+        ],
+        "args": {}
+      },
+      {
+        "id": "quick",
+        "name": "Quick",
+        "role": "quick",
+        "description": "The context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts, both settable; 0 leaves it to the engine) and the int8 KV cache for a Qwen4 model; the engine places the rest.",
+        "args": {
+          "--max-context": {
+            "expr": "coalesce(arg('--max-context'), overrides.defaultContext == 0 ? null : min(coalesce(model.contextLength, coalesce(overrides.defaultContext, 32768)), coalesce(overrides.defaultContext, 32768)))"
+          },
+          "--kv": {
+            "expr": "model.arch == 'qwen4exp' ? 'int8' : null"
+          }
+        }
+      }
+    ],
+    "rules": [
+      {
+        "id": "architecture",
+        "when": "model.arch != null && model.arch != 'qwen4exp' && model.arch != 'deepseek41' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'hy_v4_flash' && model.arch != 'inkling2' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'glm5-next'",
+        "then": [
+          {
+            "warn": "Basalt runs these architectures: qwen4exp, deepseek41, qwen35, qwen35moe, hy_v4_flash, inkling2, ernie55, gemma4, glm5-next. This model is ${model.arch}, and the load will be refused.",
+            "tone": "danger"
+          }
+        ]
+      },
+      {
+        "id": "models-qwen4exp",
+        "when": "model.arch != null && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--adapt-decay",
+              "--adapt-every",
+              "--adapt-swaps",
+              "--drafter",
+              "--mmap-experts",
+              "--mtp-max-t",
+              "--mtp-window",
+              "--peer-adapt-swaps",
+              "--peer-exclusive",
+              "--ple-inflight",
+              "--ple-row-cache",
+              "--prefill",
+              "--prefill-cpu-share",
+              "--profile",
+              "--prompt-cache-every",
+              "--relaxed-drafting",
+              "--resident-experts",
+              "--short-read"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-deepseek41-ernie55",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55'",
+        "then": [
+          {
+            "hide": [
+              "--draft-experts"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-inkling2-qwen4exp",
+        "when": "model.arch != null && model.arch != 'inkling2' && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--draft-vocab"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-4",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'hy_v4_flash' && model.arch != 'inkling2' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--kv",
+              "--suffix-draft"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-5",
+        "when": "model.arch != null && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--kv-resident",
+              "--rope-freq-base",
+              "--rope-freq-scale",
+              "--rope-scale",
+              "--rope-scaling",
+              "--yarn-attn-factor",
+              "--yarn-beta-fast",
+              "--yarn-beta-slow",
+              "--yarn-ext-factor",
+              "--yarn-orig-ctx"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-6",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'hy_v4_flash' && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--ple-io"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "models-7",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'hy_v4_flash' && model.arch != 'qwen4exp'",
+        "then": [
+          {
+            "hide": [
+              "--route-prior",
+              "--route-tail-skip"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "single-slot",
+        "when": "model.arch == 'ernie55' || model.arch == 'glm5-next'",
+        "then": [
+          {
+            "hide": [
+              "--max-running"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": {
+    "global": {
+      "parallel": "--max-running"
+    }
+  }
+}

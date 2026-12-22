@@ -64,3 +64,6 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Written before every build by scripts/write-build-info.js
+resources/build-info.json

@@ -4,6 +4,7 @@ import { Play, Square, Settings, ChevronDown, Globe, AlertCircle, Gauge, Loader2
 import type { CardState, CheckpointMode } from '../../../shared/types'
 import { applyMmprojOffloadFlag } from '../../../shared/mmprojOffload'
 import { modelEntryHasPath } from '../../../shared/ggufShards'
+import { findSameNamedModels } from '../../../shared/modelReconnect'
 import CmdParamsEditor from './CmdParamsEditor'
 import EngineParamsEditor from './EngineParamsEditor'
 import CardParamsEditor from './CardParamsEditor'
@@ -106,6 +107,8 @@ export default function ModelCard({ card, selected, cut }: Props) {
   useEffect(() => { if (layoutEditing && !isExpanded) cancelLayoutEdit() }, [layoutEditing, isExpanded, cancelLayoutEdit])
   const templateModelPath = card.template.modelPath
   const modelExists = !templateModelPath || models.some(g => g.models.some(m => modelEntryHasPath(m, templateModelPath)))
+  // Several detected models with the missing file's name: none is picked for it.
+  const nameConflict = !modelExists && templateModelPath ? findSameNamedModels(templateModelPath, models) : []
   async function handleRunToggle() {
     if (isRunning) {
       // Enter 'stopping' state: disables the Start button + shows a spinner while
@@ -119,7 +122,7 @@ export default function ModelCard({ card, selected, cut }: Props) {
     }
     if (cardEngine !== 'llama.cpp') {
       if (engineDef(cardEngine).missing) {
-        alert(`The engine card "${cardEngine}" is not loaded. Add it in Settings > Engine Cards, or edit the Template to pick another engine.`)
+        alert(`The engine card "${cardEngine}" is not loaded. Add it in Settings > Engines > Engine Cards, or edit the Template to pick another engine.`)
         return
       }
       const build = resolveEngineBackend(cardEngine, { backendKey: card.template.backendKey }, backends, activeBackend, useStore.getState().engineGlobals)
@@ -399,7 +402,16 @@ export default function ModelCard({ card, selected, cut }: Props) {
         {!modelExists && card.template.modelPath && (
           <div className="hub-error" style={{ margin: '0 18px 12px', fontSize: 12 }}>
             <AlertCircle size={14} />
-            <span>Model file not found at <code style={{ background: 'transparent', wordBreak: 'break-all' }}>{card.template.modelPath}</code>. Move the file back, re-download it, or edit the template.</span>
+            {nameConflict.length > 1 ? (
+              <span>
+                Model file not found at <code style={{ background: 'transparent', wordBreak: 'break-all' }}>{card.template.modelPath}</code>, and {nameConflict.length} detected models have that file name, so none was picked. Choose one by editing the template:
+                {nameConflict.map(c => (
+                  <code key={c.path} style={{ display: 'block', background: 'transparent', wordBreak: 'break-all' }}>{c.path}</code>
+                ))}
+              </span>
+            ) : (
+              <span>Model file not found at <code style={{ background: 'transparent', wordBreak: 'break-all' }}>{card.template.modelPath}</code>. Move the file back, re-download it, or edit the template.</span>
+            )}
           </div>
         )}
         {}

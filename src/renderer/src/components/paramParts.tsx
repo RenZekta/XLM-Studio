@@ -1,5 +1,5 @@
 import React from 'react'
-import { FolderOpen, Plus, X } from 'lucide-react'
+import { FolderOpen, Plus, RotateCcw, Search, X } from 'lucide-react'
 import HybridSlider from './HybridSlider'
 import SegmentedToggle from './SegmentedToggle'
 import SelectMenu from './SelectMenu'
@@ -24,9 +24,27 @@ export function Banner({ tone = 'info', icon, children }: { tone?: CardTone; ico
   )
 }
 
-export function ParamRow({ label, description, arg, note, children }: { label: string; description?: string; arg?: string; note?: React.ReactNode; children: React.ReactNode }) {
+// The search box above a parameter list; it is dimmed while Edit Layout is on.
+export function ParamSearchBox({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   return (
-    <div className="cmd-row">
+    <div className="params-search-box" style={disabled ? { opacity: 0.55, pointerEvents: 'none' } : undefined}>
+      <Search size={16} style={{ color: 'var(--text-muted)' }} />
+      <input type="text" className="form-input" placeholder="Search parameters..." value={value} onChange={e => onChange(e.target.value)} disabled={disabled} />
+    </div>
+  )
+}
+
+// A row of the editors. `changed` marks a value that differs from the preset's, with `onReset` to put it back;
+// `hybrid` is the tall row of the context slider, `full` the row whose text area takes the whole width. `between`
+// is a note placed under the value field and `after` what follows the reset button (the text area).
+export function ParamRow({ label, description, arg, note, changed, hybrid, full, onReset, resetDisabled, resetTitle, between, after, children }: {
+  label: string; description?: string; arg?: string; note?: React.ReactNode
+  changed?: boolean; hybrid?: boolean; full?: boolean; onReset?: () => void; resetDisabled?: boolean; resetTitle?: string
+  between?: React.ReactNode; after?: React.ReactNode; children: React.ReactNode
+}) {
+  return (
+    <div className={`cmd-row${changed ? ' changed-param' : ''}${full ? ' cmd-row-full' : ''}${hybrid ? ' cmd-row-hybrid' : ''}`}>
+      {changed && <div className="changed-indicator" />}
       <div className="cmd-label-group">
         <div className="cmd-label tooltip-wrap">
           {label}
@@ -36,6 +54,13 @@ export function ParamRow({ label, description, arg, note, children }: { label: s
         {note ? <div className="cmd-arg" style={{ color: 'var(--warning)' }}>{note}</div> : null}
       </div>
       <div className="cmd-input-group">{children}</div>
+      {between}
+      {onReset && (
+        <button type="button" className="cmd-reset-btn" onClick={onReset} disabled={resetDisabled} title={resetTitle ?? "Reset to this preset's value"}>
+          <RotateCcw size={12} />
+        </button>
+      )}
+      {after}
     </div>
   )
 }
@@ -93,7 +118,8 @@ function SliderControl({ cmd, view, value, onChange, disabled }: ControlProps) {
       defaultVal={typeof view.default === 'number' ? view.default : undefined}
       useSpacedFormat={max >= 10000} use2xIncrements={ladder} ladderSteps={ladder ? CONTEXT_POWER_OF_TWO_STEPS : undefined}
       placeholder={cmd.placeholder} disabled={disabled}
-      onChange={v => onChange(v === '' ? null : Number(v))}
+      // A text parameter keeps what the slider gives (a number or words such as auto).
+      onChange={v => onChange(v === '' ? null : cmd.type === 'string' ? v : Number(v))}
     />
   )
 }

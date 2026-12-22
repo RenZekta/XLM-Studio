@@ -18,9 +18,12 @@ interface Props {
   disabled?: boolean
   onChange: (value: string) => void
   onImport: () => void
+  // The flags the engine's launch leaves out, and the sentence that says so; llama.cpp's are the defaults.
+  reserved?: ReadonlySet<string>
+  reservedNote?: string
 }
 
-export default function CustomArgsEditor({ value, schema, disabled, onChange, onImport }: Props) {
+export default function CustomArgsEditor({ value, schema, disabled, onChange, onImport, reserved, reservedNote }: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLDivElement>(null)
   // Height the component last set itself; a different measured height means
@@ -28,7 +31,7 @@ export default function CustomArgsEditor({ value, schema, disabled, onChange, on
   const autoHeightRef = useRef(MIN_HEIGHT)
   const [manualHeight, setManualHeight] = useState<number | null>(null)
 
-  const entries = useMemo(() => classifyCustomArgs(value, schema), [value, schema])
+  const entries = useMemo(() => classifyCustomArgs(value, schema, reserved), [value, schema, reserved])
   const supportedCount = entries.filter(e => e.kind === 'supported').length
   const reservedCount = entries.filter(e => e.kind === 'reserved').length
 
@@ -100,7 +103,7 @@ export default function CustomArgsEditor({ value, schema, disabled, onChange, on
         {supportedCount > 0
           ? 'Highlighted flags have their own controls above. They stay in the command as typed until imported.'
           : 'Anything typed here is appended to the command after the parameters above.'}
-        {reservedCount > 0 && ' Flags marked in orange (-m, --model, --port) are set by the Template itself and left out of the command.'}
+        {reservedCount > 0 && (reservedNote ?? ' Flags marked in orange (-m, --model, --port) are set by the Template itself and left out of the command.')}
       </div>
     </div>
   )

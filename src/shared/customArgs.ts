@@ -1,29 +1,12 @@
 import type { CommandsSchema } from './types'
 import { normalizeImportedArgs } from './importCommand'
 import { MMPROJ_OFFLOAD_MODE_KEY } from './mmprojOffload'
+import { CUSTOM_ARGS_KEY, RESERVED_FLAGS, parseCustomArgs, customArgsLaunchTokens, type CustomArgEntry } from './customArgsParse'
 
-// Template-level free text holding flags the parameter schema does not list.
-// The key starts with `__`, so every launch path already skips it as an
-// internal key; the words in it are appended to the command separately.
-export const CUSTOM_ARGS_KEY = '__customArgs'
-
-// Flags the Template sets from its own fields (model file, port). Typing them
-// here would fight those fields, so they are left out of the launch command.
-const RESERVED_FLAGS = new Set(['-m', '--model', '--port'])
+export { CUSTOM_ARGS_KEY, parseCustomArgs, customArgsLaunchTokens }
+export type { CustomArgEntry }
 
 export type CustomArgValue = string | number | boolean
-
-export interface CustomArgEntry {
-  flag: string
-  // Words after the flag, quotes removed. Empty for a switch.
-  values: string[]
-  // Character range of the whole entry in the source text, end exclusive.
-  start: number
-  end: number
-  // Position of the flag word itself, for highlighting.
-  flagStart: number
-  flagEnd: number
-}
 
 export type CustomArgKind = 'custom' | 'supported' | 'reserved'
 
@@ -31,44 +14,6 @@ export interface ClassifiedEntry extends CustomArgEntry {
   kind: CustomArgKind
   // Key the editor stores the value under (short flags and aliases resolved).
   key?: string
-}
-
-const unquote = (v: string) => v.replace(/^(["'])(.*)\1$/, '$2')
-
-// A flag is a dash and a letter. A bare number such as -1 is a value.
-const isFlagWord = (w: string) => /^--?[A-Za-z]/.test(w)
-
-// Splits free text into flag entries. A flag takes every word up to the next
-// flag, so multi-value flags (--lora-scaled FILE SCALE) stay in one entry.
-// `--flag=value` is read as two words and line continuations are dropped.
-export function parseCustomArgs(text: string): CustomArgEntry[] {
-  const entries: CustomArgEntry[] = []
-  const re = /(?:[^\s"']+|"[^"]*"|'[^']*')+/g
-  let current: CustomArgEntry | null = null
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
-    let word = m[0]
-    const wordStart = m.index
-    if (word === '\\' || word === '^') continue
-    let inlineValue: string | undefined
-    if (word.startsWith('--')) {
-      const eq = word.indexOf('=')
-      if (eq > 2) { inlineValue = word.slice(eq + 1); word = word.slice(0, eq) }
-    }
-    if (isFlagWord(word)) {
-      current = { flag: word, values: [], start: wordStart, end: wordStart + word.length, flagStart: wordStart, flagEnd: wordStart + word.length }
-      if (inlineValue !== undefined) { current.values.push(unquote(inlineValue)); current.end = wordStart + m[0].length }
-      entries.push(current)
-    } else if (current) {
-      current.values.push(unquote(word))
-      current.end = wordStart + word.length
-    } else {
-      // Words before the first flag are passed on as typed.
-      current = { flag: '', values: [unquote(word)], start: wordStart, end: wordStart + word.length, flagStart: wordStart, flagEnd: wordStart }
-      entries.push(current)
-    }
-  }
-  return entries
 }
 
 function schemaLookup(schema: CommandsSchema | null | undefined) {
@@ -79,29 +24,15 @@ function schemaLookup(schema: CommandsSchema | null | undefined) {
 
 // Marks each entry as a flag the editor has a control for ('supported'), one
 // the Template sets itself ('reserved'), or a plain custom flag.
-export function classifyCustomArgs(text: string, schema: CommandsSchema | null | undefined): ClassifiedEntry[] {
+export function classifyCustomArgs(text: string, schema: CommandsSchema | null | undefined, reserved: ReadonlySet<string> = RESERVED_FLAGS): ClassifiedEntry[] {
   const known = schemaLookup(schema)
   return parseCustomArgs(text).map(e => {
     if (!e.flag) return { ...e, kind: 'custom' as const }
-    if (RESERVED_FLAGS.has(e.flag)) return { ...e, kind: 'reserved' as const }
+    if (reserved.has(e.flag)) return { ...e, kind: 'reserved' as const }
     const key = Object.keys(normalizeImportedArgs({ [e.flag]: true }, schema))[0]
     if (key === MMPROJ_OFFLOAD_MODE_KEY || known.has(key)) return { ...e, kind: 'supported' as const, key }
     return { ...e, kind: 'custom' as const }
   })
-}
-
-// The words appended to the launch command: every typed flag except the
-// reserved ones. Flags the controls also manage pass through too; being last
-// on the command line, the typed value is the one llama-server keeps.
-export function customArgsLaunchTokens(text: unknown): string[] {
-  if (typeof text !== 'string' || !text.trim()) return []
-  const out: string[] = []
-  for (const e of parseCustomArgs(text)) {
-    if (RESERVED_FLAGS.has(e.flag)) continue
-    if (e.flag) out.push(e.flag)
-    out.push(...e.values)
-  }
-  return out
 }
 
 const TEXT_ONLY = (cmdType: string | undefined) => cmdType === 'string' || cmdType === 'select' || cmdType === 'text'
@@ -162,9 +93,10 @@ export function importSupportedArgs(
   text: string,
   args: Record<string, any>,
   schema: CommandsSchema | null | undefined,
-  overwrite: boolean
+  overwrite: boolean,
+  reserved: ReadonlySet<string> = RESERVED_FLAGS
 ): ImportSupportedResult {
-  const supported = classifyCustomArgs(text, schema).filter(e => e.kind === 'supported')
+  const supported = classifyCustomArgs(text, schema, reserved).filter(e => e.kind === 'supported')
   const next = { ...args }
   const imported: string[] = []
   const kept: string[] = []

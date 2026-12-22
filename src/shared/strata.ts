@@ -3,6 +3,9 @@
 // memory estimator. Constants marked "mirrors setup.py" duplicate Strata's own
 // numbers; scripts/strata-verify.js compares them with a cloned Strata.
 
+import { modelNameOfPath } from './ggufShards'
+import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from './customArgsParse'
+
 // ---------------------------------------------------------------------------
 // Model validation
 // ---------------------------------------------------------------------------
@@ -24,6 +27,8 @@ export interface StrataFingerprint {
   tensors: number
   bytes: number
   expertBytes: Record<string, number>
+  // The per-layer embedding table (Qwen4's PLE, held in RAM); 0 for a model without one.
+  pleBytes?: number
 }
 
 export interface StrataVerdict {
@@ -72,12 +77,14 @@ export interface StrataTensor { name: string; type: string; bytes: number }
 
 export function summarizeStrataTensors(arch: string | null, tensors: StrataTensor[]): StrataFingerprint {
   let bytes = 0
+  let pleBytes = 0
   const expertBytes: Record<string, number> = {}
   for (const t of tensors) {
     bytes += t.bytes
     if (isRoutedExpert(t.name)) expertBytes[t.type] = (expertBytes[t.type] ?? 0) + t.bytes
+    else if (/per_layer_token_embd/.test(t.name)) pleBytes += t.bytes
   }
-  return { arch, tensors: tensors.length, bytes, expertBytes }
+  return { arch, tensors: tensors.length, bytes, expertBytes, pleBytes }
 }
 
 // What a model file weighs, split the way Strata's planners split it: the
@@ -92,11 +99,13 @@ export interface StrataWeights {
   // Routed-expert bytes per GGML type: a backend that converts experts at load
   // sizes them by type.
   expertByType?: Record<string, number>
+  // The per-layer embedding table inside denseBytes (Qwen4's PLE, held in RAM).
+  pleBytes?: number
 }
 
 export function strataWeightsFromFingerprint(fp: StrataFingerprint): StrataWeights {
   const expertBytes = Object.values(fp.expertBytes).reduce((a, b) => a + b, 0)
-  return { source: 'gguf', arch: fp.arch, denseBytes: Math.max(0, fp.bytes - expertBytes), expertBytes, expertByType: { ...fp.expertBytes } }
+  return { source: 'gguf', arch: fp.arch, denseBytes: Math.max(0, fp.bytes - expertBytes), expertBytes, expertByType: { ...fp.expertBytes }, pleBytes: fp.pleBytes ?? 0 }
 }
 
 function sameBytes(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -156,6 +165,34 @@ export function strataVerdict(fp: StrataFingerprint, table: StrataTable): Strata
 export const STRATA_NO_TABLE: StrataVerdict = {
   kind: 'unverified',
   detail: 'This engine ships no file table to compare with, so it checks the file itself when it starts.'
+}
+
+// The verdict for a file whose architecture the engine's file table does not list, from its
+// name: a model-specific family names its files "<family>-<variant>[-shard].gguf"
+// (Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf), so the family and variant are what the
+// engine's own catalog lists. Null when the name matches none of them.
+export function strataVerdictByName(fileName: string, families: Record<string, string[]>): StrataVerdict | null {
+  const name = fileName.replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '').toLowerCase()
+  let best: { family: string; model: string } | null = null
+  for (const [family, models] of Object.entries(families)) {
+    const prefix = family.toLowerCase() + '-'
+    if (!name.startsWith(prefix)) continue
+    const rest = name.slice(prefix.length)
+    for (const model of models) {
+      if (rest === model.toLowerCase() && (!best || model.length > best.model.length)) best = { family, model }
+    }
+  }
+  return best ? { kind: 'known', family: best.family, model: best.model, detail: `Named like a file the engine installs: ${best.family} / ${best.model}.` } : null
+}
+
+// The file table only knows the files setup installs for the architectures it was made from, and a
+// model-specific family can share an architecture name with them (Qwen4-35B-A3B and the older models both
+// say qwen4exp), so the table alone answers 'untested', 'layout' or even 'no' for a file the engine installs
+// under its own name. A name that matches a variant of one of the engine's families is the better answer
+// for everything except an exact match of the table.
+export function strataVerdictWithName(verdict: StrataVerdict, fileName: string, families: Record<string, string[]>): StrataVerdict {
+  if (verdict.kind === 'known') return verdict
+  return strataVerdictByName(fileName, families) ?? verdict
 }
 
 // Best answer first: what the model list and the engine suggestion show when
@@ -239,18 +276,6 @@ export const STRATA_CONTEXTS = [8192, 32768, 65536, 131072, 204800, 262144, 3932
 // The model's trained context. Past it setup scales RoPE with yarn.
 export const STRATA_NATIVE_CONTEXT = 262144
 
-// Flags shown in the editor's Common view; everything else is Full only.
-export const STRATA_COMMON_FLAGS = new Set([
-  '--vision', '--context', '--kv', '--kv-streaming', '--rope-scaling', '--rope-scale', '--parallel', '--low-ram'
-])
-
-// Categories shown whole in the Common view.
-export const STRATA_COMMON_CATEGORIES = new Set(['Speculative Decoding'])
-
-export function strataIsCommon(flag: string, category: string): boolean {
-  return STRATA_COMMON_FLAGS.has(flag) || STRATA_COMMON_CATEGORIES.has(category)
-}
-
 export interface StrataDefaultsInput {
   variant?: string | null
   family?: string | null
@@ -261,6 +286,9 @@ export interface StrataDefaultsInput {
   // The context to derive the RoPE defaults from (the chosen one, else the
   // recommendation).
   context?: number | null
+  // The model's trained context (GGUF metadata): RoPE scaling starts beyond it, as on llama.cpp.
+  // setup's 262144 when the file does not say.
+  nativeContext?: number | null
   vision?: string | null
 }
 
@@ -322,7 +350,8 @@ export function strataResidentBudgetGib(variant: string, ramGb: number, kvRamGb 
 // Flags with no fixed default (GPU choice, split, API key) are left out.
 export function strataDefaults(i: StrataDefaultsInput): Record<string, string | number> {
   const context = i.context && i.context > 0 ? i.context : strataRecommendedContext(i)
-  const beyond = context > STRATA_NATIVE_CONTEXT
+  const native = i.nativeContext && i.nativeContext > 0 ? i.nativeContext : STRATA_NATIVE_CONTEXT
+  const beyond = context > native
   const out: Record<string, string | number> = {
     // No '--vision': Automatic is the empty choice, and sends nothing.
     '--vision-tokens': i.vision === 'cpu' ? 300 : 1024,
@@ -330,7 +359,7 @@ export function strataDefaults(i: StrataDefaultsInput): Record<string, string | 
     '--kv': 'int8',
     '--kv-streaming': 'auto',
     '--rope-scaling': beyond ? 'yarn' : 'none',
-    '--rope-scale': beyond ? Math.round(context / STRATA_NATIVE_CONTEXT * 100) / 100 : 1,
+    '--rope-scale': beyond ? Math.round(context / native * 100) / 100 : 1,
     '--backend': 'cuda',
     '--vram-reserve-mib': STRATA_DEFAULT_RESERVE_MIB,
     '--parallel': 1,
@@ -375,7 +404,7 @@ export const STRATA_DFLASH2_FAMILIES = ['qwen', 'gyro', 'unsloth']
 // draft vocabulary, no resident budget and no Flash-Next KV or RoPE settings.
 export const STRATA_SHAPE_FAMILIES: Record<string, { title: string; drafter: string; drafterLabel: string; context: number }> = {
   'hy4-flash': { title: 'Hy4-Flash', drafter: 'dfly2', drafterLabel: 'DFly2', context: 131072 },
-  'inkling-2-mini': { title: 'Inkling-2-Mini', drafter: 'dflash2', drafterLabel: 'DFlash2', context: 32768 }
+  'inkling-2-mini': { title: 'Inkling-2-Mini', drafter: 'dflash2', drafterLabel: 'DFlash2', context: 131072 }
 }
 
 // setup.py FAMILIES: the families that run the Flash-Next memory model, whose
@@ -449,8 +478,24 @@ export const STRATA_OWN_FLAGS = new Set(['--family', '--model', '--host', '--api
 // (jsonl replaces the log lines the Logs view and the ready check read).
 export const STRATA_ACTION_FLAGS = new Set([
   '--setup', '--no-start', '--check', '--update', '--rollback-engine', '--inspect', '--prepare-pack',
-  '--browser', '--move-data', '--set-default-data-dir', '--output'
+  '--browser', '--move-data', '--set-default-data-dir', '--output',
+  // Saves the Download source setting and stops; the model-file roles are found by `strata scan`.
+  '--set-source', '--gguf-file',
+  // Remakes the draft layer of an installed Qwen4 build; Strata's launcher runs it before a start when needed.
+  '--refresh-draft-layer'
 ])
+
+// Flags typed into the Template's Custom Arguments that are left out of the command: the ones the builder
+// writes itself, the actions and the custom build name.
+export const STRATA_CUSTOM_RESERVED = new Set([...STRATA_OWN_FLAGS, ...STRATA_ACTION_FLAGS, '--custom-label'])
+
+// The flags the Custom Arguments box marks as set by the app. A flag the Template has a control for (family, variant,
+// host, API key, build name) is not among them, so the box can move it into that control; until then the launch
+// leaves it out, because the builder writes its own.
+export function strataReservedFor(schema: { categories: Array<{ commands: Array<{ arg: string }> }> } | null | undefined): Set<string> {
+  const listed = new Set((schema?.categories ?? []).flatMap(cat => cat.commands.map(c => c.arg)))
+  return new Set([...STRATA_CUSTOM_RESERVED].filter(flag => !listed.has(flag)))
+}
 
 // Settings setup keeps from an earlier run of the same model when a flag is
 // left out, so a template that leaves one on Auto must send its default to
@@ -482,8 +527,7 @@ export function strataGgufDir(modelPath: string): string {
 
 // The name of a custom build when the Template gives none: the file's, without its extension or shard suffix.
 export function strataCustomLabelOf(modelPath: string): string {
-  const base = modelPath.slice(Math.max(modelPath.lastIndexOf('/'), modelPath.lastIndexOf('\\')) + 1)
-  return base.replace(/\.[^.]*$/, '').replace(/-\d{5}-of-\d{5}$/i, '') || 'custom'
+  return modelNameOfPath(modelPath) || 'custom'
 }
 
 // What setup's --gguf-dir and --custom-label get for a model file. A file the engine installs under its
@@ -540,6 +584,8 @@ export function buildStrataArgv(input: StrataLaunchInput): { argv: string[] } | 
       if (!sent.has(flag)) argv.push(flag, def)
     }
   }
+  // Last, so a typed value is the one setup keeps.
+  argv.push(...customArgsLaunchTokens(input.args[CUSTOM_ARGS_KEY], STRATA_CUSTOM_RESERVED))
   return { argv }
 }
 
@@ -553,9 +599,14 @@ export function buildStrataArgv(input: StrataLaunchInput): { argv: string[] } | 
 // picks the reader itself, with the encoder on the CPU, instead of Quick taking
 // the GPU reader ("yes") for every model that has a projector.
 // Hy4-Flash and Inkling-2-Mini have no int8 KV cache, so with their family known it is context only.
-export function buildStrataQuickBaseline(opts: { contextLength?: number | null; family?: string | null }): Record<string, string | number | boolean | null> {
-  const ctx = opts.contextLength && opts.contextLength > 0 ? Math.min(opts.contextLength, 32768) : 32768
-  return shapeOf(opts.family) ? { '--context': ctx } : { '--context': ctx, '--kv': 'int8' }
+// `context` is the memory-aware default (strataMemory.strataQuickContext) where the caller can
+// tell it; otherwise the context is the model's own capped at 32768.
+export function buildStrataQuickBaseline(opts: { contextLength?: number | null; family?: string | null; context?: number | null; defaultContext?: number | null }): Record<string, string | number | boolean | null> {
+  // `defaultContext` is Overrides > Default Context (0: no context); without it the flat rule below applies.
+  const flat = typeof opts.defaultContext === 'number' ? opts.defaultContext : opts.contextLength && opts.contextLength > 0 ? Math.min(opts.contextLength, 32768) : 32768
+  const ctx = opts.context && opts.context > 0 ? opts.context : flat
+  const base: Record<string, string | number | boolean | null> = ctx > 0 ? { '--context': ctx } : {}
+  return shapeOf(opts.family) ? base : { ...base, '--kv': 'int8' }
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +642,14 @@ export function strataLaunchWarnings(
     }
   } else if (fam && (kv === 'fp8' || kv === 'k8v8')) {
     out.push('KV Cache Precision fp8 and k8v8 are for Inkling-2-Mini; other families do not use them.')
+  }
+  // Flags setup documents for one family only.
+  if (fam) {
+    const qwen4Only = ['--effort', '--loop', '--ple', '--prepared-beside-files'].filter(set)
+    if (qwen4Only.length && fam !== 'qwen4-35b-a3b') out.push('Thinking Effort, Loop, PLE Table and Prepared Files Beside Model are for Qwen4-35B-A3B; other families ignore them.')
+    const lingOnly = ['--tier', '--vram-budget-gib', '--ram-budget-gib', '--expert-skip', '--turbo-ssd', '--cpu-coexec'].filter(set)
+    if (lingOnly.length && fam !== 'ling-3.2-air') out.push('Expert Tier, the memory budgets, Expert Skip, Turbo SSD and CPU Expert Threads are for Ling-3.2-Air; other families ignore them.')
+    if (set('--thinking') && fam !== 'qwen4-35b-a3b' && fam !== 'ling-3.2-air') out.push('Thinking is for Ling-3.2-Air and Qwen4-35B-A3B; other families ignore it.')
   }
   // setup.py rejects --gpu-roles together with --gpu or --gpus.
   if (set('--gpu-roles') && (set('--gpus') || set('--gpu'))) {
@@ -651,7 +710,7 @@ export interface StrataMemoryInput {
   ramTotalGb?: number
 }
 
-export type StrataMemoryKind = 'flash-next' | 'hy4-flash' | 'inkling-2-mini'
+export type StrataMemoryKind = 'flash-next' | 'hy4-flash' | 'inkling-2-mini' | 'qwen4'
 
 export interface StrataMemoryEstimate {
   kind: StrataMemoryKind
@@ -681,6 +740,14 @@ export interface StrataMemoryEstimate {
   expertRamGb?: number
   nearResidentGb?: number
   startable?: boolean
+  // Qwen4 only (GiB, as setup's planner counts): the video memory the model needs,
+  // the PLE table in RAM, and where the plan puts the model.
+  vramNeedGib?: number
+  pleGib?: number
+  mode?: 'resident' | 'hybrid' | 'unified' | 'drive'
+  // Qwen4 only: the PLE table does not fit RAM beside the rest of the plan, so it is read from the drive.
+  // It is then left out of ramNeedGb and is no shortage; mode stays what Strata's planner says.
+  pleOnDisk?: boolean
 }
 
 // setup.py low_ram_wanted: RAM is counted in GiB and the experts in GB. An

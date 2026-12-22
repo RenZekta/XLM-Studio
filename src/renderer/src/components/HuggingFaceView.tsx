@@ -170,7 +170,7 @@ export default function HuggingFaceView() {
     () => (selectedModel ? groupHubFiles(files, selectedModel.id.split('/').pop() || selectedModel.id) : []),
     [files, selectedModel?.id]
   )
-  const popularQueries = ['llama', 'mistral', 'phi', 'qwen', 'gemma', 'deepseek', 'falcon']
+  const popularQueries = ['qwen', 'muse', 'mistral', 'inkling', 'deepseek', 'gemma']
   return (
     <div className="hub-container">
       {}

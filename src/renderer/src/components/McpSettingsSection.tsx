@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react'
 import { Boxes, Loader2, ChevronDown, Wrench } from 'lucide-react'
 import { MCP_TOOL_IDS, type McpSettings, type McpToolId } from '../../../shared/types'
+import { SAFETY_PRESET_LABELS, SAFETY_PRESET_DESCRIPTIONS, applySafetyPreset, detectSafetyPreset, type SafetyPreset } from '../../../shared/mcpSafety'
+import SegmentedToggle from './SegmentedToggle'
 
 const TOOL_LABELS: Record<McpToolId, string> = {
   'template-action': 'template-action — start/stop a Template',
   'info-templates': 'info-templates — list Templates, active state, ports',
   'info-models': 'info-models — list detected model files',
-  'info-backends': 'info-backends — list installed backends',
+  'info-engines': 'info-engines - list installed engines',
   'info-tracked-backends': 'info-tracked-backends — tracked backend update status',
   'list-engine-parameters': 'list-engine-parameters — engine card parameters and presets',
+  'engine-card-guide': 'engine-card-guide - how to write an engine card',
+  'engine-card-check': 'engine-card-check - validate an engine card',
   'template-duplicate': 'template-duplicate — clone a Template',
   'template-create': 'template-create — create a new Template',
   'template-edit': 'template-edit — edit an existing Template',
@@ -19,16 +23,33 @@ const TOOL_LABELS: Record<McpToolId, string> = {
   'display-parameters-full': 'display-parameters-full — full param view',
   'display-preview': 'display-preview — reconstructed launch command',
   'display-ts': 'display-ts — last-session tokens/sec',
-  'benchmark': 'benchmark — 3-prompt speed test',
-  'display-benchmark': 'display-benchmark — show past benchmark runs',
-  'switch-template': 'switch-template — lifecycle-only start/stop chain'
+  'benchmark': 'benchmark — 3-prompt speed test and its history',
+  'logs': 'logs — list and read the Logs view',
+  'switch-template': 'switch-template — lifecycle-only start/stop chain',
+  'engine': 'engine - install, remove or set the install mode of an engine (installs software, deletes files)',
+  'folder': 'folder - add, remove or star the models and engines folders'
 }
 
 export default function McpSettingsSection() {
   const [mcp, setMcp] = useState<McpSettings | null>(null)
   const [saving, setSaving] = useState(false)
+  const [skill, setSkill] = useState<{ installed: boolean; dir: string } | null>(null)
   const [skillBusy, setSkillBusy] = useState(false)
   const [skillMsg, setSkillMsg] = useState<string | null>(null)
+  useEffect(() => { window.api.getSkillState().then(setSkill).catch(() => setSkill(null)) }, [])
+  async function skillAction(add: boolean) {
+    setSkillBusy(true); setSkillMsg(null)
+    try {
+      if (add) {
+        const res = await window.api.addSkillFiles()
+        setSkillMsg(res.success ? 'Skill files written.' : (res.error || 'Failed to write skill files.'))
+      } else {
+        await window.api.removeSkillFiles()
+        setSkillMsg('Skill files removed.')
+      }
+      setSkill(await window.api.getSkillState())
+    } finally { setSkillBusy(false) }
+  }
   const [toolsOpen, setToolsOpen] = useState(false)
 
   useEffect(() => {
@@ -48,6 +69,7 @@ export default function McpSettingsSection() {
   }
 
   return (
+    <>
     <div className="settings-section">
       <div className="settings-section-title"><Boxes /> MCP Server {saving && <Loader2 size={13} className="spin" />}</div>
 
@@ -75,33 +97,23 @@ export default function McpSettingsSection() {
               </label>
             </div>
             <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              When ON, the live MCP protocol server is not started — instead, a skill (SKILL.md + a small CLI script) is written to <code>~/.agents/skills/xlm-studio</code> for skill-based agents (DSH, Claude Code, Codex, OpenCode, etc.) to use. The underlying control API keeps running either way, so the skill's script still needs XLM Studio open with MCP Server enabled. Harnesses managed in Settings, Harness Manager get the MCP server added while it runs, and have it removed again in skill mode.
+              When ON, the live MCP protocol server is not started: the skill below is used instead, so skill-based agents (Claude Code, Codex, OpenCode, etc.) control XLM Studio through its control script. The underlying control API still runs on 127.0.0.1 with the per-install token.
             </p>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                disabled={skillBusy}
-                onClick={async () => {
-                  setSkillBusy(true); setSkillMsg(null)
-                  try {
-                    const res = await window.api.addSkillFiles()
-                    setSkillMsg(res.success ? 'Skill files written.' : (res.error || 'Failed to write skill files.'))
-                  } finally { setSkillBusy(false) }
-                }}
-              >Add SKILL</button>
-              <button
-                className="btn btn-secondary btn-sm"
-                disabled={skillBusy}
-                onClick={async () => {
-                  setSkillBusy(true); setSkillMsg(null)
-                  try {
-                    await window.api.removeSkillFiles()
-                    setSkillMsg('Skill files removed.')
-                  } finally { setSkillBusy(false) }
-                }}
-              >Remove SKILL</button>
-              {skillMsg && <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>{skillMsg}</span>}
-            </div>
+          </div>
+
+          <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}>
+            <SegmentedToggle
+              label="Safety preset"
+              options={(Object.keys(SAFETY_PRESET_LABELS) as SafetyPreset[]).map(v => ({ value: v, label: SAFETY_PRESET_LABELS[v] }))}
+              value={(detectSafetyPreset(mcp) ?? '') as SafetyPreset}
+              onChange={v => persist(applySafetyPreset(mcp, v))}
+            />
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              {(() => {
+                const preset = detectSafetyPreset(mcp)
+                return preset ? SAFETY_PRESET_DESCRIPTIONS[preset] : 'Custom: the Template edit switch and the engine and folder tools below do not match a preset.'
+              })()}
+            </p>
           </div>
 
           <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
@@ -134,7 +146,7 @@ export default function McpSettingsSection() {
               />
             </div>
             <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              How many of each Template's most recent benchmark runs are kept (1–20, default 5). Older runs are dropped automatically. See display-benchmark below.
+              How many of each Template's most recent benchmark runs are kept (1–20, default 5). Older runs are dropped automatically. See benchmark below.
             </p>
           </div>
 
@@ -174,5 +186,19 @@ export default function McpSettingsSection() {
         </>
       )}
     </div>
+
+    <div className="settings-section">
+      <div className="settings-section-title"><Boxes /> Skill</div>
+      <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 12 }}>
+        One skill for skill-based agents (Claude Code, Codex, OpenCode and others). It controls XLM Studio (start and stop Templates, inspect models and engines, benchmark; needs the MCP Server switched on) and it teaches the agent to write engine cards, from a request like "make a card for this engine (GitHub link) for XLM Studio (GitHub link)". The card material (guide, checker, example cards, this machine's folders) sits in its own <code>engine-cards/</code> folder and is read only when a card is being written, so the skill itself stays short.
+        Written to <code>{skill?.dir ?? '~/.agents/skills/xlm-studio'}</code>{skill?.installed ? ' (added)' : ''}.
+      </p>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn btn-secondary btn-sm" disabled={skillBusy} onClick={() => skillAction(true)}>{skill?.installed ? 'Update SKILL' : 'Add SKILL'}</button>
+        <button className="btn btn-secondary btn-sm" disabled={skillBusy || !skill?.installed} onClick={() => skillAction(false)}>Remove SKILL</button>
+        {skillMsg && <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>{skillMsg}</span>}
+      </div>
+    </div>
+    </>
   )
 }

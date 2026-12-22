@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { McpSettings } from '../shared/types'
+import { removeLegacyCardSkill, writeCardMaterial, type CardSkillMachine, type CardSkillSources } from './cardSkill'
 import { TOOL_DEFS } from './mcpControl'
 
 const SKILL_NAME = 'xlm-studio'
@@ -27,7 +28,7 @@ function buildSkillMd(mcp: McpSettings): string {
 
   return `---
 name: ${SKILL_NAME}
-description: Control the locally-running XLM Studio app — inspect models/backends/RAM/VRAM, switch, start/stop, create/duplicate/edit, apply parameter presets, and benchmark model Templates. Use this whenever the user asks to manage, inspect, switch, start, stop, or benchmark their local llama.cpp-style Templates in XLM Studio.
+description: Control the locally-running XLM Studio app (inspect models/backends/RAM/VRAM, switch, start/stop, create/duplicate/edit, apply parameter presets, benchmark model Templates) and write engine cards for it. Use this whenever the user asks to manage, inspect, switch, start, stop, or benchmark their local llama.cpp-style Templates in XLM Studio, or to make, write or fix an engine card (a card for an engine or llama.cpp fork, for example "make a card for this engine (GitHub link) for XLM Studio").
 ---
 
 # XLM Studio control skill
@@ -49,6 +50,10 @@ IMPORTANT — switch-template is lifecycle-only: it starts/stops Templates and r
 There is no reliable way for a Template to detect which port/Template it is itself running on. If info-templates shows more than one Template currently active, and you might be one of the models running inside one of them, ask the user which Template you are before calling switch-template. With only one Template active, this ambiguity doesn't arise, so no need to ask.
 
 IMPORTANT — Benchmarks are more representative run one at a time, sequentially, rather than several in parallel — that better reflects a model's actual peak throughput unless you specifically intend to measure a multi-model-at-once setup.
+
+## Writing an engine card
+
+To make an engine card (the JSON file that lets XLM Studio run an engine or a llama.cpp fork), read \`engine-cards/INSTRUCTIONS.md\` in this skill's folder first; it names the guide, the checker and the examples next to it. That needs no running XLM Studio. The engine-card-guide and engine-card-check tools below return the same material.
 
 ## Available tools
 
@@ -106,19 +111,30 @@ req.end();
 `
 }
 
-export function writeSkillFiles(mcp: McpSettings) {
+export function skillInstalled(): boolean {
+  return existsSync(join(skillDir(), 'SKILL.md'))
+}
+
+// The one skill: the control script and docs, and the card material in engine-cards/.
+export function writeSkillFiles(mcp: McpSettings, cards: { sources: CardSkillSources; machine: CardSkillMachine }): { success: boolean; error?: string } {
   const dir = skillDir()
   try {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'SKILL.md'), buildSkillMd(mcp))
     writeFileSync(join(dir, `${SKILL_NAME}-control.cjs`), buildControlScript(mcp), { mode: 0o755 })
+    const material = writeCardMaterial(dir, cards.sources, cards.machine)
+    if (!material.success) return material
+    removeLegacyCardSkill()
+    return { success: true }
   } catch (err) {
     console.error('[skillGenerator] Failed to write skill files:', err)
+    return { success: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
 
 export function removeSkillFiles() {
   const dir = skillDir()
+  removeLegacyCardSkill()
   try {
     if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
   } catch (err) {

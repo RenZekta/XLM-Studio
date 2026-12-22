@@ -6,8 +6,9 @@ import type { StrataTable } from '../shared/strata'
 //     authoritative pairing for every file the engine installs;
 //   - setup.py: the families it declares that the table does not list (the
 //     own-path ones, like Qwen3.6, carry their variants in a "models" dict;
-//     the Hy4 and Inkling ones name their key and variants through the
-//     strata_control modules, which `readModule` hands over as text).
+//     the model-specific ones (Hy4, Inkling, Ling, Qwen4) name their key and
+//     variants through the strata_control modules, which `readModule` hands
+//     over as text).
 // Python is not run; setup.py is read as text, and anything that does not
 // parse leaves just what the table gave.
 
@@ -113,32 +114,76 @@ function tupleNames(module: string, name: string, depth = 0): string[] {
     i++
   }
   const out: string[] = []
-  for (const t of module.slice(from, i - 1).matchAll(/#[^\n]*|["']([^"']+)["']|\*\s*(\w+)/g)) {
+  for (const t of module.slice(from, i - 1).matchAll(/#[^\n]*|["']([^"']+)["']|\*\s*(\w+)|\b([A-Za-z_]\w*)\b/g)) {
     if (t[1]) out.push(t[1])
     else if (t[2]) out.push(...tupleNames(module, t[2], depth + 1))
+    else if (t[3]) {
+      // A bare name stands for the string a module-level `NAME = "text"` holds.
+      const value = new RegExp(`^${t[3]}\\s*=\\s*"([^"]*)"`, 'm').exec(module)?.[1]
+      if (value) out.push(value)
+    }
   }
   return out
 }
 
-// The Hy4 and Inkling tables: `module.FAMILY: {... "models": {b: {...} for b in
-// module.ORDER[::-1]} ...}`. The family is the key's constant, the variants the
-// order tuple the comprehension walks (reversed with [::-1]).
-const SHAPE_DICTS = ['HY4_FAMILIES', 'INKLING_FAMILIES']
+// The model-specific tables (HY4_FAMILIES, QWEN4_FAMILIES, ...): `module.FAMILY: {...
+// "models": {**{b: {...} for b in module.ORDER[::-1]}, **{b: {...} for b in other.ORDER}} ...}`.
+// The family is the key's constant, the variants the order tuples the comprehensions walk
+// (reversed with [::-1]). Every top-level `<NAME>_FAMILIES` dict that is not one of the
+// plain tables read above has this shape, so a family added to setup.py needs no change here.
+const PLAIN_FAMILY_DICTS = new Set(['FAMILIES', 'OWN_PATH_FAMILIES', 'PREVIEW_FAMILIES', 'MULTI_FILE_FAMILIES'])
+
+function shapeDicts(setupPy: string): string[] {
+  const out: string[] = []
+  for (const m of setupPy.matchAll(/^([A-Z][A-Z0-9_]*_FAMILIES)\s*=\s*\{/gm)) {
+    if (!PLAIN_FAMILY_DICTS.has(m[1]) && !out.includes(m[1])) out.push(m[1])
+  }
+  return out
+}
+
+// The index of the brace closing the one at `open`.
+function closingBrace(src: string, open: number): number {
+  let depth = 0
+  let i = open
+  while (i < src.length) {
+    const c = src[i]
+    if (c === '"' || c === "'") { i = skipString(src, i); continue }
+    if (c === '#') { while (i < src.length && src[i] !== '\n') i++; continue }
+    if (c === '{') depth++
+    else if (c === '}' && --depth === 0) return i
+    i++
+  }
+  return src.length
+}
 
 function shapeFamily(entry: DictEntry, read: ModuleReader | undefined): { family: string; models: string[] } | null {
   const family = /^\w+\.\w+$/.test(entry.key) ? constOf(read, entry.key) : entry.key
   if (!family) return null
-  const walk = /"models"\s*:[\s\S]*?\bfor\s+\w+\s+in\s+(\w+)\.(\w+)(\[::-1\])?/.exec(entry.value)
-  if (!walk) return { family, models: modelsOf(entry.value) }
-  const text = read ? read(walk[1]) : null
-  const list = text ? tupleNames(text, walk[2]) : []
-  return { family, models: walk[3] ? list.reverse() : list }
+  const open = /"models"\s*:\s*\{/.exec(entry.value)
+  if (!open) return { family, models: [] }
+  const start = open.index + open[0].length - 1
+  const body = entry.value.slice(start, closingBrace(entry.value, start) + 1)
+  const walks = [...body.matchAll(/\bfor\s+\w+\s+in\s+(\w+)\.(\w+)(\[::-1\])?/g)]
+  if (walks.length === 0) return { family, models: modelsOf(entry.value, read) }
+  const models: string[] = []
+  for (const walk of walks) {
+    const text = read ? read(walk[1]) : null
+    const list = text ? tupleNames(text, walk[2]) : []
+    for (const name of walk[3] ? list.reverse() : list) if (!models.includes(name)) models.push(name)
+  }
+  return { family, models }
 }
 
 // The entries of the dict a `"models": {` key opens inside a value.
-function modelsOf(value: string): string[] {
+function modelsOf(value: string, read?: ModuleReader): string[] {
   const m = /"models"\s*:\s*\{/.exec(value)
-  return m ? dictEntries(value, m.index + m[0].length - 1).map(e => e.key) : []
+  if (!m) return []
+  const out: string[] = []
+  for (const e of dictEntries(value, m.index + m[0].length - 1, true)) {
+    const name = /^\w+\.\w+$/.test(e.key) ? constOf(read, e.key) : e.key
+    if (name) out.push(name)
+  }
+  return out
 }
 
 // The quoted names in a tuple's text.
@@ -175,7 +220,7 @@ export function parseStrataCatalog(setupPy: string | null, table: StrataTable | 
         add(f.key)
         for (const m of modelsOf(f.value)) add(f.key, m)
       }
-      for (const dict of SHAPE_DICTS) {
+      for (const dict of shapeDicts(setupPy)) {
         for (const e of topLevelDict(setupPy, dict, true)) {
           const f = shapeFamily(e, readModule)
           if (!f || fromTable.has(f.family)) continue
@@ -201,7 +246,7 @@ export function parseFamilyTags(setupPy: string | null, readModule?: ModuleReade
         if (m) tags[f.key] = m[1]
       }
     }
-    for (const dict of SHAPE_DICTS) {
+    for (const dict of shapeDicts(setupPy)) {
       for (const e of topLevelDict(setupPy, dict, true)) {
         const family = shapeFamily(e, readModule)?.family
         const ref = /"tag"\s*:\s*(?:"([^"]*)"|([\w.]+))/.exec(e.value)

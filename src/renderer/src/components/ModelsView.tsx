@@ -27,7 +27,7 @@ function UrlDownloadModal({ onClose }: { onClose: () => void }) {
     return m ? m[1] : null
   }
   function isDirectGguf(url: string) {
-    return url.toLowerCase().includes('.gguf') || url.toLowerCase().includes('.ggml') || url.toLowerCase().includes('.bin')
+    return url.toLowerCase().includes('.gguf') || url.toLowerCase().includes('.ggml') || url.toLowerCase().includes('.bin') || url.toLowerCase().includes('.basalt')
   }
   async function handleAnalyze() {
     setError(''); setHfFiles([]); setLoading(true)
