@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { defaultContextFor } from '../../../shared/cardGlobals'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext, type CardEngineFacts } from '../../../shared/cardContext'
+import { reservedSystemRam } from '../../../shared/ramReserve'
 
 const PLATFORM = /win/i.test(navigator.platform) ? 'win32' : /mac/i.test(navigator.platform) ? 'darwin' : 'linux'
 
@@ -23,7 +24,7 @@ export function useCardContext(opts: {
   const fields = engineOverrides[opts.engine]
   return useMemo(() => ({
     ...emptyCardContext(PLATFORM),
-    system: buildSystemContext(PLATFORM, systemRam, vramInfo as any, cpuInfo),
+    system: buildSystemContext(PLATFORM, reservedSystemRam(systemRam, modelDefaults.guardrailFreeGB), vramInfo as any, cpuInfo),
     model: buildModelContext(opts.modelPath, meta),
     engine: opts.engineFacts ?? { architectures: null },
     args: opts.args,

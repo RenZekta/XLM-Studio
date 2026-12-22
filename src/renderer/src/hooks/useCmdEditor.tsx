@@ -7,6 +7,7 @@ import { useVramBudget, computeAutoFillContext, estimateMoeDefaultContext } from
 import { formatWithSpaces } from '../utils/contextFormat'
 import { resolveLlamaTarget, resolveEngineBackend } from '../utils/engineBackends'
 import { defaultContextFor } from '../../../shared/cardGlobals'
+import { reservedSystemRam } from '../../../shared/ramReserve'
 import { buildQuickEngineBaseline, computeRecommendedThreads, defaultKvQuantFor, defaultKvQuantVFor, SAMPLING_KEYS, SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
 import { buildParamSections } from '../../../shared/paramSections'
 import { applyPresetTo } from '../../../shared/cardRules'
@@ -773,7 +774,7 @@ export function useCmdEditor({
     const ctx: CardContext = {
       ...emptyCardContext(cardPlatform()),
       args,
-      system: buildSystemContext(cardPlatform(), systemRam, vramInfo as any, cpuInfo),
+      system: buildSystemContext(cardPlatform(), reservedSystemRam(systemRam, modelDefaults.guardrailFreeGB), vramInfo as any, cpuInfo),
       model: buildModelContext(effectiveModelPath, meta),
       overrides: { ...emptyCardContext(cardPlatform()).overrides, defaultContext: quickDefaultContext },
       app: {

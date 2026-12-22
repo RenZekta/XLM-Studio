@@ -3,6 +3,7 @@ import { useStore } from '../store/useStore'
 import { type PreviewToken } from '../components/CommandPreview'
 import { strataInfoFor, strataVisionReader } from '../../../shared/strata'
 import { defaultContextFor } from '../../../shared/cardGlobals'
+import { GUARDRAIL_DEFAULT_GB, reservedSystemRam } from '../../../shared/ramReserve'
 import { estimateStrataMemoryFor, strataQuickContext } from '../../../shared/strataMemory'
 import type { CommandsSchema, StrataSettings, Template } from '../../../shared/types'
 import { type EngineId } from '../../../shared/engines'
@@ -244,7 +245,11 @@ export function useStrataEditor({
 
   const useCurrent = modelDefaults?.useCurrentMemState !== false
   const vramGb = ((useCurrent ? vramInfo?.freeVRAMMB : vramInfo?.totalVRAMMB) || 0) / 1024
-  const ramGb = ((useCurrent ? systemRam?.freeRAMMB : systemRam?.totalRAMMB) || 0) / 1024
+  // The guardrail reserve keeps the machine's last fraction of RAM out of
+  // Strata's plan and out of the quick context computed from it.
+  const guardrailReserveGB = modelDefaults?.guardrailFreeGB ?? GUARDRAIL_DEFAULT_GB
+  const reservedRam = reservedSystemRam(systemRam, guardrailReserveGB)
+  const ramGb = ((useCurrent ? reservedRam?.freeRAMMB : reservedRam?.totalRAMMB) || 0) / 1024
   // The memory model follows the family and the file's own weights (GGUF tensors of every
   // shard, or a pack's section table), not the variant name alone.
   const estimate = engine === 'strata'
@@ -260,23 +265,15 @@ export function useStrataEditor({
     : null
   const shardsMissing = !!meta?.shardsTotal && (meta.shardsPresent ?? 0) < meta.shardsTotal
 
-  // ----- Loading guardrail -----
-  // The same modes as the llama.cpp editor, judged on this engine's own RAM
-  // need (Strata maps its experts from disk in low-RAM mode, so file size
-  // would wrongly block a model that fits).
-  const guardMode = modelDefaults?.guardrailMode || 'strict'
-  const guardFraction: Record<string, number> = { relaxed: 0.95, balanced: 0.85, strict: 0.75, custom: 0.75 }
-  const totalRamGuard = (systemRam?.totalRAMMB || 0) / 1024
-  const customMaxGb = modelDefaults?.customMaxSizeGB || 0
+  // ----- RAM guardrail -----
+  // Strata maps its experts from disk in low-RAM mode, so the plan's own RAM
+  // need is the honest figure; it must fit the usable pool — the free RAM of
+  // the machine minus the guardrail reserve.
   const guardWarning = (() => {
     // Hy4-Flash and Inkling plan their RAM use and read the rest from the SSD: nothing to overcommit.
-    if (!estimate || estimate.kind !== 'flash-next' || guardMode === 'off' || totalRamGuard <= 0) return ''
-    const limit = totalRamGuard * (guardFraction[guardMode] ?? 0.75)
-    if (guardMode === 'custom' && customMaxGb > 0 && estimate.arenaGb > customMaxGb) {
-      return `The model's experts (${estimate.arenaGb.toFixed(1)} GB) exceed your custom limit of ${customMaxGb} GB.`
-    }
-    if (estimate.ramNeedGb > limit) {
-      return `Strata needs about ${estimate.ramNeedGb.toFixed(0)} GB of RAM, above the ${guardMode} guardrail of ${limit.toFixed(0)} GB (${Math.round((guardFraction[guardMode] ?? 0.75) * 100)}% of ${totalRamGuard.toFixed(0)} GB). Loading may make the PC unresponsive.`
+    if (!estimate || estimate.kind !== 'flash-next' || ramGb <= 0) return ''
+    if (estimate.ramNeedGb > ramGb) {
+      return `Strata needs about ${estimate.ramNeedGb.toFixed(0)} GB of RAM, above the ${ramGb.toFixed(0)} GB usable after leaving ${guardrailReserveGB} GB free. Loading may make the PC unresponsive.`
     }
     return ''
   })()

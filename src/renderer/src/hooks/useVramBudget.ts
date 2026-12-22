@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { formatWithSpaces } from '../utils/contextFormat'
+import { reservedSystemRam } from '../../../shared/ramReserve'
 
 // ===========================================================================
 // BPW-accurate VRAM budget.
@@ -168,9 +169,12 @@ export function useVramBudget(opts: {
     // maximum VRAM/RAM totals (conservative, stable). When ON, use the currently-
     // available free values (polled every 10s).
     const useCurrent = !!modelDefaults.useCurrentMemState
+    // The guardrail reserve (Overrides) holds back the machine's last fraction
+    // of RAM; every budget this hook feeds sees the smaller pool.
+    const ram = reservedSystemRam(systemRam, modelDefaults.guardrailFreeGB)
     const totalVRAM = vramInfo?.totalVRAMMB || 0
     let freeVRAM = useCurrent ? (vramInfo?.freeVRAMMB || 0) : totalVRAM
-    let freeRAM = useCurrent ? (systemRam?.freeRAMMB || 0) : (systemRam?.totalRAMMB || 0)
+    let freeRAM = useCurrent ? (ram?.freeRAMMB || 0) : (ram?.totalRAMMB || 0)
     // If there's no VRAM at all (unified memory / CPU-only), we can't compute a
     // GPU-offload budget — but the caller may still want KV math. Return null
     // only when BOTH VRAM and RAM are unavailable.

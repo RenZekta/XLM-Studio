@@ -668,7 +668,8 @@ export interface VramInfo {
   error?: string
 }
 
-// System RAM info for guardrail enforcement.
+// Polled system RAM figures. The guardrail reserve (shared/ramReserve.ts) is
+// subtracted only before budgets use these; displays show them raw.
 export interface SystemRamInfo {
   totalRAMMB: number
   freeRAMMB: number

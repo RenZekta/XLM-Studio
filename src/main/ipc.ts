@@ -28,6 +28,7 @@ import { initMcpLayer, registerMcpHandlers } from './mcpServer'
 import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
 import { randomBytes } from 'crypto'
 import { engineOf, engineDef, isBuiltinEngine, isEngineId, type EngineId } from '../shared/engines'
+import { reservedSystemRam } from '../shared/ramReserve'
 import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
 import { cardSdk, cardSdkNote, prepareCardSdk } from './cardSdk'
@@ -269,7 +270,7 @@ interface AppSettings {
   mainBackendFolder: string | null
   theme: ThemePref
   trackedBackends: TrackedBackend[]
-  modelDefaults?: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailMode: string; customMaxSizeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; defaultContextDense?: number; defaultContextDenseMax?: boolean; defaultContextMoe?: number; defaultContextMoeMax?: boolean; defaultContextDense2x?: boolean; defaultContextMoe2x?: boolean; perfMaxSessions?: number; autoOpenChatUI?: boolean }
+  modelDefaults?: { autoFitEnabled: boolean; autoFitContextLength: number; guardrailFreeGB: number; useCurrentMemState?: boolean; moeOffloadStrategy?: 'offload' | 'max'; autoFitUse2xIncrements?: boolean; autoFitYarnAutoScale?: boolean; autoEnableMmproj?: boolean; mmprojOffloadToRam?: boolean; cpuThreadsOverrideEnabled?: boolean; cpuThreadsOverridePercent?: number; parallelOverrideEnabled?: boolean; parallelInferenceMode?: 'unified' | 'separate'; parallelOverrideValue?: number; parallelOverrideValueDense?: number; parallelOverrideValueMoe?: number; defaultContextDense?: number; defaultContextDenseMax?: boolean; defaultContextMoe?: number; defaultContextMoeMax?: boolean; defaultContextDense2x?: boolean; defaultContextMoe2x?: boolean; perfMaxSessions?: number; autoOpenChatUI?: boolean }
   baseUrlOverride?: BaseUrlOverride
   // Harness Manager: coding-agent harnesses that get an XLM Studio provider.
   harnesses?: HarnessSettings
@@ -391,7 +392,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   mainBackendFolder: null,
   theme: 'system',
   trackedBackends: DEFAULT_TRACKED,
-  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailMode: 'strict', customMaxSizeGB: 0, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default: MAX GPU layers + force MoE experts to CPU */, autoFitUse2xIncrements: false, autoFitYarnAutoScale: false, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, defaultContextDense: 32768, defaultContextDenseMax: false, defaultContextMoe: 65536, defaultContextMoeMax: true, defaultContextDense2x: false, defaultContextMoe2x: false, perfMaxSessions: 20, autoOpenChatUI: false },
+  modelDefaults: { autoFitEnabled: true, autoFitContextLength: 60000, guardrailFreeGB: 0.5, useCurrentMemState: true, moeOffloadStrategy: 'max' /* default: MAX GPU layers + force MoE experts to CPU */, autoFitUse2xIncrements: false, autoFitYarnAutoScale: false, autoEnableMmproj: true, mmprojOffloadToRam: true, cpuThreadsOverrideEnabled: false, cpuThreadsOverridePercent: 50, parallelOverrideEnabled: false, parallelInferenceMode: 'unified', parallelOverrideValue: 4, parallelOverrideValueDense: 4, parallelOverrideValueMoe: 4, defaultContextDense: 32768, defaultContextDenseMax: false, defaultContextMoe: 65536, defaultContextMoeMax: true, defaultContextDense2x: false, defaultContextMoe2x: false, perfMaxSessions: 20, autoOpenChatUI: false },
   baseUrlOverride: { ...DEFAULT_BASE_URL_OVERRIDE },
   samplingPresets: [],
   starredPresetId: 'lm-studio',
@@ -558,8 +559,7 @@ function mergedSettings(data: any): AppSettings {
     modelDefaults: {
       autoFitEnabled: data.modelDefaults?.autoFitEnabled ?? DEFAULT_SETTINGS.modelDefaults!.autoFitEnabled,
       autoFitContextLength: data.modelDefaults?.autoFitContextLength ?? DEFAULT_SETTINGS.modelDefaults!.autoFitContextLength,
-      guardrailMode: data.modelDefaults?.guardrailMode ?? DEFAULT_SETTINGS.modelDefaults!.guardrailMode,
-      customMaxSizeGB: data.modelDefaults?.customMaxSizeGB ?? DEFAULT_SETTINGS.modelDefaults!.customMaxSizeGB,
+      guardrailFreeGB: data.modelDefaults?.guardrailFreeGB ?? DEFAULT_SETTINGS.modelDefaults!.guardrailFreeGB,
       useCurrentMemState: data.modelDefaults?.useCurrentMemState ?? DEFAULT_SETTINGS.modelDefaults!.useCurrentMemState,
       // Respect a saved value; otherwise fall back to the CURRENT default
       // (DEFAULT_SETTINGS), not a hardcoded literal - so bumping the
@@ -4012,7 +4012,7 @@ export function registerIpcHandlers(): void {
     const fieldValues = o.settings.engineOverrides?.[card.id] ?? {}
     const ctx: CardContext = {
       ...emptyCardContext(process.platform),
-      system: buildSystemContext(process.platform, ram, vram as any, cpu),
+      system: buildSystemContext(process.platform, reservedSystemRam(ram, o.settings.modelDefaults?.guardrailFreeGB), vram as any, cpu),
       model: buildModelContext(o.modelPath, meta),
       args: o.args,
       overrides: { port: o.port, host: o.host ?? null, apiKeySet: !!o.apiKey, engine: fieldValues, defaultContext: defaultContextFor(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
@@ -7322,8 +7322,7 @@ export function registerIpcHandlers(): void {
     return s.modelDefaults || {
       autoFitEnabled: true,
       autoFitContextLength: 60000,
-      guardrailMode: 'strict' as const,
-      customMaxSizeGB: 0
+      guardrailFreeGB: 0.5
     }
   })
   ipcMain.handle('set-model-defaults', async (_e, defaults: any) => {
@@ -7338,8 +7337,10 @@ export function registerIpcHandlers(): void {
         const n = Number(defaults.autoFitContextLength)
         return Math.max(0, Math.min(2097152, isNaN(n) ? 60000 : n))
       })(),
-      guardrailMode: (['off','relaxed','balanced','strict','custom'].includes(defaults.guardrailMode) ? defaults.guardrailMode : 'strict'),
-      customMaxSizeGB: Math.max(0, Number(defaults.customMaxSizeGB) || 0),
+      guardrailFreeGB: (() => {
+        const n = Number(defaults.guardrailFreeGB)
+        return Math.max(0, isNaN(n) ? 0.5 : Math.min(262144, n))
+      })(),
       useCurrentMemState: !!defaults.useCurrentMemState,
       moeOffloadStrategy: (defaults.moeOffloadStrategy === 'max' ? 'max' : 'offload'),
       autoFitUse2xIncrements: !!defaults.autoFitUse2xIncrements,
@@ -7654,35 +7655,6 @@ export function registerIpcHandlers(): void {
     s.starredPresetId = id
     await saveSettings(s)
     return { success: true }
-  })
-
-  // ----- Model loading guardrail check -----
-  // Pre-flight check before spawning llama-server. Returns { allowed, reason }.
-  ipcMain.handle('check-model-loading-guardrail', async (_e, opts: {
-    modelSizeMB: number
-    vramKVMB: number
-    vramMMMB: number
-  }) => {
-    const s = await loadSettings()
-    const mode = s.modelDefaults?.guardrailMode || 'strict'
-    if (mode === 'off') return { allowed: true, reason: 'Guardrails disabled' }
-    const os = await import('os')
-    const totalRAMMB = Math.round(os.totalmem() / (1024 * 1024))
-    const totalBudget = totalRAMMB // simplified: RAM + VRAM
-    const required = opts.modelSizeMB + opts.vramKVMB + opts.vramMMMB
-    // Thresholds per mode (fraction of total system RAM).
-    const thresholds: Record<string, number> = { relaxed: 0.95, balanced: 0.85, strict: 0.75, custom: 0.75 }
-    const threshold = thresholds[mode] || 0.75
-    if (mode === 'custom') {
-      const maxGB = s.modelDefaults?.customMaxSizeGB || 0
-      if (maxGB > 0 && opts.modelSizeMB / 1024 > maxGB) {
-        return { allowed: false, reason: `Model size (${(opts.modelSizeMB/1024).toFixed(1)} GB) exceeds custom limit (${maxGB} GB)` }
-      }
-    }
-    if (required > totalBudget * threshold) {
-      return { allowed: false, reason: `Model + KV cache + mmproj (${Math.round(required)} MB) exceeds the ${mode} guardrail threshold of ${Math.round(totalBudget * threshold)} MB. Reduce context size or GPU layers.` }
-    }
-    return { allowed: true, reason: 'Within guardrail budget' }
   })
 
   // Apply the persisted theme on startup.

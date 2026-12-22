@@ -183,7 +183,6 @@ interface LlamaCppApi {
   // Model defaults + guardrails
   getModelDefaults: () => Promise<any>
   setModelDefaults: (defaults: any) => Promise<{ success: boolean }>
-  checkModelLoadingGuardrail: (opts: any) => Promise<{ allowed: boolean; reason: string }>
 
   // Base URL override
   getBaseUrlOverride: () => Promise<any>

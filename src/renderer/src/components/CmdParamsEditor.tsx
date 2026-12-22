@@ -17,6 +17,7 @@ import { PresetRoleToggle } from './CardPresetBar'
 import { BLOCK_COMPONENTS } from './CardBlocks'
 import type { CardBlock } from '../../../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../../../shared/cardContext'
+import { reservedSystemRam } from '../../../shared/ramReserve'
 import { findPortConflict } from '../utils/templatePort'
 import SelectMenu from './SelectMenu'
 import CustomArgsEditor from './CustomArgsEditor'
@@ -520,7 +521,7 @@ export default function CmdParamsEditor(props: CmdEditorProps) {
   const query = listQuery.trim().toLowerCase()
   interface ParamBlock { id: string; title: string; keywords: string; node: React.ReactNode }
   // A block the generic component draws, as in any card's editor.
-  const genericCtx: CardContext = { ...emptyCardContext(cardPlatform()), system: buildSystemContext(cardPlatform(), systemRam, vramInfo as any, cpuInfo), args, model: buildModelContext(effectiveModelPath, meta) }
+  const genericCtx: CardContext = { ...emptyCardContext(cardPlatform()), system: buildSystemContext(cardPlatform(), reservedSystemRam(systemRam, modelDefaults.guardrailFreeGB), vramInfo as any, cpuInfo), args, model: buildModelContext(effectiveModelPath, meta) }
   const schemaParams = new Map<string, CommandParam>((commandsSchema?.categories ?? []).flatMap(c => c.commands).map(p => [p.arg, p]))
   const renderGenericBlock = (block: CardBlock | undefined) => {
     const Block = block ? BLOCK_COMPONENTS[block.kind] : undefined

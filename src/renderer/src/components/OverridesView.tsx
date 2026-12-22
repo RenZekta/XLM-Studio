@@ -326,35 +326,27 @@ export default function OverridesView() {
       <div className="settings-section">
         <div className="settings-section-title"><Shield /> Model Loading Guardrails</div>
         <div className="settings-row" style={{ borderBottom: 'none', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
-          {[
-            { mode: 'off', label: 'OFF (Not Recommended)', hint: 'No precautions against system overload' },
-            { mode: 'relaxed', label: 'Relaxed', hint: 'Mild precautions against system overload' },
-            { mode: 'balanced', label: 'Balanced', hint: 'Moderate precautions against system overload' },
-            { mode: 'strict', label: 'Strict', hint: 'Strong precautions against system overload' },
-            { mode: 'custom', label: 'Custom', hint: 'Set your own limit for maximum model size that can be loaded' }
-          ].map(opt => (
-            <label key={opt.mode} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', width: '100%' }}>
-              <input type="radio" name="guardrail" value={opt.mode} checked={modelDefaults.guardrailMode === opt.mode}
-                onChange={async (e) => {
-                  const d = { ...modelDefaults, guardrailMode: e.target.value }
-                  setModelDefaults(d); try { await window.api?.setModelDefaults?.(d) } catch {}
-                }} style={{ marginTop: 2 }} />
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{opt.label}</div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{opt.hint}</div>
+          {(() => {
+            // Half-GB steps up to the machine's own total; a saved value
+            // above a smaller machine's total is shown clamped.
+            const totalGB = systemRam ? Math.max(0.5, Math.floor(systemRam.totalRAMMB / 512) / 2) : 64
+            const value = Math.min(Math.max(0, modelDefaults.guardrailFreeGB), totalGB)
+            return (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
+                <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>Leave free RAM</span>
+                <input type="range" min={0} max={totalGB} step={0.5} value={value} style={{ flex: 1 }}
+                  onChange={async (e) => {
+                    const v = Math.max(0, Math.round(Number(e.target.value) * 2) / 2)
+                    const d = { ...modelDefaults, guardrailFreeGB: v }
+                    setModelDefaults(d); try { await window.api?.setModelDefaults?.(d) } catch {}
+                  }} />
+                <span style={{ fontSize: 13, fontWeight: 600, width: 70, textAlign: 'right' }}>{value === 0 ? 'Off' : `${value.toFixed(1)} GB`}</span>
               </div>
-            </label>
-          ))}
-          {modelDefaults.guardrailMode === 'custom' && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
-              <span style={{ fontSize: 12 }}>Max model size (GB):</span>
-              <input type="number" className="form-input" style={{ width: 100, textAlign: 'center' }} min={0} step={0.5} value={modelDefaults.customMaxSizeGB}
-                onChange={async (e) => {
-                  const d = { ...modelDefaults, customMaxSizeGB: Number(e.target.value) }
-                  setModelDefaults(d); try { await window.api?.setModelDefaults?.(d) } catch {}
-                }} />
-            </div>
-          )}
+            )
+          })()}
+          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            Engine memory budgeting never plans onto this much RAM. 0 turns the guardrail off.
+          </div>
           {vramInfo && systemRam && (() => {
             // Vendor-aware label — no longer hardcodes "NVIDIA GPU" when an AMD /
             // Intel / unknown GPU is present (fix for RX 9070 XT being reported as
@@ -363,14 +355,11 @@ export default function OverridesView() {
               || (vramInfo.vendor ? `${vramInfo.vendor} GPU` : 'GPU not detected')
             const vram = vramInfo.totalVRAMMB || 0
             const ram = systemRam.totalRAMMB || 0
-            const total = vram + ram
             return (
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
                 Detected: <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{gpuLabel}</span>
                 {vram > 0 ? ` (${vram.toLocaleString()} MB VRAM)` : ' (VRAM unavailable)'}
                 {' · '}{ram.toLocaleString()} MB system RAM
-                {' · Total: '}<span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{total.toLocaleString()} MB</span>
-                {' (VRAM + RAM)'}
               </div>
             )
           })()}

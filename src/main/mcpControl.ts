@@ -11,6 +11,7 @@ import { buildQuickEngineBaseline, SAMPLING_KEYS, SAMPLING_PRESET_MARKER, seedSa
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens, classifyCustomArgs, importSupportedArgs } from '../shared/customArgs'
 import { applyNgramModifierToggle, getNgramModifierState, NGRAM_MAP_K4V_FLAGS, NGRAM_MOD_FLAGS } from '../shared/specToggles'
 import { DEFAULT_BENCHMARK_PROMPTS, BENCHMARK_PROMPT_COUNT_MAX, buildBenchmarkPrompt, refineCharsPerToken, describeGeneratedPrompt, clampPromptTokens, CHARS_PER_TOKEN } from '../shared/benchmarkPrompt'
+import { reservedSystemRam } from '../shared/ramReserve'
 import type { Template, CheckpointMode, CommandsSchema, BenchmarkRecord } from '../shared/types'
 import { applyMmprojOffloadFlag, MMPROJ_OFFLOAD_MODE_KEY, MMPROJ_PINNED_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
 import { applySpecDraftKvDefaults } from '../shared/specDraftKv'
@@ -614,14 +615,15 @@ export async function toolTemplateCreate(args: { name?: string; model: string; b
 // work on a card Template without going through the editor.
 async function cardContextFor(t: Template, args: Record<string, unknown>): Promise<CardContext> {
   const [ram, vram, cpu] = await Promise.all([D().getSystemRam().catch(() => null), D().getVramInfo().catch(() => null), D().getCpuInfo().catch(() => null)])
+  const st = await D().loadSettings().catch(() => null)
   let meta: any = null
   if (t.modelPath) { try { meta = await D().getGgufMetadata(t.modelPath) } catch { /* the model reads as unknown */ } }
   return {
     ...emptyCardContext(process.platform),
-    system: buildSystemContext(process.platform, ram, vram, cpu),
+    system: buildSystemContext(process.platform, reservedSystemRam(ram, st?.modelDefaults?.guardrailFreeGB), vram, cpu),
     model: buildModelContext(t.modelPath || '', meta),
     args,
-    overrides: { ...emptyCardContext(process.platform).overrides, defaultContext: defaultContextFor((await D().loadSettings().catch(() => null))?.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
+    overrides: { ...emptyCardContext(process.platform).overrides, defaultContext: defaultContextFor(st?.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
     template: { name: t.name, port: t.serverPort || 8080 }
   }
 }

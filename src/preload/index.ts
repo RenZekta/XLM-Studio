@@ -220,7 +220,6 @@ const api = {
   // ----- Model Defaults settings (features 18/19) -----
   getModelDefaults: () => ipcRenderer.invoke('get-model-defaults') as Promise<any>,
   setModelDefaults: (defaults: any) => ipcRenderer.invoke('set-model-defaults', defaults) as Promise<{ success: boolean }>,
-  checkModelLoadingGuardrail: (opts: any) => ipcRenderer.invoke('check-model-loading-guardrail', opts) as Promise<{ allowed: boolean; reason: string }>,
 
   // ----- Base URL Override -----
   getBaseUrlOverride: () => ipcRenderer.invoke('get-base-url-override') as Promise<any>,
