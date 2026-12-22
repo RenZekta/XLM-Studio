@@ -27,6 +27,9 @@ const R = bundle('src/shared/ramReserve.ts', 'reserve')
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
 const V = bundle('src/renderer/src/hooks/useVramBudget.ts', 'budget')
 const K = bundle('src/shared/cardContext.ts', 'ctx')
+const E = bundle('src/main/engineLimits.ts', 'limits')
+const read = p => fs.readFileSync(path.join(root, p), 'utf8')
+const ipc = read('src/main/ipc.ts')
 
 // ----- the reserve arithmetic -----
 const f = R.reservedSystemRam
@@ -50,9 +53,18 @@ const autoFit = freeMB => V.computeAutoFillContext({ meta: edgeMeta, modelSizeMB
 check('the AutoFit context recommendation shrinks with the reserve', autoFit(33100).context > autoFit(f({ totalRAMMB: 100000, freeRAMMB: 33100 }, 0.5).freeRAMMB).context)
 check('a card expression sees the reserved pool', K.buildSystemContext('win32', f({ totalRAMMB: 32768, freeRAMMB: 28672 }, 0.5), null, null).ram.freeMB === 28160)
 
+// ----- the runtime limiter on top (Linux cgroup memory.high, Windows working set) -----
+check('the runtime limit keeps off the reserve', E.limitBytesOrNull(16384, 0.5) === 16642998272)
+check('reserve 0 switches the runtime limit off', E.limitBytesOrNull(16384, 0) === null)
+check('a reserve at or above the machine yields no limit', E.limitBytesOrNull(512, 1) === null && E.limitBytesOrNull(512, 0.5) === null)
+check('a missing setting still limits at the default', E.limitBytesOrNull(16384) === 16642998272)
+const limits = read('src/main/engineLimits.ts')
+check('the runtime limiter starts where the engine spawns', ipc.includes('applyEngineMemoryLimit(proc.pid, s.modelDefaults?.guardrailFreeGB'))
+check('the Linux limiter uses the soft limit and moves the engine into the cgroup', limits.includes("memory.high") && limits.includes("cgroup.procs"))
+check('the Windows limiter trims the working set', limits.includes('MaxWorkingSet64'))
+check('macOS stays on the planning reserve alone', /process\.platform === 'darwin'/.test(limits))
+
 // ----- the setting exists end to end -----
-const read = p => fs.readFileSync(path.join(root, p), 'utf8')
-const ipc = read('src/main/ipc.ts')
 const store = read('src/renderer/src/store/useStore.ts')
 const overrides = read('src/renderer/src/components/OverridesView.tsx')
 const strata = read('src/renderer/src/hooks/useStrataEditor.ts')

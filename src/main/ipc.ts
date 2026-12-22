@@ -29,6 +29,7 @@ import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpCont
 import { randomBytes } from 'crypto'
 import { engineOf, engineDef, isBuiltinEngine, isEngineId, type EngineId } from '../shared/engines'
 import { reservedSystemRam } from '../shared/ramReserve'
+import { applyEngineMemoryLimit } from './engineLimits'
 import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
 import { cardSdk, cardSdkNote, prepareCardSdk } from './cardSdk'
@@ -4284,7 +4285,8 @@ export function registerIpcHandlers(): void {
         ? spawn(cardSpawn.command, cardSpawn.args, cardSpawn.options)
         : strataSpawn && !('error' in strataSpawn)
         ? spawn(strataSpawn.command, strataSpawn.args, strataSpawn.options)
-        : spawn(exePath, finalArgs, { detached: process.platform !== 'win32', stdio: 'pipe', cwd: dirname(exePath), windowsHide: false, env: engineRuntimeEnv(dirname(exePath)) })
+      : spawn(exePath, finalArgs, { detached: process.platform !== 'win32', stdio: 'pipe', cwd: dirname(exePath), windowsHide: false, env: engineRuntimeEnv(dirname(exePath)) })
+      applyEngineMemoryLimit(proc.pid, s.modelDefaults?.guardrailFreeGB, (m: string) => emitAppLog(opts.id, opts.name, m))
       if (isStrata || card) {
         // Setup, the server and the engine's narration all arrive on these
         // two pipes; whole lines go to the Logs view, one entry per line.
