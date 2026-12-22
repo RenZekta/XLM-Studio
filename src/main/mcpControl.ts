@@ -21,7 +21,7 @@ import { syncYarnAuto } from '../shared/yarnAuto'
 import { applyPreset } from '../shared/cardRules'
 import { modelNameOfPath } from '../shared/ggufShards'
 import type { CardSkillMachine, CardSkillSources } from './cardSkill'
-import { listLogSources, logSourceKind, sourceInCategory, takeLines, formatLogLine, type LogCategory, type LogLine } from '../shared/logSources'
+import { listLogSources, sourceInCategory, takeLines, formatLogLine, type LogCategory, type LogLine } from '../shared/logSources'
 import { defaultContextFor } from '../shared/cardGlobals'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { applyCardChange, cardCatalog, findPreset } from './cardTools'
@@ -1688,9 +1688,10 @@ export async function toolLogs(args: { action: string; category?: string; source
   const category = wantedCategory as LogCategory | undefined
 
   const all = D().readLogs()
-  const running = D().listTemplates().filter(t => D().isRunning(t.id).running).map(t => ({ id: t.id, name: t.name }))
-  // The same list the Logs view's source menu has.
-  const listed = listLogSources(all, running).filter(s => !category || sourceInCategory(s, category))
+  const templates = D().listTemplates()
+  // The same sources the Logs view's source menu has.
+  const sources = listLogSources(all, templates, templates.filter(t => D().isRunning(t.id).running).map(t => t.id))
+  const listed = sources.filter(s => !category || sourceInCategory(s, category))
   const countOf = (id: string): number => all.reduce((n, l) => n + (l.id === id ? 1 : 0), 0)
 
   if (action === 'list') return { sources: listed.map(s => ({ id: s.id, name: s.name, kind: s.kind, lines: countOf(s.id) })) }
@@ -1707,19 +1708,16 @@ export async function toolLogs(args: { action: string; category?: string; source
 
   if (args.source !== undefined && String(args.source).trim() !== '') {
     const wanted = String(args.source).trim().toLowerCase()
-    // Any source that has logged can be read, a stopped model's included.
-    const known = new Map<string, string>()
-    for (const l of all) if (!known.has(l.id)) known.set(l.id, l.name)
-    const byId = [...known].filter(([id]) => id.toLowerCase() === wanted)
-    const hits = byId.length ? byId : [...known].filter(([, name]) => name.toLowerCase() === wanted)
+    const byId = sources.filter(s => s.id.toLowerCase() === wanted)
+    const hits = byId.length ? byId : sources.filter(s => s.name.toLowerCase() === wanted)
     if (hits.length !== 1) {
-      const choices = (hits.length ? hits : [...known]).map(([id, name]) => `${id} (${name})`).join('; ')
-      throw new ToolError(hits.length ? `"${args.source}" matches more than one source; pass the id of one: ${choices}` : `No log source "${args.source}". Sources with logs (id, name): ${choices || 'none'}.`)
+      const choices = (hits.length ? hits : sources).map(s => `${s.id} (${s.name})`).join('; ')
+      throw new ToolError(hits.length ? `"${args.source}" matches more than one source; pass the id of one: ${choices}` : `No log source "${args.source}". Sources (id, name): ${choices || 'none'}.`)
     }
-    const [id, name] = hits[0]
+    const [{ id, name, kind }] = hits
     const mine = all.filter(l => l.id === id)
     const picked = takeLines(mine, n, from)
-    return { view: 'source', source: { id, name, kind: logSourceKind(id) }, from, totalLines: mine.length, returned: picked.length, log: text(picked, false) }
+    return { view: 'source', source: { id, name, kind }, from, totalLines: mine.length, returned: picked.length, log: text(picked, false) }
   }
 
   if (category) {
@@ -2024,7 +2022,7 @@ export const TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'logs', handler: toolLogs,
-    description: 'Read XLM Studio\'s Logs view: what the models, engine builds and installs, harnesses and the app itself have logged since the app started (each source keeps its last 10000 lines). action \"list\": the sources the Logs view\'s source menu offers (running models, then every engine build or install and harness that has logged), with id, name, kind (model, engine, harness, other) and line count; \"category\" \"engines\" or \"harnesses\" lists only those. action \"read\": with nothing else, everything in the order it arrived (the view\'s \"Everything\"), each line [time] [stream] [source] text; stream is stdout/stderr for the engine\'s own output and app for the app\'s lifecycle and error events. With \"category\": only those sources, each one\'s lines together under its own name rather than mixed. With \"source\" (an id or name from list; a stopped model\'s name works too): only that source. \"lines\" limits the result to n lines taken from the \"end\" (newest, the default) or the \"beginning\"; without it 200 are returned (at most 5000), and each result says how many lines exist (totalLines) and how many came back (returned). With \"category\" the limit applies to each source.',
+    description: 'Read XLM Studio\'s Logs view: what the models, engine builds and installs, harnesses and the app itself have logged since the app started (each source keeps its last 10000 lines). action \"list\": the sources the Logs view\'s source menu offers (every model, engine build or install and harness that has logged, stopped ones included, plus running models with no lines yet), with id, name, kind (model, engine, harness, other) and line count; \"category\" \"engines\" or \"harnesses\" lists only those. action \"read\": with nothing else, everything in the order it arrived (the view\'s \"Everything\"), each line [time] [stream] [source] text; stream is stdout/stderr for the engine\'s own output and app for the app\'s lifecycle and error events. With \"category\": only those sources, each one\'s lines together under its own name rather than mixed. With \"source\" (an id or name from list): only that source. \"lines\" limits the result to n lines taken from the \"end\" (newest, the default) or the \"beginning\"; without it 200 are returned (at most 5000), and each result says how many lines exist (totalLines) and how many came back (returned). With \"category\" the limit applies to each source.',
     params: [
       { name: 'action', type: '\"list\" | \"read\"', required: true, description: 'What to do' },
       { name: 'category', type: '\"engines\" | \"harnesses\"', required: false, description: 'Only engine sources (builds, installs, cleanups) or only harness sources. Left out: every source.' },

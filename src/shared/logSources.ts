@@ -29,15 +29,19 @@ export function logSourceKind(id: string): LogSourceKind {
 
 export interface LogSource { id: string; name: string; kind: LogSourceKind }
 
-// The sources the Logs view offers: the models that are running, then every build, install,
-// harness and update that has logged, named by its first line.
-export function listLogSources(lines: readonly { id: string; name: string }[], runningModels: readonly { id: string; name: string }[]): LogSource[] {
+// The sources the Logs view offers: everything that has logged, running or not, in the order it
+// first did, then the running models that have not logged yet. New sources therefore join at the
+// end. A model goes by its Template's current name; any other source by the name on its first line.
+export function listLogSources(
+  logged: readonly { id: string; name: string }[],
+  templates: readonly { id: string; name: string }[],
+  runningIds: readonly string[]
+): LogSource[] {
+  const templateNames = new Map(templates.map(t => [t.id, t.name]))
   const seen = new Map<string, string>()
-  for (const l of lines) if (isBuildLogId(l.id) && !seen.has(l.id)) seen.set(l.id, l.name)
-  return [
-    ...runningModels.map(m => ({ id: m.id, name: m.name, kind: 'model' as const })),
-    ...[...seen].map(([id, name]) => ({ id, name, kind: logSourceKind(id) }))
-  ]
+  for (const l of logged) if (!seen.has(l.id)) seen.set(l.id, l.name)
+  for (const id of runningIds) if (!seen.has(id)) seen.set(id, templateNames.get(id) ?? id)
+  return [...seen].map(([id, name]) => ({ id, name: templateNames.get(id) ?? name, kind: logSourceKind(id) }))
 }
 
 export type LogCategory = 'engines' | 'harnesses'

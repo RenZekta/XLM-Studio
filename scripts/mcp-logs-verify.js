@@ -38,9 +38,9 @@ const TOOLS = 'build:tools', UPDATE = 'build:app:update'
     { id: MODEL, name: 'Qwen' }, { id: BUILD, name: 'Build: llama.cpp (cuda)' }, { id: HARNESS, name: 'Harness: Claude Code' },
     { id: BUILD, name: 'x' }, { id: STOPPED, name: 'Old model' }, { id: INSTALL, name: 'Install: Strata' }
   ]
-  const listed = L.listLogSources(lines, [{ id: MODEL, name: 'Qwen' }])
-  check('the list is running models, then build sources in first-seen order, named by their first line', JSON.stringify(listed.map(s => s.id)) === JSON.stringify([MODEL, BUILD, HARNESS, INSTALL]) && listed[1].name === 'Build: llama.cpp (cuda)')
-  check('a stopped model is not listed', !listed.some(s => s.id === STOPPED))
+  const listed = L.listLogSources(lines, [{ id: MODEL, name: 'Qwen' }, { id: STOPPED, name: 'Renamed' }, { id: 'tpl-3', name: 'Starting' }], [MODEL, 'tpl-3'])
+  check('sources are listed in first-logged order, then running models with no lines', JSON.stringify(listed.map(s => s.id)) === JSON.stringify([MODEL, BUILD, HARNESS, STOPPED, INSTALL, 'tpl-3']) && listed[1].name === 'Build: llama.cpp (cuda)')
+  check('a stopped model stays listed, under its current name', listed.find(s => s.id === STOPPED)?.name === 'Renamed')
   check('categories keep their own kind', listed.filter(s => L.sourceInCategory(s, 'engines')).map(s => s.id).join() === [BUILD, INSTALL].join() && listed.filter(s => L.sourceInCategory(s, 'harnesses')).map(s => s.id).join() === HARNESS)
   check('takeLines from end, from beginning, and without n', L.takeLines([1, 2, 3, 4], 2, 'end').join() === '3,4' && L.takeLines([1, 2, 3, 4], 2, 'beginning').join() === '1,2' && L.takeLines([1, 2], undefined, 'end').length === 2 && L.takeLines([1, 2], 9, 'end').length === 2)
 
@@ -74,7 +74,7 @@ const TOOLS = 'build:tools', UPDATE = 'build:app:update'
   check('logs is on by default', !T.MCP_TOOLS_OFF_BY_DEFAULT.includes('logs'))
 
   const list = await M.toolLogs({ action: 'list' })
-  check('list gives id, name, kind and line count of every source in the menu', list.sources.length === 4 && list.sources[0].id === MODEL && list.sources.find(s => s.id === BUILD).lines === 3 && list.sources.find(s => s.id === HARNESS).kind === 'harness')
+  check('list gives id, name, kind and line count of every source in the menu', list.sources.length === 5 && list.sources.some(s => s.id === STOPPED) && list.sources[0].id === BUILD && list.sources.find(s => s.id === BUILD).lines === 3 && list.sources.find(s => s.id === HARNESS).kind === 'harness')
   check('list engines is only the engine sources', (await M.toolLogs({ action: 'list', category: 'engines' })).sources.map(s => s.id).join() === [BUILD, INSTALL].join())
   check('list harnesses is only the harness sources', (await M.toolLogs({ action: 'list', category: 'harnesses' })).sources.map(s => s.id).join() === HARNESS)
 

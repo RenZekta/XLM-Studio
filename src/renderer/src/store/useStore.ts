@@ -141,6 +141,9 @@ interface AppStore {
   // manually — a listener scoped to LogsView's own mount would lose every
   // log that arrived while the view wasn't mounted, not just hide them.
   logs: { id: string; name: string; stream: 'stdout' | 'stderr' | 'app'; line: string; ts: number; seq?: number }[]
+  // Every source in logs, in the order it first logged. Kept apart because trimming a source's
+  // old lines would otherwise move it within the list.
+  logSources: { id: string; name: string }[]
 
   // Saved parameter layouts (per engine) and the Edit Layout session, if any.
   layoutLibrary: LayoutLibrary
@@ -235,7 +238,7 @@ interface AppStore {
   // manual "Clear" button.
   appendLogs: (entries: { id: string; name: string; stream: 'stdout' | 'stderr' | 'app'; line: string; ts: number }[]) => void
   clearLogs: () => void
-  // Which source the Logs view shows ('all', a running Template or an engine
+  // Which source the Logs view shows ('all', a Template or an engine
   // build); kept here so it survives switching to another tab and back.
   logsSource: string
   setLogsSource: (source: string) => void
@@ -279,6 +282,7 @@ export const useStore = create<AppStore>((set, get) => ({
   quickBaselineActive: true,  // Quick settings is the default baseline
   presetMode: 'quick',        // default to Quick (matches quickBaselineActive)
   logs: [],
+  logSources: [],
   logsSource: 'all',
   layoutLibrary: loadLayoutLibrary(),
   layoutEdit: null,
@@ -447,10 +451,14 @@ export const useStore = create<AppStore>((set, get) => ({
     for (const l of next) counts.set(l.id, (counts.get(l.id) ?? 0) + 1)
     const excess = new Map<string, number>()
     for (const [id, n] of counts) if (n > LOG_LINES_PER_SOURCE) excess.set(id, n - LOG_LINES_PER_SOURCE)
-    if (excess.size === 0) return { logs: next }
-    return { logs: next.filter(l => { const e = excess.get(l.id); if (!e) return true; excess.set(l.id, e - 1); return false }) }
+    const known = new Set(s.logSources.map(x => x.id))
+    const added: { id: string; name: string }[] = []
+    for (const e of entries) if (!known.has(e.id)) { known.add(e.id); added.push({ id: e.id, name: e.name }) }
+    const logSources = added.length ? s.logSources.concat(added) : s.logSources
+    if (excess.size === 0) return { logs: next, logSources }
+    return { logSources, logs: next.filter(l => { const e = excess.get(l.id); if (!e) return true; excess.set(l.id, e - 1); return false }) }
   }),
-  clearLogs: () => { void window.api?.clearLogs?.(); set({ logs: [] }) },
+  clearLogs: () => { void window.api?.clearLogs?.(); set({ logs: [], logSources: [] }) },
   setLogsSource: (source) => set({ logsSource: source }),
 
   requestLayoutGroup: (y) => set((s) => s.layoutEdit ? { layoutGroupRequest: { y, id: (s.layoutGroupRequest?.id ?? 0) + 1 } } : {}),

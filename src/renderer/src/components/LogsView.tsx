@@ -54,7 +54,7 @@ const LogRow = React.memo(function LogRow({ l, name }: { l: LogEntry; name: stri
 // entries (the store keeps collecting them in the background either way, so
 // nothing is lost while paused — resuming shows everything that arrived).
 export default function LogsView() {
-  const { cards, logs: storeLogs, clearLogs, logsSource, setLogsSource } = useStore()
+  const { cards, logs: storeLogs, logSources, clearLogs, logsSource, setLogsSource } = useStore()
   const [paused, setPaused] = useState(false)
   // While paused, freeze the displayed list at what it was the moment Pause
   // was pressed, rather than dropping subsequently-arriving lines entirely.
@@ -90,18 +90,16 @@ export default function LogsView() {
     }
   }, [logs, paused])
 
-  // Engine builds and harnesses are not Templates, so each one that has logged is listed by
-  // the name its first line carried.
   const sources = useMemo(
-    () => listLogSources(storeLogs, cards.filter(c => c.status === 'running').map(c => ({ id: c.template.id, name: c.template.name }))),
-    [storeLogs, cards]
+    () => listLogSources(logSources, cards.map(c => c.template), cards.filter(c => c.status === 'running').map(c => c.template.id)),
+    [logSources, cards]
   )
   const sourceOptions = [
     { value: 'all', label: 'Everything' },
     ...sources.map(s => ({ value: s.id, label: s.name }))
   ]
-  // A model that has stopped is no longer listed, and showing nothing selected
-  // would be worse than showing everything.
+  // A source can leave the list (Clear, or a model stopped before logging anything), and showing
+  // nothing selected would be worse than showing everything.
   const selectedModel = sourceOptions.some(o => o.value === logsSource) ? logsSource : 'all'
 
   const filteredLogs = useCallback(() => {
