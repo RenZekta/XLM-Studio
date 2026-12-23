@@ -39,6 +39,16 @@ export type BlockKind = 'banner' | 'stat' | 'group' | 'divider' | 'estimate' | '
 // The values a sampling preset holds, which a `sampling` block maps onto parameters.
 export const SAMPLING_KEYS = ['temperature', 'topK', 'topP', 'minP', 'repeatPenalty', 'presencePenalty'] as const
 
+// A drafter the engine can also read from a file the user names. `id` is the word the list parameter
+// takes for the drafter the engine finds itself; `detect` is the kind of sidecar file, found beside
+// the model, that fills the path (its name must contain `id`).
+export interface DrafterFile {
+  id: string
+  label: string
+  placeholder?: string
+  detect?: 'draft-model' | 'dflash2'
+}
+
 export interface SpeculationMethod {
   id: string
   label: string
@@ -119,6 +129,8 @@ export interface CardBlock {
   // speculation: the ways to speculate; none chosen is off, shown as "Off" or as `offLabel` ("Default" where the engine
   // speculates by itself when nothing is set)
   methods?: SpeculationMethod[]
+  // speculation: with `arg` a comma-separated list of drafters, each of these may be a file path in it
+  files?: DrafterFile[]
   offLabel?: string
   // speculation: what nothing chosen means, written under the choice
   offDescription?: string
@@ -189,6 +201,7 @@ export function blockBoundArgs(blocks: CardBlock[] | undefined): Set<string> {
     } else if (b.kind === 'moe') {
       for (const a of [b.active, b.cpu]) if (a) out.add(a)
     } else if (b.kind === 'speculation') {
+      if (b.files && b.arg) out.add(b.arg)
       for (const m of b.methods ?? []) {
         for (const a of Object.keys(m.args ?? {})) out.add(a)
         for (const f of m.fields ?? []) out.add(f)
@@ -606,6 +619,18 @@ function checkSpeculationBlock(b: Record<string, unknown>, where: string, input:
     else if (p.type !== type && !(type === 'string' && p.type === 'text')) input.warnings.push(`${where}.auto: \"${arg}\" is ${p.type}, expected ${type}`)
   }
   if (!Array.isArray(b.methods) || b.methods.length === 0) { input.errors.push(`${where}.methods: must be a non-empty list`); return }
+  if (b.files !== undefined) {
+    blockParam(b.arg, ['string', 'text'], `${where}.arg`, input)
+    if (!Array.isArray(b.files) || b.files.length === 0) input.errors.push(`${where}.files: must be a non-empty list`)
+    else b.files.forEach((f, i) => {
+      const w = `${where}.files[${i}]`
+      if (!isObj(f)) { input.errors.push(`${w}: must be an object`); return }
+      if (!isStr(f.id) || !/^[A-Za-z0-9._-]+$/.test(f.id)) input.errors.push(`${w}.id: required, letters, digits, ".", "_" or "-"`)
+      if (!isStr(f.label)) input.errors.push(`${w}.label: required`)
+      if (f.placeholder !== undefined && !isStr(f.placeholder)) input.errors.push(`${w}.placeholder: must be text`)
+      if (f.detect !== undefined && f.detect !== 'draft-model' && f.detect !== 'dflash2') input.errors.push(`${w}.detect: must be "draft-model" or "dflash2"`)
+    })
+  }
   const ids = new Set<string>()
   b.methods.forEach((m, i) => {
     const w = `${where}.methods[${i}]`
@@ -654,7 +679,7 @@ function checkBlocks(raw: unknown, input: LogicInput, hasMemory: boolean): CardB
     if (kind === 'divider' || kind === 'estimate') known.push('label')
     if (kind === 'context') known.push('label', 'arg', 'ladder', 'checks', 'note', 'auto', 'title', 'keywords')
     if (kind === 'mmproj') known.push('label', 'arg', 'fields', 'auto', 'offload', 'device', 'title', 'keywords')
-    if (kind === 'speculation') known.push('label', 'methods', 'offLabel', 'offDescription', 'auto', 'title', 'keywords')
+    if (kind === 'speculation') known.push('label', 'methods', 'arg', 'files', 'offLabel', 'offDescription', 'auto', 'title', 'keywords')
     if (kind === 'sampling') known.push('label', 'map', 'title', 'keywords')
     if (kind === 'server') known.push('label', 'host', 'apiKey', 'title', 'keywords')
     if (kind === 'moe') known.push('label', 'active', 'cpu', 'gpuLayers', 'title', 'keywords')

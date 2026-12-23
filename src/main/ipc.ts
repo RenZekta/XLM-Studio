@@ -5079,9 +5079,8 @@ export function registerIpcHandlers(): void {
     buildToolsPending.set(key, work)
     return work
   })
-  // The GPUs this machine reports, matched to ROCm targets, and every target
-  // that can be chosen by hand.
-  ipcMain.handle('get-rocm-gpus', async () => {
+  // The AMD GPUs this machine reports, matched to ROCm targets.
+  async function detectedAmdGpus(): Promise<{ name: string; gfx: string | null }[]> {
     const detected: { name: string; gfx: string | null }[] = []
     try {
       const si = (await import('systeminformation')).default
@@ -5091,8 +5090,11 @@ export function registerIpcHandlers(): void {
         if (/amd|advanced micro|radeon|ati/i.test(name)) detected.push({ name, gfx: gfxForGpuName(name) })
       }
     } catch { /* detection is a convenience; the list can be used by hand */ }
-    return { detected, gpus: ROCM_GPUS }
-  })
+    return detected
+  }
+  // The GPUs this machine reports, matched to ROCm targets, and every target
+  // that can be chosen by hand.
+  ipcMain.handle('get-rocm-gpus', async () => ({ detected: await detectedAmdGpus(), gpus: ROCM_GPUS }))
   let installingTools = false
   ipcMain.handle('install-build-tools', async (_e, opts: { type: string; mode: 'install' | 'update'; gpuTarget?: string }) => {
     if (!sourceBuildType(opts?.type)) return { success: false, error: `Unknown build type "${opts?.type}".` }
@@ -5141,13 +5143,22 @@ export function registerIpcHandlers(): void {
       // An engine built with an SDK is built with it on the PATH, whether or not the PATH of the app has it.
       let sdk: ReturnType<typeof cardSdk> | null = null
       if (card.engine.sdk) {
-        const prepared = await prepareCardSdk(card.engine.sdk, card.engine.sdkMin, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal })
+        const ctx = await toolsContext()
+        const prepared = await prepareCardSdk(card.engine.sdk, card.engine.sdkMin, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, {
+          rocmGpuTarget: async () => (await detectedAmdGpus()).find(g => g.gfx)?.gfx ?? null,
+          rocmChannel: ctx.rocmChannel,
+          rocmSource: ctx.rocmSource
+        })
         if (prepared.error) {
           log(prepared.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${prepared.error}`, true)
           return { success: false, error: prepared.error }
         }
         sdk = prepared.sdk
         log(cardSdkNote(sdk), true)
+        // "Add build tools to PATH" publishes the newest SDK's path; one downloaded
+        // here changes it, and a running install does not get another sync until the
+        // next tool install or app start.
+        if (sdk.root) void syncBuildToolsPath()
       }
       const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...where, env: sdk?.buildEnv })
       if (!r.ok) log(r.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${r.error}`, true)

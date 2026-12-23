@@ -4,10 +4,11 @@
 // programs with arguments, run without a shell, with every output line sent to
 // the log. Plain Node, so it can be tested without Electron.
 
-import { existsSync, mkdirSync } from 'fs'
-import { dirname, join } from 'path'
+import { existsSync, mkdirSync, readdirSync, promises as fspromises } from 'fs'
+import { dirname, join, relative } from 'path'
 import type { EngineCard } from '../shared/engineCard'
 import { run, BuildFailed, type RunHooks } from './runLogged'
+import { isStaleCmakeLine } from './sourceBuild'
 import { cloneGitEngineFrom, githubCloneUrl, gitVersionLabel, readHeadCommit } from './strataEngine'
 import { writeInstallMarker } from './installMarker'
 
@@ -17,6 +18,38 @@ export interface InstallResult { ok: boolean; path?: string; error?: string }
 
 // Package managers on Windows are .cmd shims, which only a shell can start.
 const NEEDS_SHELL = new Set(['npm', 'npx', 'pnpm', 'yarn'])
+
+// Build folders under a clone: folders holding a CMakeCache.txt. Their contents
+// are regenerable, and their remembered state (detected compilers, the cache
+// entries a preset or the command line seeded) is what survives a failed
+// attempt and makes the next one fail in a new way.
+function findCmakeBuildTrees(dir: string, depth: number, found: string[]): void {
+  let entries: import('fs').Dirent[]
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+  if (entries.some(e => e.isFile() && e.name === 'CMakeCache.txt')) { found.push(dir); return }
+  if (depth === 0) return
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue
+    findCmakeBuildTrees(join(dir, e.name), depth - 1, found)
+  }
+}
+
+async function removeCmakeBuildTrees(root: string): Promise<string[]> {
+  const found: string[] = []
+  // Never the clone root itself, even if a CMakeCache.txt sits there: an engine
+  // configured in its own tree keeps its checkout inside the same folder.
+  let entries: import('fs').Dirent[]
+  try { entries = readdirSync(root, { withFileTypes: true }) } catch { return found }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue
+    findCmakeBuildTrees(join(root, e.name), 1, found)
+  }
+  const removed: string[] = []
+  for (const dir of found) {
+    try { await fspromises.rm(dir, { recursive: true, force: true }); removed.push(dir) } catch { /* in use; left */ }
+  }
+  return removed
+}
 
 export async function installCardEngine(
   card: EngineCard,
@@ -71,7 +104,22 @@ export async function installCardEngine(
       const [cmd, ...rest] = step.run.map(t => t.replace(/\{engineDir\}/g, dest))
       hooks.log(`Step ${i + 1}: ${step.run.join(' ')}`, true)
       const shell = (opts.platform ?? process.platform) === 'win32' && NEEDS_SHELL.has(cmd.toLowerCase())
-      const code = await run(cmd, rest, hooks, { cwd: dest, shell, heartbeat: { everyMs: 30000 }, env: opts.env })
+      // A step that fails on CMake's remembered state (an SDK at a new path, an
+      // interrupted earlier attempt) does not fail on the code: the build folder
+      // itself is what is wrong, and every retry would fail in a new way. Such a
+      // step gets one rerun after the build folders go; real compile errors are
+      // never retried.
+      let sawStaleState = false
+      const watch = (line: string) => { if (isStaleCmakeLine(line)) sawStaleState = true }
+      let code = await run(cmd, rest, hooks, { cwd: dest, shell, heartbeat: { everyMs: 30000 }, env: opts.env, onLine: watch })
+      if (code !== null && code !== 0 && sawStaleState) {
+        const gone = await removeCmakeBuildTrees(dest)
+        if (gone.length > 0) {
+          hooks.log(`CMake's remembered state in this build folder is out of date. Removed ${gone.map(p => relative(dest, p) || '.').join(', ')} and running Step ${i + 1} again from scratch.`, true)
+          sawStaleState = false
+          code = await run(cmd, rest, hooks, { cwd: dest, shell, heartbeat: { everyMs: 30000 }, env: opts.env, onLine: watch })
+        }
+      }
       if (code === null) return { ok: false, error: 'Cancelled' }
       if (code !== 0) return { ok: false, error: `Step ${i + 1} (${cmd}) failed with exit code ${code}. See the log for details.` }
     }

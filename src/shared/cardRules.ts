@@ -211,11 +211,45 @@ export function speculationMethods(b: CardBlock, ctx: CardContext): SpeculationM
 
 const sameValue = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '')
 
+// The path the user gave a drafter, kept in the Template also while the drafter is not in use.
+export const drafterPathKey = (id: string): string => `__drafter_${id}`
+
+// The drafters named in the list of a block with `files`: id to path, "" for the engine's own.
+export function drafterSlots(b: CardBlock, args: Record<string, unknown>): Map<string, string> {
+  const files = b.files ?? []
+  const out = new Map<string, string>()
+  for (const token of String(args[b.arg ?? ''] ?? '').split(',').map(t => t.trim()).filter(Boolean)) {
+    if (token === 'none') continue
+    if (files.some(f => f.id === token)) { out.set(token, ''); continue }
+    // A path belongs to the field it was typed in, else to the drafter its file name names.
+    const name = token.slice(token.lastIndexOf('/') + 1).toLowerCase()
+    const file = files.find(f => String(args[drafterPathKey(f.id)] ?? '').trim() === token)
+      ?? [...files].reverse().find(f => name.includes(f.id)) ?? files[0]
+    if (file) out.set(file.id, token)
+  }
+  return out
+}
+
+// A path with a comma cannot be part of the list, so the drafter is named by its id instead.
+export function drafterList(b: CardBlock, ids: Iterable<string>, args: Record<string, unknown>): string {
+  const wanted = new Set(ids)
+  return (b.files ?? []).filter(f => wanted.has(f.id)).map(f => {
+    const path = String(args[drafterPathKey(f.id)] ?? '').trim()
+    return path && !path.includes(',') ? path : f.id
+  }).join(',')
+}
+
 // The method whose values are all set as it says, or null (off, or a mix the user made). What a
 // method lists in `fields` is the user's to tune, so it is applied when the method is chosen but
 // does not decide whether the method is the one in use.
 export function speculationActive(b: CardBlock, params: Map<string, CommandParam>, args: Record<string, unknown>, ctx: CardContext): string | null {
+  const slots = b.files && b.arg ? drafterSlots(b, args) : null
   for (const m of speculationMethods(b, ctx)) {
+    if (slots?.size && b.arg) {
+      const ids = String(m.args[b.arg] ?? '').split(',')
+      if (ids.length === slots.size && ids.every(id => slots.has(id))) return m.id
+      continue
+    }
     const all = Object.entries(m.args)
     const identity = all.filter(([arg]) => !(m.fields ?? []).includes(arg))
     const entries = identity.length > 0 ? identity : all
@@ -243,6 +277,10 @@ export function applySpeculationMethod(card: EngineCard, b: CardBlock, methodId:
     if (!p) continue
     const c = coerceParamValue(p, dyn(raw, { ...ctx, args: next }))
     next = setArgValue(p, next, arg, 'value' in c ? c.value : null)
+  }
+  if (b.files && b.arg && typeof chosen.args[b.arg] === 'string') {
+    const list = drafterList(b, String(chosen.args[b.arg]).split(','), next)
+    if (list) next[b.arg] = list
   }
   return next
 }

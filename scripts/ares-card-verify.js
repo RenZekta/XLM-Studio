@@ -93,9 +93,24 @@ check('the context block shows no note, like the other editors', !card.params.bl
 const spec = card.params.blocks.find(b => b.kind === 'speculation')
 check('the speculation block says what nothing chosen means, in one short line', spec.offLabel === 'Automatic' && /MTP block/.test(spec.offDescription) && /DFlash is never picked by itself/.test(spec.offDescription) && spec.offDescription.length <= 120, String(spec.offDescription.length))
 const drafters = card.params.categories.flatMap(c => c.commands).find(c => c.arg === '--drafters')
-check('the Drafters default is one rule, not a list of model names (Ares issue 408), and stays short', /by name or by file/.test(drafters.description) && !/none for Flash-Next and Qwen4-35B-A3B files/.test(drafters.description) && /--drafters <file>/.test(drafters.description) && drafters.description.length <= 400, String(drafters.description.length))
+check('the Drafters default is one rule, not a list of model names (Ares issue 408), and stays short', /by name or by file/.test(drafters.description) && !/none for Flash-Next and Qwen4-35B-A3B files/.test(drafters.description) && /file path in the list/.test(drafters.description) && drafters.description.length <= 400, String(drafters.description.length))
 const both = spec.methods.find(m => m.id === 'both')
 check('the combined method sends both drafters', tokens(both.args).join(' ') === '--drafters mtp,dflash')
+
+// ----- drafter files -----
+const choose = (id, args) => R.applySpeculationMethod(card, spec, id, args, ctx())
+const active = args => R.speculationActive(spec, R.cardParamMap(card), args, ctx())
+const paths = { __drafter_mtp: '/m/mtp-q2_0.gguf', __drafter_dflash: '/m/dflash-a.gguf' }
+let d = choose('both', paths)
+check('a chosen method sends the files of its drafters', d['--drafters'] === '/m/mtp-q2_0.gguf,/m/dflash-a.gguf' && active(d) === 'both', d['--drafters'])
+d = choose('dflash', d)
+check('the other drafter\'s path is kept but not sent', d['--drafters'] === '/m/dflash-a.gguf' && d.__drafter_mtp === paths.__drafter_mtp && active(d) === 'dflash', d['--drafters'])
+check('a file and a fetched drafter combine', choose('both', { __drafter_dflash: '/m/dflash-a.gguf' })['--drafters'] === 'mtp,/m/dflash-a.gguf')
+check('a path set elsewhere is read by its name', active({ '--drafters': '/x/DFlash-b.gguf' }) === 'dflash' && active({ '--drafters': '/x/block.gguf,dflash' }) === 'both')
+check('a path being typed stays with its field', R.drafterSlots(spec, { '--drafters': '/m', __drafter_dflash: '/m' }).get('dflash') === '/m')
+check('a path with a comma is not sent', choose('mtp', { __drafter_mtp: '/a,b/mtp.gguf' })['--drafters'] === 'mtp')
+check('Automatic and None send no file', choose(null, d)['--drafters'] === undefined && choose('none', d)['--drafters'] === 'none' && active({ '--drafters': 'none' }) === 'none')
+check('the remembered paths never reach the command line', tokens(paths).length === 0)
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
 process.exit(failed ? 1 : 0)

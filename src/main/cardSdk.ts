@@ -7,10 +7,11 @@
 // does for the builds it makes itself.
 
 import type { EngineCard } from '../shared/engineCard'
+import { rocmGpu, rocmOsFor, type RocmSdkSource } from '../shared/rocm'
 import { cudaRuntimeEnv, cudaToolchain, findCudaRoot } from './cudaSdk'
 import { installCudaRedist } from './cudaRedist'
 import type { DownloadHooks } from './cudaInstaller'
-import { findInstalledRocm, rocmRuntimeEnv, rocmToolchain, systemHipRoot } from './rocmSdk'
+import { findInstalledRocm, installRocmSdk, rocmRuntimeEnv, rocmToolchain, systemHipRoot, type RocmChannel } from './rocmSdk'
 
 export type CardSdkKind = NonNullable<EngineCard['engine']['sdk']>
 
@@ -53,17 +54,40 @@ export function cardSdkNote(sdk: CardSdk): string {
 }
 
 // The SDK for an install, installing it first where the app can and none fits: the CUDA toolkit on Linux comes
-// from NVIDIA's archives (cudaRedist.ts, no root needed). A failed install is returned as `error`, so that the
-// engine's build is not started to fail on a missing compiler.
+// from NVIDIA's archives (cudaRedist.ts, no root needed), the ROCm SDK from AMD's releases, one tarball per GPU
+// family (rocmSdk.ts, no root needed either). A failed install is returned as `error`, so that the engine's
+// build is not started to fail on a missing compiler.
 export async function prepareCardSdk(
   kind: CardSdkKind, minVersion: string | undefined, enginesFolder: string, hooks: DownloadHooks,
-  deps: { install?: typeof installCudaRedist; platform?: string } = {}
+  deps: {
+    install?: typeof installCudaRedist
+    platform?: string
+    // The ROCm SDK is downloaded per GPU family: the caller answers with the gfx target of
+    // this machine's AMD GPU, null when there is none or it is not recognized.
+    rocmGpuTarget?: () => Promise<string | null>
+    rocmChannel?: RocmChannel
+    rocmSource?: RocmSdkSource
+  } = {}
 ): Promise<{ sdk: CardSdk; error?: string }> {
   const platform = deps.platform ?? process.platform
   const sdk = cardSdk(kind, enginesFolder, platform, minVersion)
-  if (sdk.root || kind !== 'cuda' || platform !== 'linux') return { sdk }
-  hooks.log(`No ${sdk.label}${minVersion ? ` ${minVersion} or newer` : ''} was found, so the app installs one from NVIDIA's archives (no administrator rights needed).`, true)
-  const res = await (deps.install ?? installCudaRedist)({ rootDir: enginesFolder, minVersion }, hooks)
-  if (!res.ok) return { sdk, error: res.error === 'Cancelled' ? 'Cancelled' : `The CUDA toolkit could not be installed: ${res.error}` }
-  return { sdk: cardSdk(kind, enginesFolder, platform, minVersion) }
+  if (sdk.root) return { sdk }
+  if (kind === 'cuda' && platform === 'linux') {
+    hooks.log(`No ${sdk.label}${minVersion ? ` ${minVersion} or newer` : ''} was found, so the app installs one from NVIDIA's archives (no administrator rights needed).`, true)
+    const res = await (deps.install ?? installCudaRedist)({ rootDir: enginesFolder, minVersion }, hooks)
+    if (!res.ok) return { sdk, error: res.error === 'Cancelled' ? 'Cancelled' : `The CUDA toolkit could not be installed: ${res.error}` }
+    return { sdk: cardSdk(kind, enginesFolder, platform, minVersion) }
+  }
+  if (kind === 'rocm') {
+    const os = rocmOsFor(platform)
+    if (!os) return { sdk }
+    hooks.log(`No ${sdk.label} was found, so the app installs one for this GPU from AMD's releases (no administrator rights needed).`, true)
+    const gfx = await deps.rocmGpuTarget?.() ?? null
+    const gpu = gfx ? rocmGpu(gfx) : undefined
+    if (!gpu) return { sdk, error: 'No AMD GPU with a known ROCm target was detected, so no ROCm SDK could be chosen. Install a ROCm SDK yourself and run the install again.' }
+    const res = await installRocmSdk({ rootDir: enginesFolder, family: gpu.family, channel: deps.rocmChannel ?? 'stable', os, source: deps.rocmSource ?? 'tarball', gfx: gpu.gfx }, hooks)
+    if (!res.ok) return { sdk, error: res.error === 'Cancelled' ? 'Cancelled' : `The ROCm SDK could not be installed: ${res.error}` }
+    return { sdk: cardSdk(kind, enginesFolder, platform, minVersion) }
+  }
+  return { sdk }
 }

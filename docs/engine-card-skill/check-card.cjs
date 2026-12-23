@@ -892,6 +892,21 @@ function checkSpeculationBlock(b, where, input) {
     input.errors.push(`${where}.methods: must be a non-empty list`);
     return;
   }
+  if (b.files !== void 0) {
+    blockParam(b.arg, ["string", "text"], `${where}.arg`, input);
+    if (!Array.isArray(b.files) || b.files.length === 0) input.errors.push(`${where}.files: must be a non-empty list`);
+    else b.files.forEach((f, i) => {
+      const w = `${where}.files[${i}]`;
+      if (!isObj(f)) {
+        input.errors.push(`${w}: must be an object`);
+        return;
+      }
+      if (!isStr(f.id) || !/^[A-Za-z0-9._-]+$/.test(f.id)) input.errors.push(`${w}.id: required, letters, digits, ".", "_" or "-"`);
+      if (!isStr(f.label)) input.errors.push(`${w}.label: required`);
+      if (f.placeholder !== void 0 && !isStr(f.placeholder)) input.errors.push(`${w}.placeholder: must be text`);
+      if (f.detect !== void 0 && f.detect !== "draft-model" && f.detect !== "dflash2") input.errors.push(`${w}.detect: must be "draft-model" or "dflash2"`);
+    });
+  }
   const ids = /* @__PURE__ */ new Set();
   b.methods.forEach((m, i) => {
     const w = `${where}.methods[${i}]`;
@@ -965,7 +980,7 @@ function checkBlocks(raw, input, hasMemory) {
     if (kind === "divider" || kind === "estimate") known.push("label");
     if (kind === "context") known.push("label", "arg", "ladder", "checks", "note", "auto", "title", "keywords");
     if (kind === "mmproj") known.push("label", "arg", "fields", "auto", "offload", "device", "title", "keywords");
-    if (kind === "speculation") known.push("label", "methods", "offLabel", "offDescription", "auto", "title", "keywords");
+    if (kind === "speculation") known.push("label", "methods", "arg", "files", "offLabel", "offDescription", "auto", "title", "keywords");
     if (kind === "sampling") known.push("label", "map", "title", "keywords");
     if (kind === "server") known.push("label", "host", "apiKey", "title", "keywords");
     if (kind === "moe") known.push("label", "active", "cpu", "gpuLayers", "title", "keywords");

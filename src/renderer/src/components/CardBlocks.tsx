@@ -14,6 +14,7 @@ import type { EngineCard } from '../../../shared/engineCard'
 import { ChatTemplateBlock, ReasoningBlock } from './ChatBlocks'
 import { MmprojBlock } from './MmprojBlock'
 import { AutoSpec } from './AutoSpec'
+import { DrafterSpeculation } from './DrafterSpeculation'
 import { OverrideBlock } from './OverrideBlock'
 import { MoeBlock } from './MoeBlock'
 import { AutoContext } from './AutoContext'
@@ -111,7 +112,8 @@ function PlainContext({ block: b, params, shown, ctx, disabled, isDisabled, upda
 // Speculative decoding: one way of speculating at a time (or none). Choosing sets what the
 // method says and clears what the others set; the method's own parameters show below it.
 export function SpeculationBlock(env: BlockEnv) {
-  return env.block.auto ? <AutoSpec {...env} /> : <PlainSpeculation {...env} />
+  if (env.block.auto) return <AutoSpec {...env} />
+  return env.block.files ? <DrafterSpeculation {...env} /> : <PlainSpeculation {...env} />
 }
 
 function PlainSpeculation({ block: b, card, params, shown, args, ctx, disabled, commit, renderField }: BlockEnv) {

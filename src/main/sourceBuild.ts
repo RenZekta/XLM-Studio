@@ -563,6 +563,13 @@ export function isStaleCmakeLine(line: string): boolean {
     || /include could not find requested file/i.test(line)
     || /CMakeCache\.txt directory .* is different than the directory/i.test(line)
     || /does not match the generator used previously/i.test(line)
+    // CMake wipes the cache itself when a compiler variable changes (an SDK at
+    // a new path, say). The wipe also discards the -D options from the command
+    // line, so a run that dies after this notice failed on the cache's old
+    // state, not on the code; the next run fails differently every time.
+    || /You have changed variables that require your cache to be deleted/i.test(line)
+    // The cached compiler-features table of a run interrupted mid-detection.
+    || /No known features for .* compiler/i.test(line)
 }
 
 // The generator the arguments ask for (-G name or -Gname), if any.

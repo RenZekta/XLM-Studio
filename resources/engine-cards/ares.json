@@ -82,7 +82,7 @@
           {
             "arg": "--drafters",
             "label": "Drafters",
-            "description": "Drafters that take part, separated by commas: mtp (the model's MTP block), dflash (its DFlash2 drafter, fetched on first use) or none (no speculation). Default: the MTP block where it pays, by name or by file; a mixture of experts is weighed at its first load. A drafter from a file of its own: write --drafters <file> in Custom Arguments.",
+            "description": "Drafters that take part, separated by commas: mtp (the model's MTP block), dflash (its DFlash2 drafter, fetched on first use) or none (no speculation). Default: the MTP block where it pays, by name or by file; a mixture of experts is weighed at its first load. A file path in the list is a drafter from a file of its own.",
             "type": "string",
             "placeholder": "mtp",
             "common": true
@@ -973,6 +973,21 @@
         "kind": "speculation",
         "section": "Model",
         "label": "Speculative Decoding",
+        "arg": "--drafters",
+        "files": [
+          {
+            "id": "mtp",
+            "label": "MTP File",
+            "placeholder": "Empty: the model's own block",
+            "detect": "draft-model"
+          },
+          {
+            "id": "dflash",
+            "label": "DFlash File",
+            "placeholder": "Empty: fetched on first use",
+            "detect": "dflash2"
+          }
+        ],
         "offLabel": "Automatic",
         "methods": [
           {

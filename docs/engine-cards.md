@@ -458,7 +458,12 @@ and `strata.json`, are complete examples).
   other methods set; the `fields` of the chosen method are shown under it. What a
   method lists in `fields` is the user's to tune: it is set when the method is chosen
   and does not decide whether the method counts as chosen. A method with `when`
-  is offered only while it holds, for example `model.hasMtp`. `auto` gives the block the
+  is offered only while it holds, for example `model.hasMtp`. For an engine that takes a
+  comma-separated list of drafters, name that parameter in `arg` and list in `files` the drafters
+  that can also come from a file: `id` (the word the list takes), `label`, `placeholder`, and
+  `detect` (`draft-model` or `dflash2`), which fills the path from a sidecar file beside the model
+  whose name contains `id`. Each drafter of the chosen method gets a path field; a filled path is
+  sent in place of the id. `auto` gives the block the
   app's own handling of the llama.cpp engine instead: the method is found from the model's
   files (and its own multi-token-prediction head) and applied once, the methods are the
   engine's tiers T1 to T6 with their own draft settings, the n-gram modifiers stack on
