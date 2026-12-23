@@ -67,3 +67,8 @@ Thumbs.db
 
 # Written before every build by scripts/write-build-info.js
 resources/build-info.json
+
+# Keep open (dev runs use the repo as the app folder)
+watchdog.armed
+watchdog.sh
+running-engines.json

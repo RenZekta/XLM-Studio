@@ -1837,7 +1837,7 @@ function validateEngineCard(raw, opts = {}) {
   const warnings = [];
   if (!isObj3(raw)) return { card: null, errors: ["The file must hold one JSON object."], warnings };
   if (raw.extends !== void 0) return validateForkCard(raw);
-  unknownKeys(raw, ["cardVersion", "id", "label", "description", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory", ...opts.native ? ["native"] : []], "card", warnings);
+  unknownKeys(raw, ["cardVersion", "id", "label", "description", "priority", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory", ...opts.native ? ["native"] : []], "card", warnings);
   checkIdentity(raw, errors, !!opts.native);
   if (opts.native) {
     if (!isStr2(raw.native)) errors.push("native: required in a card shipped for a built-in engine, saying what the app does itself");
@@ -1847,7 +1847,7 @@ function validateEngineCard(raw, opts = {}) {
   if (!isObj3(raw.engine) || !isStr2(raw.engine.folder)) errors.push("engine.folder: required, the engine's folder name inside the engines folder");
   else {
     folder = raw.engine.folder.trim();
-    unknownKeys(raw.engine, ["folder", "platforms", "detect", "modelExtensions", "sdk", "sdkMin"], "engine", warnings);
+    unknownKeys(raw.engine, ["folder", "platforms", "detect", "modelExtensions", "architectures", "sdk", "sdkMin"], "engine", warnings);
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith(".")) errors.push("engine.folder: must be a plain folder name");
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`);
   }
@@ -1860,6 +1860,13 @@ function validateEngineCard(raw, opts = {}) {
       platforms = CARD_OSES.filter((os) => p.includes(os));
       if (platforms.length !== p.length) warnings.push("engine.platforms: a system is listed twice");
     }
+  }
+  if (raw.priority !== void 0 && !(typeof raw.priority === "number" && Number.isFinite(raw.priority))) errors.push("priority: must be a number");
+  let architectures;
+  if (isObj3(raw.engine) && raw.engine.architectures !== void 0) {
+    const a = raw.engine.architectures;
+    if (!Array.isArray(a) || a.length === 0 || a.some((x) => !isStr2(x))) errors.push('engine.architectures: must be a list of GGUF architecture names ("qwen35")');
+    else architectures = a;
   }
   let modelExtensions;
   if (isObj3(raw.engine) && raw.engine.modelExtensions !== void 0) {
@@ -1983,7 +1990,8 @@ function validateEngineCard(raw, opts = {}) {
       id: raw.id,
       label: raw.label.trim(),
       description: typeof raw.description === "string" ? raw.description : void 0,
-      engine: { folder, ...platforms ? { platforms } : {}, ...modelExtensions ? { modelExtensions } : {}, ...sdk ? { sdk } : {}, ...sdkMin ? { sdkMin } : {}, detect },
+      ...typeof raw.priority === "number" ? { priority: raw.priority } : {},
+      engine: { folder, ...platforms ? { platforms } : {}, ...modelExtensions ? { modelExtensions } : {}, ...architectures ? { architectures } : {}, ...sdk ? { sdk } : {}, ...sdkMin ? { sdkMin } : {}, detect },
       ...opts.native && isStr2(raw.native) ? { native: raw.native } : {},
       ...source ? { source } : {},
       ...install ? { install } : {},

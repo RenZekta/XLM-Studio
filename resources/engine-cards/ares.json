@@ -2,6 +2,7 @@
   "cardVersion": 1,
   "id": "ares",
   "label": "Ares",
+  "priority": 10,
   "description": "An inference server with an OpenAI-compatible API for the qwen35 (Qwen3.8 27B, Qwen3.5) and qwen4exp (Qwen3.8 Flash-Next, Qwen4 35B-A3B) GGUF models, on NVIDIA GPUs through CUDA or any GPU with a Vulkan driver. Linux only. Built from source: it needs Rust 1.95 or newer, glslc, and for NVIDIA cards the CUDA toolkit 13.0 or newer (nvcc).",
   "engine": {
     "folder": "Ares",

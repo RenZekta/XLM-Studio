@@ -7,9 +7,19 @@ import type {
 import type { EngineCleanupSettings } from '../shared/engineCleanup'
 import type { EngineId } from '../shared/engines'
 import type { EngineCardInfo } from '../shared/engineCard'
+import type { DataSyncConfig, DataSyncStatus } from '../shared/dataSync'
+import { syncUiPrefs } from './uiPrefs'
 import type { HarnessSettings, HarnessState } from '../shared/harnesses'
 
+try { syncUiPrefs(window.localStorage) } catch (err) { console.error('[data-sync] preferences:', err) }
+
 const api = {
+  setKeepOpen: (enabled: boolean) => ipcRenderer.invoke('set-keep-open', enabled) as Promise<{ success: boolean }>,
+  getDataSync: () => ipcRenderer.invoke('get-data-sync') as Promise<DataSyncStatus>,
+  setDataSync: (config: DataSyncConfig) => ipcRenderer.invoke('set-data-sync', config) as Promise<{ success: boolean; error?: string }>,
+  reorderTrackedBackends: (orderedIds: string[]) => ipcRenderer.invoke('reorder-tracked-backends', orderedIds) as Promise<{ success: boolean }>,
+  getHarnessOrder: () => ipcRenderer.invoke('get-harness-order') as Promise<string[]>,
+  setHarnessOrder: (order: string[]) => ipcRenderer.invoke('set-harness-order', order) as Promise<{ success: boolean }>,
   // ----- Models -----
   listModels: () => ipcRenderer.invoke('list-models') as Promise<ModelGroup[]>,
   deleteModel: (filePath: string, onlyThisFile?: boolean) => ipcRenderer.invoke('delete-model', filePath, onlyThisFile),
@@ -224,7 +234,7 @@ const api = {
   // ----- Base URL Override -----
   getBaseUrlOverride: () => ipcRenderer.invoke('get-base-url-override') as Promise<any>,
   setBaseUrlOverride: (opts: any) => ipcRenderer.invoke('set-base-url-override', opts) as Promise<{ success: boolean }>,
-  getLaunchSettings: () => ipcRenderer.invoke('get-launch-settings') as Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean }>,
+  getLaunchSettings: () => ipcRenderer.invoke('get-launch-settings') as Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean; keepOpen: boolean }>,
   setLaunchOnStartup: (enabled: boolean) => ipcRenderer.invoke('set-launch-on-startup', enabled) as Promise<{ success: boolean }>,
   setAutostartMainTemplates: (enabled: boolean) => ipcRenderer.invoke('set-autostart-main-templates', enabled) as Promise<{ success: boolean }>,
   // ----- Engines (git-installed engines, tracker auto-update, Strata) -----

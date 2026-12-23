@@ -1,3 +1,4 @@
+import { runOnLabel, type RunOn } from '../../../shared/runOn'
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { useOutsideClick } from '../hooks/useOutsideClick'
@@ -31,7 +32,7 @@ interface SessionData {
   prefillPoints: PrefillPoint[]
 }
 interface ActiveSessionSummary { sessionId: string; templateId: string; templateName: string; startedAt: number }
-interface HistorySessionSummary { id: string; templateId: string; templateNameSnapshot: string; startedAt: number; endedAt: number | null }
+interface HistorySessionSummary { id: string; templateId: string; templateNameSnapshot: string; startedAt: number; endedAt: number | null; runOn?: RunOn }
 
 // A "selection key" uniquely identifies either a live active session (by
 // templateId, since that's what the backend keys live polling on) or an
@@ -291,6 +292,7 @@ export default function MonitoringView() {
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.templateNameSnapshot}</div>
                           <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{fmtTime(s.startedAt)} · {fmtDuration(s.startedAt, s.endedAt)}</div>
+                          {s.runOn && <div style={{ fontSize: 10, color: 'var(--text-muted)' }} title={runOnLabel(s.runOn)}>{s.runOn.os.split(' ')[0]} · {s.runOn.engine}</div>}
                         </div>
                       </div>
                     )

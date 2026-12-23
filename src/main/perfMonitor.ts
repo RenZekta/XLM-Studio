@@ -26,6 +26,7 @@ import { randomUUID } from 'crypto'
 import * as http from 'http'
 import { BrowserWindow, ipcMain, dialog } from 'electron'
 import { engineDef, type EngineId } from '../shared/engines'
+import type { RunOn } from '../shared/runOn'
 import { parseStrataMetrics, parseStrataLogLine } from './strataMetrics'
 import { syncAresMetrics, type AresSyncState } from '../shared/aresMetrics'
 import { basaltToLlamaMetrics } from '../shared/basaltMetrics'
@@ -38,6 +39,7 @@ export interface PerfSessionMeta {
   templateNameSnapshot: string
   startedAt: number
   endedAt: number | null
+  runOn?: RunOn
 }
 export interface PerfSessionData extends PerfSessionMeta {
   genPoints: PerfGenPoint[]
@@ -289,7 +291,7 @@ export function initPerfMonitor(appRoot: string, opts: {
   if (!existsSync(SESSIONS_DIR)) { try { mkdirSync(SESSIONS_DIR, { recursive: true }) } catch {} }
 }
 
-export function startTracking(templateId: string, port: number, templateName: string, engine: EngineId = 'llama.cpp', apiKey?: string) {
+export function startTracking(templateId: string, port: number, templateName: string, engine: EngineId = 'llama.cpp', apiKey?: string, runOn?: RunOn) {
   // A card engine is polled only when its card says it serves metrics.
   const cardMetrics = engineDef(engine).card?.launch.metrics
   if (engineDef(engine).card && cardMetrics?.format !== 'prometheus' && cardMetrics?.format !== 'ares' && cardMetrics?.format !== 'basalt') return
@@ -298,6 +300,7 @@ export function startTracking(templateId: string, port: number, templateName: st
     id: randomUUID(),
     templateId,
     templateNameSnapshot: templateName,
+    runOn,
     startedAt: Date.now(),
     endedAt: null,
     genPoints: [],
@@ -361,7 +364,7 @@ export function stopTracking(templateId: string) {
   index.push({
     id: entry.session.id, templateId: entry.session.templateId,
     templateNameSnapshot: entry.session.templateNameSnapshot,
-    startedAt: entry.session.startedAt, endedAt: entry.session.endedAt
+    startedAt: entry.session.startedAt, endedAt: entry.session.endedAt, runOn: entry.session.runOn
   })
   saveIndex(index)
   pruneHistory()

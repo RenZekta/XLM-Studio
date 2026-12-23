@@ -187,7 +187,13 @@ interface LlamaCppApi {
   // Base URL override
   getBaseUrlOverride: () => Promise<any>
   setBaseUrlOverride: (opts: any) => Promise<{ success: boolean }>
-  getLaunchSettings: () => Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean }>
+  getLaunchSettings: () => Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean; keepOpen: boolean }>
+  setKeepOpen: (enabled: boolean) => Promise<{ success: boolean }>
+  getDataSync: () => Promise<import('../../shared/dataSync').DataSyncStatus>
+  setDataSync: (config: import('../../shared/dataSync').DataSyncConfig) => Promise<{ success: boolean; error?: string }>
+  reorderTrackedBackends: (orderedIds: string[]) => Promise<{ success: boolean }>
+  getHarnessOrder: () => Promise<string[]>
+  setHarnessOrder: (order: string[]) => Promise<{ success: boolean }>
   setLaunchOnStartup: (enabled: boolean) => Promise<{ success: boolean }>
   setAutostartMainTemplates: (enabled: boolean) => Promise<{ success: boolean }>
   updateTrackedEngines: () => Promise<{ updated: string[]; errors: string[] }>

@@ -3,7 +3,7 @@ import { useStore } from '../store/useStore'
 import { FolderOpen, ChevronDown, Terminal } from 'lucide-react'
 import type { Template, CommandsSchema, BackendVersion, EngineValues } from '../../../shared/types'
 import { modelGroupLabel } from '../../../shared/modelSource'
-import { ENGINES, ENGINE_IDS, engineDef, engineOf, type EngineId } from '../../../shared/engines'
+import { ENGINES, ENGINE_IDS, engineDef, engineOf, isPreferredEngine, type EngineId } from '../../../shared/engines'
 import { cardPlatformsLabel, cardSupportsPlatform } from '../../../shared/engineCard'
 import { hostPlatform } from './SourceBuildPanel'
 
@@ -11,7 +11,7 @@ import { modelEntryHasPath, modelNameOfPath } from '../../../shared/ggufShards'
 import { buildStrataQuickBaseline } from '../../../shared/strata'
 import { backendTypeGroupLabel } from '../../../shared/backendType'
 import { versionsOfRepo } from '../../../shared/engineVariants'
-import { backendsOfEngine, globalBackendOf, resolveEngineBackend, autoEngineFor, missingEngineFor, suggestedEngineFor } from '../utils/engineBackends'
+import { backendsOfEngine, globalBackendOf, resolveEngineBackend, autoEngineFor, missingEngineFor, suggestedEngineFor, type EngineArchs } from '../utils/engineBackends'
 import CmdParamsEditor from './CmdParamsEditor'
 import EngineParamsEditor from './EngineParamsEditor'
 import CardParamsEditor from './CardParamsEditor'
@@ -82,15 +82,16 @@ export default function CreateModal() {
   const [backendVersion, setBackendVersion] = useState('')
   const [backendKey, setBackendKey] = useState('')
   const [backendType, setBackendType] = useState<string | null>(null)
-  // The engine is picked once, when the form opens for a model: the first
-  // model-specific engine that is installed and accepts it, else llama.cpp.
-  // Later model changes never switch it (a hint offers the switch instead).
+  // A new Template follows the model's preferred engine (see autoEngineFor) until an engine is
+  // picked by hand. An existing Template never switches by itself.
   const [engine, setEngine] = useState<EngineId>(() =>
     editingTemplate ? engineOf(editingTemplate) : autoEngineFor(prefillModelPath ? useStore.getState().ggufMetadata[prefillModelPath] : undefined, backends, prefillModelPath || undefined))
   // Values of engines this Template was switched away from, restored when
   // one is picked again.
   const [parked, setParked] = useState<Partial<Record<EngineId, EngineValues>>>(() => ({ ...(editingTemplate?.engineValues || {}) }))
   const [modelPath, setModelPath] = useState('')
+  const enginePicked = useRef(false)
+  const [builtArchs, setBuiltArchs] = useState<EngineArchs>({})
   const [serverPort, setServerPort] = useState(8080)
   // Anchor DOM node for CmdParamsEditor's header
   // portal (Settings/Parameters toggles + CPU/model/Free-VRAM banners) — kept
@@ -309,11 +310,26 @@ export default function CreateModal() {
       pinTo(undefined)
     }
   }
-  // Model-specific engines that accept the chosen model, shown as a hint.
+  // Engines ranked by priority are asked which architectures their installed build runs.
+  useEffect(() => {
+    let stale = false
+    void Promise.all(ENGINE_IDS.filter(id => ENGINES[id].kind === 'generic' && isPreferredEngine(ENGINES[id])).map(async id => {
+      const build = globalBackendOf(id, backends, activeBackend, engineGlobals)
+      const facts = build ? await window.api.getEngineFacts(id, build.path, build.exe).catch(() => null) : null
+      return [id, facts?.architectures ?? null] as const
+    })).then(found => { if (!stale) setBuiltArchs(Object.fromEntries(found)) })
+    return () => { stale = true }
+  }, [backends, activeBackend, engineGlobals])
+  const chosenMeta = modelPath ? ggufMetadata[modelPath] : undefined
+  useEffect(() => {
+    if (editingTemplate || enginePicked.current || !modelPath) return
+    switchEngine(autoEngineFor(chosenMeta, backends, modelPath, builtArchs))
+  }, [modelPath, chosenMeta, backends, builtArchs])
+  // Engines preferred for the chosen model, shown as a hint.
   const modelMeta = modelPath ? ggufMetadata[modelPath] : undefined
-  const suggestedId = suggestedEngineFor(modelMeta, backends, modelPath || undefined)
+  const suggestedId = suggestedEngineFor(modelMeta, backends, modelPath || undefined, builtArchs)
   const suggested = suggestedId ? engineDef(suggestedId) : undefined
-  const missingEngine = missingEngineFor(modelMeta, backends, modelPath || undefined)
+  const missingEngine = missingEngineFor(modelMeta, backends, modelPath || undefined, builtArchs)
   // The verdict of the engine this Template would run on.
   const engineInfo = strataInfoFor(modelMeta, shownBuild?.backendKey)
   // Another installed Strata engine that runs this file when the one this
@@ -461,7 +477,7 @@ export default function CreateModal() {
                 <SelectMenu
                   variant="field"
                   value={engine}
-                  onChange={id => switchEngine(id as EngineId)}
+                  onChange={id => { enginePicked.current = true; switchEngine(id as EngineId) }}
                   options={(ENGINES[engine] ? ENGINE_IDS : [...ENGINE_IDS, engine])
                     // An engine that does not run on this system is only offered to a Template that already has it.
                     .filter(id => id === engine || !notHere(id))
@@ -588,12 +604,14 @@ export default function CreateModal() {
                   )}
                 </div>
               )}
-              {modelPath && engine !== 'strata' && suggested && (
+              {modelPath && engine !== 'strata' && suggested && suggested.id !== engine && (
                 <div className="form-hint">
-                  {suggested.label} can run this model ({suggested.modelExtensions ? `a ${suggested.modelExtensions.join(' / ')} file` : STRATA_VERDICT_TEXT[modelMeta?.strata?.kind || 'known'].toLowerCase()}).{' '}
+                  {suggested.label} can run this model ({suggested.modelExtensions ? `a ${suggested.modelExtensions.join(' / ')} file`
+                    : suggested.kind === 'generic' ? `${modelMeta?.architecture} architecture`
+                    : STRATA_VERDICT_TEXT[modelMeta?.strata?.kind || 'known'].toLowerCase()}).{' '}
                   {missingEngine === suggested.id
                     ? `It is not installed: install it from Settings > Engine Tracker.`
-                    : <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchEngine(suggested.id)}>Use {suggested.label}</button>}
+                    : <button type="button" className="btn btn-ghost btn-sm" onClick={() => { enginePicked.current = true; switchEngine(suggested.id) }}>Use {suggested.label}</button>}
                 </div>
               )}
             </div>

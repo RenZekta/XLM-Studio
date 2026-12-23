@@ -48,6 +48,10 @@ export interface EngineDef {
   card?: EngineCard
   // The file extensions of the models an engine with a format of its own runs (".basalt").
   modelExtensions?: string[]
+  // See EngineCard.priority.
+  priority?: number
+  // The GGUF architectures an engine runs, when its installed build cannot be asked.
+  architectures?: string[]
   // The Template names an engine whose card is not loaded.
   missing?: boolean
 }
@@ -105,7 +109,9 @@ export function isEngineId(x: unknown): x is EngineId {
 }
 
 // Replaces the engines that come from cards. Built-in ids are never taken.
-export function registerCardEngines(defs: EngineDef[]): void {
+// `builtinPriorities` comes from the cards of the built-in engines.
+export function registerCardEngines(defs: EngineDef[], builtinPriorities: Partial<Record<BuiltinEngineId, number>> = {}): void {
+  for (const id of BUILTIN_IDS) ENGINES[id].priority = builtinPriorities[id]
   for (const id of Object.keys(ENGINES)) if (!isBuiltinEngine(id)) delete ENGINES[id]
   ENGINE_IDS.length = 0
   ENGINE_IDS.push(...BUILTIN_IDS)
@@ -143,13 +149,30 @@ export function modelSpecificEngines(): EngineDef[] {
 }
 
 // What a model-specific engine needs to know about a model to take it:
-// Strata runs files it recognises exactly or by layout. Generic engines take
-// any model.
-export function engineAcceptsModel(engine: EngineId, meta: { strata?: { kind?: string } } | null | undefined, modelPath?: string): boolean {
+// Strata runs files it recognises exactly or by layout. A generic engine takes any
+// model, unless it has a priority: then it is preferred only for the architectures
+// its installed build reports (`built`), or else the ones its card lists.
+export function engineAcceptsModel(engine: EngineId, meta: { strata?: { kind?: string }; architecture?: string | null } | null | undefined, modelPath?: string): boolean {
   const def = engineDef(engine)
   // An engine with a model format of its own takes the files of that format.
   if (def.modelExtensions) return !!modelPath && def.modelExtensions.some(ext => modelPath.toLowerCase().endsWith(ext))
   if (def.kind === 'generic') return true
   if (engine === 'strata') return meta?.strata?.kind === 'known' || meta?.strata?.kind === 'layout'
   return false
+}
+
+export function isPreferredEngine(def: EngineDef): boolean {
+  return def.kind === 'model-specific' || (def.priority ?? 0) > 0
+}
+
+// The engines chosen ahead of the generic ones for a model, best first. `built` holds what each
+// installed engine answered when asked for its architectures.
+export function preferredEnginesFor(meta: Parameters<typeof engineAcceptsModel>[1], modelPath?: string, built: Partial<Record<EngineId, string[] | null>> = {}): EngineDef[] {
+  const runs = (def: EngineDef): boolean => {
+    if (def.kind === 'model-specific') return engineAcceptsModel(def.id, meta, modelPath)
+    const list = built[def.id] ?? def.architectures
+    return !!meta?.architecture && !!list?.includes(meta.architecture) && !modelPath?.toLowerCase().endsWith('.basalt')
+  }
+  return ENGINE_IDS.map(id => ENGINES[id]).filter(e => isPreferredEngine(e) && runs(e))
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
 }

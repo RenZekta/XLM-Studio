@@ -99,6 +99,9 @@ export interface EngineCard {
   id: string
   label: string
   description?: string
+  // Which engine a new Template gets when several run its model: the highest number. An engine
+  // above 0 is preferred over the generic ones (priority 0) for the models it says it runs.
+  priority?: number
   // `platforms`: the systems the engine runs on; left out, all of them.
   // `detect`: which files say a folder or a repository is this engine. Required: the
   // app places an engine by it, and refuses one no card can place.
@@ -111,7 +114,7 @@ export interface EngineCard {
   // `modelExtensions`: the file extensions of the models the engine runs, for an engine that
   // runs a format of its own (Basalt's ".basalt"). Left out, the engine takes GGUF files
   // like llama.cpp. With it the engine is offered only for such files, and such files only to it.
-  engine: { folder: string; platforms?: CardOs[]; detect: CardDetect; modelExtensions?: string[]; sdk?: CardSdkKind; sdkMin?: string }
+  engine: { folder: string; platforms?: CardOs[]; detect: CardDetect; modelExtensions?: string[]; architectures?: string[]; sdk?: CardSdkKind; sdkMin?: string }
   // Only in the cards shipped for the app's own engines: what the app does itself
   // for this engine, which no card can describe. Such a card feeds the parameter list.
   native?: string
@@ -449,7 +452,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   const warnings: string[] = []
   if (!isObj(raw)) return { card: null, errors: ['The file must hold one JSON object.'], warnings }
   if (raw.extends !== undefined) return validateForkCard(raw)
-  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory', ...(opts.native ? ['native'] : [])], 'card', warnings)
+  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'priority', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory', ...(opts.native ? ['native'] : [])], 'card', warnings)
 
   checkIdentity(raw, errors, !!opts.native)
   if (opts.native) {
@@ -461,7 +464,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   if (!isObj(raw.engine) || !isStr(raw.engine.folder)) errors.push('engine.folder: required, the engine\'s folder name inside the engines folder')
   else {
     folder = raw.engine.folder.trim()
-    unknownKeys(raw.engine, ['folder', 'platforms', 'detect', 'modelExtensions', 'sdk', 'sdkMin'], 'engine', warnings)
+    unknownKeys(raw.engine, ['folder', 'platforms', 'detect', 'modelExtensions', 'architectures', 'sdk', 'sdkMin'], 'engine', warnings)
     if (/[\\/:*?"<>|]/.test(folder) || folder.startsWith('.')) errors.push('engine.folder: must be a plain folder name')
     else if (RESERVED_FOLDERS.has(folder.toLowerCase())) errors.push(`engine.folder: "${folder}" is reserved`)
   }
@@ -475,6 +478,15 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
       platforms = CARD_OSES.filter(os => p.includes(os))
       if (platforms.length !== p.length) warnings.push('engine.platforms: a system is listed twice')
     }
+  }
+
+  if (raw.priority !== undefined && !(typeof raw.priority === 'number' && Number.isFinite(raw.priority))) errors.push('priority: must be a number')
+
+  let architectures: string[] | undefined
+  if (isObj(raw.engine) && raw.engine.architectures !== undefined) {
+    const a = raw.engine.architectures
+    if (!Array.isArray(a) || a.length === 0 || a.some(x => !isStr(x))) errors.push('engine.architectures: must be a list of GGUF architecture names ("qwen35")')
+    else architectures = a as string[]
   }
 
   let modelExtensions: string[] | undefined
@@ -601,7 +613,8 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
       id: raw.id as string,
       label: (raw.label as string).trim(),
       description: typeof raw.description === 'string' ? raw.description : undefined,
-      engine: { folder, ...(platforms ? { platforms } : {}), ...(modelExtensions ? { modelExtensions } : {}), ...(sdk ? { sdk } : {}), ...(sdkMin ? { sdkMin } : {}), detect: detect! },
+      ...(typeof raw.priority === 'number' ? { priority: raw.priority } : {}),
+      engine: { folder, ...(platforms ? { platforms } : {}), ...(modelExtensions ? { modelExtensions } : {}), ...(architectures ? { architectures } : {}), ...(sdk ? { sdk } : {}), ...(sdkMin ? { sdkMin } : {}), detect: detect! },
       ...(opts.native && isStr(raw.native) ? { native: raw.native } : {}),
       ...(source ? { source } : {}),
       ...(install ? { install } : {}),
@@ -636,6 +649,8 @@ export function cardToEngineDef(card: EngineCard): EngineDef {
     kind: card.engine.modelExtensions ? 'model-specific' : 'generic',
     ...(card.engine.modelExtensions ? { modelExtensions: card.engine.modelExtensions } : {}),
     install: card.source ? 'git' : 'local',
+    ...(card.priority !== undefined ? { priority: card.priority } : {}),
+    ...(card.engine.architectures ? { architectures: card.engine.architectures } : {}),
     caps: {
       gpuLayers: false, backendSelection: 'flag', paramViewModes: cardHasCommon(card), slotCheckpoints: !!card.checkpoints,
       autoFit: false, samplingFlags: false, vramEstimator: card.memory ? 'llama' : 'none'

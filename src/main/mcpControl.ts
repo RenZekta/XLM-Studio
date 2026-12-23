@@ -7,6 +7,7 @@
 // the app goes through the ControlDeps object injected via initControlLayer,
 // mirroring the dependency-injection pattern perfMonitor.ts already uses for
 // startTracking/stopTracking.
+import { describeRun } from './runOn'
 import { buildQuickEngineBaseline, SAMPLING_KEYS, SAMPLING_PRESET_MARKER, seedSamplingArgsFromPreset } from '../shared/presetBaselines'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens, classifyCustomArgs, importSupportedArgs } from '../shared/customArgs'
 import { applyNgramModifierToggle, getNgramModifierState, NGRAM_MAP_K4V_FLAGS, NGRAM_MOD_FLAGS } from '../shared/specToggles'
@@ -105,7 +106,9 @@ class NeedsDecision extends ToolError {
 }
 
 function findTemplate(name: string): Template {
-  const t = D().listTemplates().find(t => t.name === name)
+  // Keep open and autostart pass the id, which two Templates of one name do not share.
+  const list = D().listTemplates()
+  const t = list.find(t => t.id === name) ?? list.find(t => t.name === name)
   if (!t) throw new ToolError(`No template named "${name}". Use info-templates to list existing templates.`)
   return t
 }
@@ -1489,6 +1492,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
   const results: BenchmarkRecord['results'] = []
   let error: string | null = null
   let cancelled = false
+  let runOn: BenchmarkRecord['runOn']
 
   try {
     // Stop whatever's occupying the target's port (frees it — needed
@@ -1498,6 +1502,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     if (blocker && blockerWasRunning?.running) await D().stopModel(blocker.id, { skipCheckpoint: true })
     if (targetWasRunning) await D().stopModel(target.id, { skipCheckpoint: true })
     const backend = await resolveBackend(target)
+    runOn = describeRun(engineOf(target), backend.path)
     const { args: launchArgs } = await buildLaunchArgs(target)
     const started = await D().runModel({
     engine: engineOf(target), modelPath: target.modelPath,
@@ -1577,6 +1582,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
         results,
         measurementConditions: 'Fresh empty slot, no prompt cache — real-load speeds under a populated KV cache will be lower.',
         error,
+        runOn,
         paramsSnapshot: { ...(target.args || {}) }
       }
       const history = [record, ...(freshTarget.benchmarkHistory || [])].slice(0, maxHistory)
@@ -1664,6 +1670,7 @@ export async function toolBenchmarkOrHistory(args: { template: string; prompts?:
       results: record.results,
       measurementConditions: record.measurementConditions,
       error: record.error,
+      runOn: record.runOn,
       parameters
     }
   })

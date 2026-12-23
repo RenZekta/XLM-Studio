@@ -90,6 +90,10 @@ import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsSt
 import { findInstalledRocm, rocmSdkDir, type RocmChannel } from './rocmSdk'
 import { syncManagedPath } from './toolEnv'
 import { ROCM_GPUS, gfxForGpuName, rocmGpu, type RocmSdkSource } from '../shared/rocm'
+import { initDataSync, dataSyncStatus, folderProblem, syncActive, readSharedSettings, writeSharedSettings, forThisMachine, fromThisMachine, readUiPrefs, writeUiPrefs } from './dataSync'
+import { overlayShared, type DataSyncConfig } from '../shared/dataSync'
+import { initWatchdog, armWatchdog, disarmWatchdog, preferAsOomVictim, recordEngines, killLeftoverEngines } from './watchdog'
+import { describeRun } from './runOn'
 import {
   buildFromSource, detectToolchain, repoBranches, remoteBranchCommit, scanSourceBuilds, installedBuildKinds, pruneSupersededBuilds, isSourceBuildDir, engineRuntimeEnv, readSourceMarker,
   workDirs, type BuildPhase
@@ -97,7 +101,9 @@ import {
 
 const APP_ROOT = app.isPackaged ? join(app.getPath('userData')) : join(process.cwd())
 const MODELS_DIR    = join(APP_ROOT, 'models')
-const TEMPLATES_DIR = join(APP_ROOT, 'templates')
+// Templates, engine cards, monitoring history and personal settings; the shared data folder when one is on.
+const DATA_ROOT = initDataSync(APP_ROOT)
+const TEMPLATES_DIR = join(DATA_ROOT, 'templates')
 const BACKEND_DIR   = join(APP_ROOT, 'engines')
 const CHECKPOINTS_DIR = join(APP_ROOT, 'KV-Checkpoints')
 // The index lives next to settings.json rather than inside CHECKPOINTS_DIR
@@ -310,6 +316,11 @@ interface AppSettings {
   strata?: StrataSettings
   launchOnStartup?: boolean
   autostartMainTemplates?: boolean
+  // Reopen the app, and a crashed Main Template, when it dies without being closed.
+  keepOpen?: boolean
+  dataSync?: DataSyncConfig
+  // Card order of the Harness Manager.
+  harnessOrder?: string[]
   kvCacheCheckpoints?: KvCacheCheckpointSettings
   // Override fields of card engines: engine id -> field id -> value. An absent
   // or null field forces nothing.
@@ -626,6 +637,9 @@ function mergedSettings(data: any): AppSettings {
     mcp: migrateMcpSettings(data.mcp),
     launchOnStartup: !!data.launchOnStartup,
     autostartMainTemplates: !!data.autostartMainTemplates,
+    keepOpen: !!data.keepOpen,
+    ...(data.dataSync ? { dataSync: data.dataSync } : {}),
+    ...(Array.isArray(data.harnessOrder) ? { harnessOrder: data.harnessOrder.filter((x: unknown): x is string => typeof x === 'string') } : {}),
     kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
     engineOverrides: migrateEngineOverrides(data.engineOverrides),
     harnesses: migrateHarnessSettings(data.harnesses)
@@ -635,6 +649,11 @@ function mergedSettings(data: any): AppSettings {
 let mirroredThisRun = false
 
 async function loadSettings(): Promise<AppSettings> {
+  const own = await loadOwnSettings()
+  const shared = readSharedSettings()
+  return shared ? mergedSettings(overlayShared(own, shared)) : own
+}
+async function loadOwnSettings(): Promise<AppSettings> {
   if (!existsSync(SETTINGS_PATH)) {
     // A settings.json that vanished behind the app's back (an update closing it, a sync
     // client) is recovered from the mirror rather than treated as a fresh install.
@@ -694,7 +713,15 @@ async function loadSettings(): Promise<AppSettings> {
 let harnessSync: (() => void) | null = null
 async function saveSettings(s: AppSettings): Promise<void> {
   setLlamaFamily(s.trackedBackends)
-  const text = JSON.stringify(s, null, 2)
+  // With a data folder on, the local file keeps the shared keys it had before, so turning the
+  // folder off brings this system's own settings back.
+  let local: any = null
+  try { local = JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8')) } catch { /* none yet */ }
+  if (syncActive()) writeSharedSettings(s as unknown as Record<string, unknown>)
+  const own = syncActive() ? overlayShared(s, local ?? {}) : { ...s }
+  // Only the Data Sync handler changes this, straight in the file.
+  if (local?.dataSync) own.dataSync = local.dataSync
+  const text = JSON.stringify(own, null, 2)
   try {
     await writeJsonAtomic(SETTINGS_PATH, text)
   } catch {
@@ -777,7 +804,7 @@ async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean
   return [...roots.filter(r => resolve(r.dir) === main), ...roots.filter(r => resolve(r.dir) !== main)]
 }
 
-const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string }>
+const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string }>
 let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
@@ -2601,7 +2628,7 @@ function readTemplatePins(): PinRef[] {
   try {
     return readdirSync(TEMPLATES_DIR).filter(f => f.endsWith('.json')).flatMap(f => {
       try {
-        const t = JSON.parse(readFileSync(join(TEMPLATES_DIR, f), 'utf-8'))
+        const t = forThisMachine(JSON.parse(readFileSync(join(TEMPLATES_DIR, f), 'utf-8')))
         return [{ engine: t.engine, backendKey: t.backendKey, backendType: t.backendType, backendVersion: t.backendVersion } as PinRef]
       } catch { return [] }
     })
@@ -2783,10 +2810,15 @@ async function cleanupOldBackendVersions(backendKey: string, backendType: string
 // On quit, kill every still-running llama-server process tree so no orphan
 // survives after XLM Studio closes and keeps its port (e.g. 1234) alive.
 // Called from main/index.ts on `before-quit`.
+function noteRunningEngines(): void {
+  recordEngines(Array.from(runningProcesses.values()).flatMap(e => (e.proc.pid && e.dir ? [{ pid: e.proc.pid, dir: e.dir }] : [])))
+}
+
 export async function cleanupAllProcesses(): Promise<void> {
   if (runningProcesses.size === 0) return
   const entries = Array.from(runningProcesses.entries())
   runningProcesses.clear()
+  noteRunningEngines()
   // Stop polling timers + archive any still-active perf sessions before the
   // processes actually die, so their data gets persisted to history instead
   // of just vanishing.
@@ -2833,7 +2865,7 @@ function broadcastEngineCards(): void {
 export function registerIpcHandlers(): void {
   initEngineCards(
     app.isPackaged ? join(process.resourcesPath, 'resources', 'engine-cards') : join(process.cwd(), 'resources', 'engine-cards'),
-    join(APP_ROOT, 'engine-cards'),
+    join(DATA_ROOT, 'engine-cards'),
     broadcastEngineCards,
     () => (loadEngineCommandsSchema('llama.cpp')?.categories ?? []).flatMap(c => c.commands.flatMap(x => [x.arg, ...(x.aliases ?? [])]))
   )
@@ -2884,13 +2916,14 @@ export function registerIpcHandlers(): void {
     } catch { return undefined }
   }
   void syncBuildToolsPath()
-  initPerfMonitor(APP_ROOT, {
+  initWatchdog(APP_ROOT)
+  initPerfMonitor(DATA_ROOT, {
     getLiveTemplateName,
     isServerReady: (id) => serverReadyFlags.get(id) === true,
     onNote: (id, name, message) => emitAppLog(id, name, message),
     getMaxSessions: () => {
       try {
-        const s = JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8'))
+        const s: any = readSharedSettings() ?? JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8'))
         const n = Number(s?.modelDefaults?.perfMaxSessions)
         return isNaN(n) || n < 1 ? 20 : n
       } catch { return 20 }
@@ -2957,7 +2990,7 @@ export function registerIpcHandlers(): void {
         if (moved) next.args = { ...t.args, '--mmproj': moved }
       }
       try {
-        writeFileSyncAtomic(join(TEMPLATES_DIR, `${t.id}.json`), JSON.stringify(next, null, 2))
+        writeFileSyncAtomic(join(TEMPLATES_DIR, `${t.id}.json`), JSON.stringify(fromThisMachine(next, null), null, 2))
         changed = true
       } catch { /* the Template keeps its old path */ }
     }
@@ -3677,7 +3710,7 @@ export function registerIpcHandlers(): void {
               try { writeFileSyncAtomic(join(TEMPLATES_DIR, f), JSON.stringify(template, null, 2)) } catch {}
             }
           }
-          return { ...template, _file: f }
+          return { ...forThisMachine(template), _file: f }
         }
         catch { return null }
       })
@@ -3692,8 +3725,8 @@ export function registerIpcHandlers(): void {
       if (typeof t.order !== 'number') {
         t.order = nextOrder++
         try {
-          const { _file, ...rest } = t
-          writeFileSyncAtomic(join(TEMPLATES_DIR, _file), JSON.stringify(rest, null, 2))
+          const file = join(TEMPLATES_DIR, t._file)
+          writeFileSyncAtomic(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf-8')), order: t.order }, null, 2))
         } catch {}
       }
     }
@@ -3721,7 +3754,7 @@ export function registerIpcHandlers(): void {
   }
   ipcMain.handle('reorder-templates', (_e, orderedIds: string[]) => reorderTemplatesImpl(orderedIds))
   // Folders live outside TEMPLATES_DIR, which holds one Template per file.
-  const FOLDERS_FILE = join(APP_ROOT, 'template-folders.json')
+  const FOLDERS_FILE = join(DATA_ROOT, 'template-folders.json')
   ipcMain.handle('list-template-folders', () => {
     try {
       const raw = JSON.parse(readFileSync(FOLDERS_FILE, 'utf-8'))
@@ -3807,7 +3840,7 @@ export function registerIpcHandlers(): void {
         if (dethroned) { /* handled above */ }
       }
     }
-    writeFileSyncAtomic(fp, JSON.stringify(finalTemplate, null, 2))
+    writeFileSyncAtomic(fp, JSON.stringify(fromThisMachine(finalTemplate, oldRaw), null, 2))
     // Broadcast so any window whose Template list didn't originate this
     // write (in particular: MCP/skill-triggered template-create/-duplicate/
     // -edit, which write straight to disk with no renderer round-trip)
@@ -3897,6 +3930,7 @@ export function registerIpcHandlers(): void {
     delete data.mainForPort
     delete data.mainStarredAt
     delete data.folderId
+    delete data.hosts
     // Apply the same '--mmap'/'--mlock' → '--load-mode' migration as
     // list-templates, so an imported template (possibly exported from an
     // older version of the app) is normalized immediately rather than
@@ -3910,7 +3944,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('export-template', async (_e, template: Record<string, unknown>) => {
     const r = await dialog.showSaveDialog({ title: 'Export Template', defaultPath: `${template.name ?? 'template'}.json`, filters: [{ name: 'JSON Template', extensions: ['json'] }] })
     if (r.canceled || !r.filePath) return { success: false }
-    writeFileSync(r.filePath, JSON.stringify(template, null, 2)); return { success: true }
+    writeFileSync(r.filePath, JSON.stringify({ ...template, hosts: undefined }, null, 2)); return { success: true }
   })
 
   // A benchmark's Markdown, saved where the person chooses. The saved FILE is also put on the clipboard,
@@ -4126,7 +4160,7 @@ export function registerIpcHandlers(): void {
       // the saved Template is read.
       let cardArgs = opts.cardArgs
       if (!cardArgs) {
-        try { cardArgs = JSON.parse(readFileSync(join(TEMPLATES_DIR, `${opts.id}.json`), 'utf-8')).args } catch { /* no saved Template */ }
+        try { cardArgs = forThisMachine(JSON.parse(readFileSync(join(TEMPLATES_DIR, `${opts.id}.json`), 'utf-8'))).args } catch { /* no saved Template */ }
       }
       const host = ovr?.enabled && ovr.serveOnLocalNetwork ? '0.0.0.0' : undefined
       const apiKey = ovr?.enabled && ovr.apiKeyEnabled && ovr.apiKey ? ovr.apiKey : undefined
@@ -4286,6 +4320,7 @@ export function registerIpcHandlers(): void {
         : strataSpawn && !('error' in strataSpawn)
         ? spawn(strataSpawn.command, strataSpawn.args, strataSpawn.options)
       : spawn(exePath, finalArgs, { detached: process.platform !== 'win32', stdio: 'pipe', cwd: dirname(exePath), windowsHide: false, env: engineRuntimeEnv(dirname(exePath)) })
+      preferAsOomVictim(proc.pid)
       applyEngineMemoryLimit(proc.pid, s.modelDefaults?.guardrailFreeGB, (m: string) => emitAppLog(opts.id, opts.name, m))
       if (isStrata || card) {
         // Setup, the server and the engine's narration all arrive on these
@@ -4396,10 +4431,13 @@ export function registerIpcHandlers(): void {
         checkpoints: card?.checkpoints,
         apiKey: serverApiKey,
         engine: isLlama ? undefined : engineId,
-        cloneDir: isStrata ? opts.backendPath : undefined
+        cloneDir: isStrata ? opts.backendPath : undefined,
+        dir: opts.backendPath
       })
+      noteRunningEngines()
+      const startedRunning = Date.now()
       // Begin polling this instance's /metrics endpoint.
-      startTracking(opts.id, finalPort, opts.name, engineId, serverApiKey)
+      startTracking(opts.id, finalPort, opts.name, engineId, serverApiKey, describeRun(engineId, opts.backendPath))
       const readyHttp = card ? card.launch.ready?.http ?? (card.launch.ready?.log ? null : DEFAULT_READY.http) : null
       if (readyHttp) {
         // Any answer below 500 means the server is listening; engines that
@@ -4434,7 +4472,7 @@ export function registerIpcHandlers(): void {
           })
         }
       }
-      proc.on('exit', (exitCode) => {
+      proc.on('exit', (exitCode, signal) => {
         // Guard against a STALE exit event: rapid stop→start→stop→start
         // cycles (exactly what benchmark/switch-template do, much faster
         // than a human clicking buttons ever would) can mean this process's
@@ -4449,8 +4487,15 @@ export function registerIpcHandlers(): void {
         const current = runningProcesses.get(opts.id)
         if (current && current.proc !== proc) return
         runningProcesses.delete(opts.id)
+        noteRunningEngines()
         stopTracking(opts.id)
         const wasReady = serverReadyFlags.get(opts.id)
+        // Stop removes the entry before the process ends, so one still here ended on its own. A
+        // server that never loaded is retried only when it was killed, as a bad setting never loads.
+        if (current && (wasReady || signal === 'SIGKILL' || exitCode === 137)) {
+          if (Date.now() - startedRunning > 5 * 60 * 1000) cancelRestart(opts.id)
+          void scheduleRestart(opts.id)
+        }
         serverReadyFlags.delete(opts.id)
         modelLoadingFlags.delete(opts.id)
         // A server that dies at once is usually a missing library, which the
@@ -4673,11 +4718,44 @@ export function registerIpcHandlers(): void {
       if (!win.isDestroyed()) win.webContents.send('tab-moved-elsewhere', { url })
     })
   })
+  // ----- Keep open: bring back a Main Template whose engine died -----
+  const restarts = new Map<string, { attempts: number; timer?: NodeJS.Timeout }>()
+  function cancelRestart(id: string): void {
+    clearTimeout(restarts.get(id)?.timer)
+    restarts.delete(id)
+  }
+  async function wantsRestart(id: string): Promise<Record<string, any> | null> {
+    const s = await loadSettings()
+    if (!s.keepOpen || !s.autostartMainTemplates || runningProcesses.has(id)) return null
+    return listTemplatesImpl().find(t => t.id === id && t.mainForPort === true) ?? null
+  }
+  async function scheduleRestart(id: string): Promise<void> {
+    const t = await wantsRestart(id)
+    if (!t) return
+    const attempts = restarts.get(id)?.attempts ?? 0
+    const seconds = Math.min(5 * 2 ** attempts, 60)
+    clearTimeout(restarts.get(id)?.timer)
+    emitAppLog(id, t.name, `Keep open: starting "${t.name}" again in ${seconds} s`)
+    const timer = setTimeout(async () => {
+      const now = await wantsRestart(id)
+      if (!now) return
+      try {
+        const res = await toolTemplateAction({ template: now.id, action: 'start' }) as { success?: boolean; error?: string }
+        if (res.success === false) emitAppLog(id, now.name, `Keep open: the start failed: ${res.error}`)
+      }
+      catch (err) { emitAppLog(id, now.name, `Keep open: the start failed: ${(err as Error).message}`) }
+      if (!runningProcesses.has(id) && restarts.has(id)) void scheduleRestart(id)
+    }, seconds * 1000)
+    restarts.set(id, { attempts: attempts + 1, timer })
+  }
+
   async function stopModelImpl(id: string, opts?: { skipCheckpoint?: boolean }) {
+    cancelRestart(id)
     const entry = runningProcesses.get(id)
     if (!entry) return { success: true, alreadyStopped: true }
     const { proc, port } = entry
     runningProcesses.delete(id)  // remove immediately so a concurrent Start doesn't see "Already running"
+    noteRunningEngines()
     serverReadyFlags.delete(id)
     modelLoadingFlags.delete(id)
     // Save the KV cache checkpoint before killing the process -- once the
@@ -7375,7 +7453,7 @@ export function registerIpcHandlers(): void {
   // ----- Launch settings (OS-level startup + Main Template autostart) -----
   ipcMain.handle('get-launch-settings', async () => {
     const s = await loadSettings()
-    return { launchOnStartup: !!s.launchOnStartup, autostartMainTemplates: !!s.autostartMainTemplates }
+    return { launchOnStartup: !!s.launchOnStartup, autostartMainTemplates: !!s.autostartMainTemplates, keepOpen: !!s.keepOpen }
   })
   ipcMain.handle('set-launch-on-startup', async (_e, enabled: boolean) => {
     const s = await loadSettings()
@@ -7384,6 +7462,56 @@ export function registerIpcHandlers(): void {
     applyLoginItemSettings(s.launchOnStartup)
     return { success: true }
   })
+  ipcMain.handle('set-keep-open', async (_e, enabled: boolean) => {
+    const s = await loadSettings()
+    s.keepOpen = !!enabled
+    await saveSettings(s)
+    if (s.keepOpen) { armWatchdog(); noteRunningEngines() } else disarmWatchdog()
+    return { success: true }
+  })
+
+  // ----- Data Sync -----
+  ipcMain.handle('get-data-sync', () => dataSyncStatus())
+  // The data folder is read at startup only, so a change restarts the app.
+  ipcMain.handle('set-data-sync', async (_e, config: DataSyncConfig) => {
+    const next: DataSyncConfig = { enabled: config?.enabled === true, folder: typeof config?.folder === 'string' && config.folder ? config.folder : null }
+    const now = dataSyncStatus()
+    const restart = next.enabled !== now.enabled || (next.enabled && next.folder !== now.folder)
+    if (next.enabled) {
+      const problem = next.folder ? folderProblem(APP_ROOT, next.folder) : 'Pick a folder first.'
+      if (problem) return { success: false, error: problem }
+    }
+    if (restart && runningProcesses.size > 0) return { success: false, error: 'A model is running. Stop it first.' }
+    let local: Record<string, unknown> = {}
+    try { local = JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8')) } catch { local = { ...(await loadSettings()) } }
+    await writeJsonAtomic(SETTINGS_PATH, JSON.stringify({ ...local, dataSync: next }, null, 2))
+    if (restart) {
+      app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : undefined)
+      setTimeout(() => app.quit(), 300)
+    }
+    return { success: true }
+  })
+  ipcMain.on('ui-prefs-load', e => { e.returnValue = readUiPrefs() })
+  ipcMain.on('ui-prefs-save', (_e, prefs: Record<string, string>) => {
+    try { writeUiPrefs(prefs) } catch (err) { console.warn('[data-sync] preferences were not saved:', err) }
+  })
+
+  // ----- Tracker card order -----
+  ipcMain.handle('reorder-tracked-backends', async (_e, orderedIds: string[]) => {
+    const s = await loadSettings()
+    const at = (id: string): number => { const i = orderedIds.indexOf(id); return i === -1 ? orderedIds.length : i }
+    s.trackedBackends = [...s.trackedBackends].sort((a, b) => at(a.id) - at(b.id))
+    await saveSettings(s)
+    return { success: true }
+  })
+  ipcMain.handle('get-harness-order', async () => (await loadSettings()).harnessOrder ?? [])
+  ipcMain.handle('set-harness-order', async (_e, order: string[]) => {
+    const s = await loadSettings()
+    s.harnessOrder = order
+    await saveSettings(s)
+    return { success: true }
+  })
+
   ipcMain.handle('set-autostart-main-templates', async (_e, enabled: boolean) => {
     const s = await loadSettings()
     s.autostartMainTemplates = !!enabled
@@ -7666,6 +7794,7 @@ export function registerIpcHandlers(): void {
   // applyLoginItemSettings) and, once the MCP control layer is ready,
   // silently start every Main Template if the user opted in.
   loadSettings().then(s => applyLoginItemSettings(!!s.launchOnStartup))
+  loadSettings().then(s => { if (s.keepOpen) armWatchdog() })
 
   // ----- Silent automated multi-backend check on startup -----
   // Runs check-all-backends in the background without spawning UI; results are
@@ -7978,11 +8107,13 @@ export function registerIpcHandlers(): void {
       // control layer (runModel + friends) is wired up, if the user opted
       // in. One failing template must not block the others.
       const s = await loadSettings()
+      // Engines a killed app left behind still hold the memory and the ports.
+      if (s.keepOpen) killLeftoverEngines()
       if (!s.autostartMainTemplates) return
       const mains = listTemplatesImpl().filter(t => t.mainForPort === true)
       for (const t of mains) {
         try {
-          await toolTemplateAction({ template: t.name, action: 'start' })
+          await toolTemplateAction({ template: t.id, action: 'start' })
         } catch (err) {
           console.error(`[startup] Failed to autostart Main Template "${t.name}":`, err)
         }
@@ -8044,7 +8175,7 @@ function sortExternalFolders(folders: string[], mainFolder: string | null): stri
 
 function appShouldUseDarkBackground(): boolean {
   try {
-    const s = existsSync(SETTINGS_PATH) ? JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8')) : null
+    const s: any = readSharedSettings() ?? (existsSync(SETTINGS_PATH) ? JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8')) : null)
     const theme = s?.theme
     if (theme === 'dark') return true
     if (theme === 'light') return false

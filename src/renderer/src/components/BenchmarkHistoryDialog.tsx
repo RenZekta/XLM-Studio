@@ -1,6 +1,7 @@
 import React from 'react'
 import type { Template } from '../../../shared/types'
 import { useOverlayClose } from '../hooks/useOverlayClose'
+import { runOnLabel } from '../../../shared/runOn'
 import BenchmarkTable from './BenchmarkTable'
 import BenchmarkExport from './BenchmarkExport'
 
@@ -22,9 +23,10 @@ export default function BenchmarkHistoryDialog({ template, onClose }: { template
                 <span style={{ fontWeight: 600 }}>{new Date(r.ranAt).toLocaleString()}</span>
                 <span className="form-hint">{r.results.length} prompt{r.results.length !== 1 ? 's' : ''}</span>
               </div>
+              {r.runOn && <div className="form-hint" style={{ marginBottom: 6 }}>{runOnLabel(r.runOn)}</div>}
               {r.error && <div className="form-hint" style={{ color: 'var(--danger, #d9534f)', marginBottom: 6 }}>Stopped early: {r.error}</div>}
               {r.results.length > 0 && <BenchmarkTable results={r.results} />}
-              <BenchmarkExport results={r.results} template={template.name} ranAt={r.ranAt} conditions={r.measurementConditions} error={r.error} />
+              <BenchmarkExport results={r.results} template={template.name} ranAt={r.ranAt} conditions={[r.measurementConditions, runOnLabel(r.runOn)].filter(Boolean).join(' ')} error={r.error} />
             </div>
           ))}
         </div>

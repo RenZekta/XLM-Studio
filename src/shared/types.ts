@@ -1,3 +1,4 @@
+import type { RunOn } from './runOn'
 import type { CardBlock, CardPreset } from './cardLogic'
 // ============================================================================
 // Shared types used by main process, preload and renderer.
@@ -325,6 +326,7 @@ export interface BenchmarkRecord {
   // display-benchmark's diff/full modes compare against the Template's
   // CURRENT args.
   paramsSnapshot: Record<string, any>
+  runOn?: RunOn
 }
 
 export interface BenchmarkRunResult {

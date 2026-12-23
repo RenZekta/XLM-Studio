@@ -69,6 +69,7 @@ export default function EngineCardsSection() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>
                     {c.label}
+                    {c.card?.priority !== undefined && <span className="version-badge" style={{ marginLeft: 8 }} title="When several engines run a model, a new Template takes the highest number">priority {c.card.priority}</span>}
                     <span className="version-badge" style={{ marginLeft: 8 }} title={c.native}>{c.source}</span>
                     {c.replaces && <span className="version-badge" style={{ marginLeft: 6 }}>replaces built-in</span>}
                     {platformLabel && <span className="version-badge" style={{ marginLeft: 6 }} title="The systems this engine runs on">{platformLabel}</span>}

@@ -13,6 +13,9 @@ import CollapsibleGroup from './CollapsibleGroup'
 import EngineAdoptionNotes from './EngineAdoptionNotes'
 import AppUpdateSection from './AppUpdateSection'
 import LaunchSettingsSection from './LaunchSettingsSection'
+import DataSyncSection from './DataSyncSection'
+import { useDragReorder } from '../hooks/useDragReorder'
+import { GripVertical } from 'lucide-react'
 import HarnessManagerSection from './HarnessManagerSection'
 import { changeTheme } from '../hooks/useTheme'
 import { formatBytes } from '../utils/format'
@@ -377,6 +380,12 @@ export default function SettingsView() {
     else trackerGroups.push([t])
   }
   for (const g of trackerGroups) g.sort((a, b) => (a.branch ? 1 : 0) - (b.branch ? 1 : 0))
+  const groupKey = (g: TrackedBackend[]) => g[0].repo.toLowerCase()
+  const trackerDrag = useDragReorder(trackerGroups.map(groupKey), keys => {
+    const next = keys.flatMap(k => trackerGroups.find(g => groupKey(g) === k) ?? [])
+    setTrackedBackends(next)
+    void window.api.reorderTrackedBackends(next.map(t => t.id))
+  })
 
   function renderEntryButtons(t: TrackedBackend) {
     const release = trackerResults[t.id]
@@ -913,6 +922,7 @@ export default function SettingsView() {
           <AppUpdateSection />
 
           <LaunchSettingsSection />
+          <DataSyncSection />
         </>
       )}
 
@@ -1437,8 +1447,9 @@ export default function SettingsView() {
                 const lead = group[0]
                 const groupName = group.find(t => !t.branch)?.name ?? lead.repo.split('/').pop()
                 return (
-                  <div key={lead.repo.toLowerCase()} className="tracker-card">
+                  <div key={lead.repo.toLowerCase()} className="tracker-card" {...trackerDrag.card(groupKey(group))}>
                     <div className="tracker-card-header">
+                      <span {...trackerDrag.grip(groupKey(group))}><GripVertical size={14} /></span>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="tracker-name">
                           {groupName}

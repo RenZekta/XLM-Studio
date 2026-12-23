@@ -175,6 +175,18 @@ Engines XLM Studio installs are marked as tracked; one you put into the engines 
 - **Setup flags:** every applicable `setup.py` flag is editable. XLM sets port, host, API key, data folder, GGUF folder, `--yes` and `--no-browser` itself and never sends flags that don't serve a model. Launches default to `--parallel 1`, `--draft-vocab cjk` and `--mtp on` unless the template says otherwise.
 - **Data folder:** one global folder (default `<engines folder>/Strata-data`) or an isolated one per setup. Changing it does not move existing files.
 
+**Keep XLM Studio open**
+
+Settings > General, off by default. A small watchdog process reopens XLM Studio when it is killed or crashes, for example when memory runs out, and ends the engines the old run left behind. With Main Template autostart on, a Main Template whose engine dies after loading, or is killed, is started again. On Linux the engines are also marked as the first thing to kill when memory runs out. Quitting normally stays quit.
+
+**Data Sync**
+
+Settings > General, off by default. Pick a folder, for example on a drive you move between machines or operating systems, to share Templates, engine cards, monitoring and benchmark data and personal settings. An empty folder receives a copy of this system's data; a folder that already has data is used as it is. This system's own data is left alone and returns when Data Sync is off or the folder is not available at startup. Models, engines, folder locations, launch settings, tokens, MCP and harness settings stay on each machine, and each machine keeps its own model paths and pinned build per Template. Do not run two machines against the same folder at once: the last save wins.
+
+**Engine priority**
+
+An engine card's `priority` decides which engine a new Template gets when several run its model ([details](docs/engine-cards.md)). Strata has 20 and Ares 10, both ahead of llama.cpp.
+
 **Logs**
 
 Server logs are collected in the background and kept until you clear them or close the app.

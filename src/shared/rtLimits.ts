@@ -53,7 +53,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 export function systemdRunArgs(target: string, argv: string[], env: Env): string[] {
   const args = [
     '--user', '--collect', '--description=XLM Studio',
-    '-p', 'LimitRTTIME=infinity', '-p', 'KillMode=process',
+    '-p', 'LimitRTTIME=infinity', '-p', 'KillMode=process', '-p', 'OOMPolicy=continue',
     `--setenv=${RT_REEXEC_MARKER}=1`
   ]
   const mount = env.APPDIR

@@ -115,7 +115,7 @@ export function refreshEngineCards(): LoadedCard[] {
     }
   }
   for (const c of custom) syncErrorFile(c)
-  registerCardEngines(Array.from(active.values(), cardToEngineDef))
+  registerCardEngines(Array.from(active.values(), cardToEngineDef), Object.fromEntries(Array.from(nativeCards, ([id, c]) => [id, c.priority])))
   return loaded
 }
 

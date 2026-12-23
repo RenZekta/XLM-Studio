@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useDragReorder } from '../hooks/useDragReorder'
+import { GripVertical } from 'lucide-react'
 import { Plug, Download, Hammer, RefreshCw, Loader2, AlertCircle, Link2, Folder, Check, ExternalLink, Trash, Terminal } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { buildLogId } from '../../../shared/sourceBuild'
@@ -57,6 +59,13 @@ export default function HarnessManagerSection() {
     setPithWork(settings.pithagorasWorkspacesDir)
     setPithPassword(settings.pithagorasPassword)
   }, [settings?.pithagorasUrl, settings?.pithagorasDir, settings?.pithagorasPassword, settings?.pithagorasWorkspacesDir])
+
+  const [order, setOrder] = useState<string[]>([])
+  useEffect(() => { window.api.getHarnessOrder().then(setOrder).catch(() => {}) }, [])
+  // Harnesses the saved order does not name (new ones) follow the named ones.
+  const rank = (id: string) => { const i = order.indexOf(id); return i === -1 ? order.length : i }
+  const ordered = [...(state?.statuses ?? [])].sort((a, b) => rank(a.id) - rank(b.id))
+  const drag = useDragReorder(ordered.map(s => s.id), next => { setOrder(next); void window.api.setHarnessOrder(next) })
 
   if (!state || !settings) {
     // Only when the look at launch has not finished (or failed) yet.
@@ -123,8 +132,9 @@ export default function HarnessManagerSection() {
     const err = errors[s.id]
     const syncErr = s.sync?.error
     return (
-      <div key={s.id} className="tracker-card">
+      <div key={s.id} className="tracker-card" {...drag.card(s.id)}>
         <div className="tracker-card-header">
+          <span {...drag.grip(s.id)}><GripVertical size={14} /></span>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="tracker-name">
               {def.label}
@@ -291,7 +301,7 @@ export default function HarnessManagerSection() {
 
       <div className="settings-section-title" style={{ marginTop: 18 }}>Harness Tracker</div>
       <div style={{ marginTop: 8 }}>
-        {state.statuses.map(renderCard)}
+        {ordered.map(renderCard)}
       </div>
 
       <div className="mt-4 pt-4 border-t flex flex-col gap-2">

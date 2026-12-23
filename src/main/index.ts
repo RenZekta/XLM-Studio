@@ -5,6 +5,7 @@ import { registerIpcHandlers, cleanupAllProcesses, getRunningProcessCount } from
 import { shutdownMcpLayer } from './mcpServer'
 import { resolveAppIcon } from './appIcon'
 import { relaunchIfRtTimeCapped } from './rtLimits'
+import { disarmWatchdog, keepOpenArmed } from './watchdog'
 relaunchIfRtTimeCapped()
 function createWindow(): void {
   const icon = resolveAppIcon()
@@ -27,6 +28,11 @@ function createWindow(): void {
   })
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
+  })
+  // With "Keep XLM Studio open" on, a window lost to low memory is loaded again.
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit' || !keepOpenArmed()) return
+    setTimeout(() => { if (!mainWindow.isDestroyed()) mainWindow.webContents.reload() }, 1000)
   })
   mainWindow.webContents.setWindowOpenHandler((details) => {
     if (details.url.startsWith('https:') || details.url.startsWith('http:')) {
@@ -87,6 +93,8 @@ app.on('window-all-closed', () => {
 let _cleaningUp = false
 app.on('before-quit', (event) => {
   if (_cleaningUp || !gotSingleInstanceLock) return
+  // Quitting on purpose: the guard must not reopen the app.
+  disarmWatchdog()
   shutdownMcpLayer().catch(() => {})
   if (getRunningProcessCount() > 0) {
     _cleaningUp = true
