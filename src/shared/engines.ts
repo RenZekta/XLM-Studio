@@ -5,6 +5,7 @@
 // on engine names.
 
 import type { EngineCard } from './engineCard'
+import { NO_GPU_SCORES, type GpuScores } from './gpuScore'
 
 // Built-in engines have ids of their own; any other id belongs to an engine
 // card (see engineCard.ts) and exists only while its card is loaded.
@@ -165,6 +166,19 @@ export function isPreferredEngine(def: EngineDef): boolean {
   return def.kind === 'model-specific' || (def.priority ?? 0) > 0
 }
 
+let gpuScores: GpuScores = NO_GPU_SCORES
+
+export function setGpuScores(scores: GpuScores): void {
+  gpuScores = scores
+}
+
+// How well this machine's GPUs suit the SDK an engine builds against. NVIDIA wins a tie.
+export function gpuFit(def: EngineDef): number {
+  const sdk = def.card?.engine.sdk
+  if (sdk === 'cuda') return gpuScores.cuda && gpuScores.cuda + 0.1
+  return sdk === 'rocm' ? gpuScores.rocm : 0
+}
+
 // The engines chosen ahead of the generic ones for a model, best first. `built` holds what each
 // installed engine answered when asked for its architectures.
 export function preferredEnginesFor(meta: Parameters<typeof engineAcceptsModel>[1], modelPath?: string, built: Partial<Record<EngineId, string[] | null>> = {}): EngineDef[] {
@@ -174,5 +188,5 @@ export function preferredEnginesFor(meta: Parameters<typeof engineAcceptsModel>[
     return !!meta?.architecture && !!list?.includes(meta.architecture) && !modelPath?.toLowerCase().endsWith('.basalt')
   }
   return ENGINE_IDS.map(id => ENGINES[id]).filter(e => isPreferredEngine(e) && runs(e))
-    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || gpuFit(b) - gpuFit(a))
 }

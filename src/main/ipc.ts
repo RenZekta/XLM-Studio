@@ -71,6 +71,7 @@ import { removeStrataRunScripts, type StrataRef } from './strataCleanup'
 import { readStrataPack, strataImportPlan } from './strataPack'
 import { basaltPackFileCount, readBasaltPack } from './basaltPack'
 import { engineDir, listForkDirs, setLlamaFamily } from './engineFamily'
+import { backupMetadata, removeMetadataBackups, restoreMetadata } from './metadataBackup'
 import { basaltFacts, groupBasaltParts, isBasaltFile, parseBasaltPartName } from '../shared/basaltPack'
 import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataPackWeights, strataVerdictFromPlan } from '../shared/strataPack'
 import { resolvePinned, canonicalKey } from '../shared/backendPin'
@@ -90,6 +91,7 @@ import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsSt
 import { findInstalledRocm, rocmSdkDir, type RocmChannel } from './rocmSdk'
 import { syncManagedPath } from './toolEnv'
 import { ROCM_GPUS, gfxForGpuName, rocmGpu, type RocmSdkSource } from '../shared/rocm'
+import { cudaScore, rocmScore, type GpuScores } from '../shared/gpuScore'
 import { initDataSync, dataSyncStatus, folderProblem, syncActive, readSharedSettings, writeSharedSettings, forThisMachine, fromThisMachine, readUiPrefs, writeUiPrefs } from './dataSync'
 import { overlayShared, type DataSyncConfig } from '../shared/dataSync'
 import { initWatchdog, armWatchdog, disarmWatchdog, preferAsOomVictim, recordEngines, killLeftoverEngines } from './watchdog'
@@ -147,8 +149,21 @@ function loadMetadataCache(): void {
     }
   } catch { metadataCache = {} }
 }
+async function modelFolders(): Promise<string[]> {
+  return [MODELS_DIR, ...(await loadSettings()).externalModelFolders]
+}
+let backupTimer: ReturnType<typeof setTimeout> | null = null
+let backupChain: Promise<unknown> = Promise.resolve()
+function scheduleMetadataBackup(): void {
+  if (backupTimer) return
+  backupTimer = setTimeout(() => {
+    backupTimer = null
+    backupChain = backupChain.then(async () => backupMetadata(await modelFolders(), metadataCache)).catch(() => {})
+  }, 2000)
+}
 function saveMetadataCache(): void {
   try { writeFileSync(METADATA_CACHE_PATH, JSON.stringify(metadataCache, null, 2)) } catch {}
+  scheduleMetadataBackup()
 }
 loadMetadataCache()
 
@@ -809,6 +824,13 @@ let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
 const serverReadyFlags = new Map<string, boolean>()
+// The model is loaded and answering: until then a started Template shows as loading.
+function markReady(id: string): void {
+  serverReadyFlags.set(id, true)
+  BrowserWindow.getAllWindows().forEach(win => {
+    if (!win.isDestroyed()) win.webContents.send('model-ready', { id })
+  })
+}
 const modelLoadingFlags = new Map<string, boolean>()
 
 // Emit an app-level meta log into the same `server-log` stream
@@ -3041,6 +3063,7 @@ export function registerIpcHandlers(): void {
       }
     }
     if (pruned) saveMetadataCache()
+    else scheduleMetadataBackup()
     // Delete any KV cache checkpoint whose model is no longer detected --
     // see pruneCheckpointsForMissingModels: unconditional, not gated behind
     // the redundant-checkpoints confirm/auto-delete setting.
@@ -3067,6 +3090,7 @@ export function registerIpcHandlers(): void {
     const count = Object.keys(metadataCache).length
     metadataCache = {}
     metadataAttempted.clear()
+    await removeMetadataBackups(await modelFolders())
     saveMetadataCache()
     return { success: true, cleared: count }
   })
@@ -4050,7 +4074,7 @@ export function registerIpcHandlers(): void {
       system: buildSystemContext(process.platform, reservedSystemRam(ram, o.settings.modelDefaults?.guardrailFreeGB), vram as any, cpu),
       model: buildModelContext(o.modelPath, meta),
       args: o.args,
-      overrides: { port: o.port, host: o.host ?? null, apiKeySet: !!o.apiKey, engine: fieldValues, defaultContext: defaultContextFor(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
+      overrides: { port: o.port, host: o.host ?? null, apiKeySet: !!o.apiKey, engine: fieldValues, defaultContext: defaultContextFor(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength), autoVision: o.settings.modelDefaults?.autoEnableMmproj !== false },
       template: { name: o.name, port: o.port }
     }
     const globals = globalOverrideValues(o.settings.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, cpu)
@@ -4330,7 +4354,7 @@ export function registerIpcHandlers(): void {
           sendServerLog({ id: opts.id, name: opts.name, stream, line: text, ts: Date.now() })
           if (isStrata) recordStrataLog(opts.id, text)
           if (!serverReadyFlags.get(opts.id) && readyLine?.test(text.trim())) {
-            serverReadyFlags.set(opts.id, true)
+            markReady(opts.id)
             emitAppLog(opts.id, opts.name, `Server ready - listening on port ${finalPort}`)
             return
           }
@@ -4348,11 +4372,12 @@ export function registerIpcHandlers(): void {
       } else {
         // llama-server builds differ on which stream carries the "listening"
         // line (recent ones log everything to stderr), so both are scanned.
+        const usesTls = finalArgs.includes('--ssl-cert-file')
         const detectServerReady = (line: string) => {
-          if (serverReadyFlags.get(opts.id)) return
+          if (!usesTls || serverReadyFlags.get(opts.id)) return
           const lower = line.toLowerCase()
           if (lower.includes('server is listening') || lower.includes('http server listening') || lower.includes('listening on') || lower.includes('all slots are initialized') || lower.includes('main: server listening')) {
-            serverReadyFlags.set(opts.id, true)
+            markReady(opts.id)
             emitAppLog(opts.id, opts.name, `Server ready - listening on port ${finalPort}`)
           }
         }
@@ -4438,7 +4463,7 @@ export function registerIpcHandlers(): void {
       const startedRunning = Date.now()
       // Begin polling this instance's /metrics endpoint.
       startTracking(opts.id, finalPort, opts.name, engineId, serverApiKey, describeRun(engineId, opts.backendPath))
-      const readyHttp = card ? card.launch.ready?.http ?? (card.launch.ready?.log ? null : DEFAULT_READY.http) : null
+      const readyHttp = card ? card.launch.ready?.http ?? (card.launch.ready?.log ? null : DEFAULT_READY.http) : isLlama ? '/health' : null
       if (readyHttp) {
         // Any answer below 500 means the server is listening; engines that
         // are still loading a model usually answer 503.
@@ -4447,8 +4472,9 @@ export function registerIpcHandlers(): void {
           if (runningProcesses.get(opts.id)?.proc !== proc || serverReadyFlags.get(opts.id) || Date.now() - startedAt > 60 * 60 * 1000) { clearInterval(probe); return }
           const req = http.get({ host: '127.0.0.1', port: finalPort, path: readyHttp, timeout: 2000 }, res => {
             res.resume()
-            if ((res.statusCode ?? 500) < 500 && !serverReadyFlags.get(opts.id)) {
-              serverReadyFlags.set(opts.id, true)
+            const status = res.statusCode ?? 500
+            if ((isLlama ? status === 200 : status < 500) && !serverReadyFlags.get(opts.id)) {
+              markReady(opts.id)
               emitAppLog(opts.id, opts.name, `Server ready - listening on port ${finalPort}`)
             }
           })
@@ -4787,7 +4813,7 @@ export function registerIpcHandlers(): void {
   // broadcasts: autostart at launch, like an MCP-triggered start, can fire while
   // the renderer is still loading or before its window exists at all.
   ipcMain.handle('get-running-templates', () =>
-    Array.from(runningProcesses.entries()).map(([id, r]) => ({ id, pid: r.proc.pid, port: r.port })))
+    Array.from(runningProcesses.entries()).map(([id, r]) => ({ id, pid: r.proc.pid, port: r.port, ready: serverReadyFlags.get(id) === true })))
 
   // ----- Backends: tracker (global check for updates across all tracked repos) -----
   let cancelBackendDl: (() => void) | null = null
@@ -5094,6 +5120,20 @@ export function registerIpcHandlers(): void {
   }
   // The GPUs this machine reports, matched to ROCm targets, and every target
   // that can be chosen by hand.
+  ipcMain.handle('get-gpu-scores', async (): Promise<GpuScores> => {
+    const smi = (query: string) => new Promise<string[]>(resolve => {
+      exec(`nvidia-smi --query-gpu=${query} --format=csv,noheader`, { timeout: 5000 }, (err, stdout) => {
+        resolve(err ? [] : stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean))
+      })
+    })
+    // Old drivers reject the compute_cap query but still list their cards.
+    const caps = await smi('compute_cap')
+    const nvidia = caps.length ? caps : await smi('name')
+    return {
+      cuda: Math.max(0, ...nvidia.map(cudaScore)),
+      rocm: Math.max(0, ...(await detectedAmdGpus()).map(g => rocmScore(g.gfx)))
+    }
+  })
   ipcMain.handle('get-rocm-gpus', async () => ({ detected: await detectedAmdGpus(), gpus: ROCM_GPUS }))
   let installingTools = false
   ipcMain.handle('install-build-tools', async (_e, opts: { type: string; mode: 'install' | 'update'; gpuTarget?: string }) => {
@@ -6330,7 +6370,7 @@ export function registerIpcHandlers(): void {
       blockCount: facts.blockCount, contextLength: facts.contextLength, expertCount: facts.expertCount,
       expertUsedCount: facts.expertUsedCount, hiddenSize: facts.hiddenSize, headCount: facts.headCount,
       headCountKv: facts.kvHeads, kvHeads: facts.kvHeads, vocabSize: facts.vocabSize,
-      isMoe: (facts.expertCount ?? 0) > 0, hasNativeMtp: facts.hasNativeMtp,
+      isMoe: (facts.expertCount ?? 0) > 0, hasNativeMtp: facts.hasNativeMtp, hasVision: facts.hasVision,
       fileType: 'Basalt pack'
     })
     result.schemaVersion = METADATA_SCHEMA_VERSION
@@ -6355,7 +6395,17 @@ export function registerIpcHandlers(): void {
     // otherwise a stale cache silently masks any fix to the extraction logic.
     // A pack cached before packs carried their weights is read again.
     // A .basalt pack cached while a part was still downloading is read again once all are there.
-    const stalePack = (m: any) => (isStrataPackFile(modelPath) && m.strataWeights === undefined) || (isBasaltFile(modelPath) && !!m.shardsTotal && m.shardsPresent !== m.shardsTotal)
+    const stalePack = (m: any) => (isStrataPackFile(modelPath) && m.strataWeights === undefined) || (isBasaltFile(modelPath) && (m.hasVision === undefined || (!!m.shardsTotal && m.shardsPresent !== m.shardsTotal)))
+    if (modelPath && !metadataCache[modelPath]) {
+      const restored = await restoreMetadata(await modelFolders(), modelPath, METADATA_SCHEMA_VERSION)
+      if (restored && !stalePack(restored)) {
+        metadataCache[modelPath] = restored
+        saveMetadataCache()
+        BrowserWindow.getAllWindows().forEach(win => {
+          if (!win.isDestroyed()) win.webContents.send('gguf-metadata-updated', { modelPath, meta: restored })
+        })
+      }
+    }
     if (modelPath && metadataCache[modelPath] && metadataCache[modelPath].schemaVersion === METADATA_SCHEMA_VERSION && !stalePack(metadataCache[modelPath])) {
       return await withPerLayerEmbd(modelPath, await refreshShardedSize(modelPath, metadataCache[modelPath]))
     }

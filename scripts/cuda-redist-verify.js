@@ -215,8 +215,13 @@ const hooksFor = (log = [], progress = []) => ({ log: l => log.push(l), killTree
   prep = await CS.prepareCardSdk('cuda', '14.0', engines, hooksFor(), { platform: 'linux', install: fakeInstall({ ok: false, error: 'x' }) })
   check('a toolkit older than the minimum does not count, so one is installed', installs.length === 1 && !!prep.error)
   installs.length = 0
-  const other = [await CS.prepareCardSdk('cuda', '13.0', path.join(tmp, 'no-sdk'), hooksFor(), { platform: 'win32', install: fakeInstall({ ok: true, root: 'x', changed: true }) }), await CS.prepareCardSdk('rocm', undefined, path.join(tmp, 'no-sdk'), hooksFor(), { platform: 'linux', install: fakeInstall({ ok: true, root: 'x', changed: true }) })]
-  check('other systems and other SDKs are not installed by this (a warning is all there is)', installs.length === 0 && other.every(o => !o.error && o.sdk.root === null))
+  const install = fakeInstall({ ok: true, root: 'x', changed: true })
+  const win = await CS.prepareCardSdk('cuda', '13.0', path.join(tmp, 'no-sdk'), hooksFor(), { platform: 'win32', install })
+  check('CUDA is not installed by this off Linux (a warning is all there is)', installs.length === 0 && !win.error && win.sdk.root === null)
+  // ROCm is downloaded per GPU family, so without a known AMD GPU the install stops. A ROCm
+  // installed on the machine running this is used instead.
+  const rocm = await CS.prepareCardSdk('rocm', undefined, path.join(tmp, 'no-sdk'), hooksFor(), { platform: 'linux', install, rocmGpuTarget: async () => null })
+  check('a ROCm card with no known AMD GPU stops with the reason, and no CUDA is installed', installs.length === 0 && (rocm.sdk.root ? !rocm.error : /No AMD GPU/.test(rocm.error)))
   check('the warning for a missing toolkit points to NVIDIA\'s download', /developer\.nvidia\.com\/cuda-downloads/.test(CS.cardSdkNote(CS.cardSdk('cuda', path.join(tmp, 'no-sdk'), 'linux', '13.0'))))
   process.env.PATH = savedPath
 

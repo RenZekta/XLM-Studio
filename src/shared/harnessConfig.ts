@@ -1,4 +1,5 @@
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { Document, isMap, isSeq, parseDocument, YAMLMap, YAMLSeq } from 'yaml'
 import { MCP_ENTRY_NAME, PLACEHOLDER_API_KEY, XLM_PROVIDER_PREFIX, maxOutputTokens, type HarnessMcp, type HarnessModel, type HarnessProvider } from './harnesses'
 
@@ -450,6 +451,94 @@ export function syncKimiConfig(text: string | null, providers: HarnessProvider[]
 export function syncKimiMcp(text: string | null, mcp: HarnessMcp | null): SyncResult {
   const want = mcp ? { url: mcp.url, headers: bearer(mcp.token) } : undefined
   return syncJsoncEntry(text ?? '', ['mcpServers', MCP_ENTRY_NAME], want, 'mcp.json', {})
+}
+
+// ---------------------------------------------------------------------------
+// Strands: ~/.strands/cli.toml, a model module beside it, and mcp.json
+// ---------------------------------------------------------------------------
+
+// Strands keeps one model and has no provider list, and only reaches another
+// endpoint through a module that exports a model object. This one answers with
+// whichever Template is serving when Strands starts, else the first.
+export const STRANDS_MODULE = 'xlm-studio-model.mjs'
+export const STRANDS_MODEL_ID = `openai/${XLM_PROVIDER_PREFIX}`
+
+export function strandsModelModule(providers: HarnessProvider[]): string {
+  const data = providers.map(p => ({
+    baseUrl: p.baseUrl,
+    apiKey: p.apiKey || PLACEHOLDER_API_KEY,
+    models: p.models.map(m => ({ id: m.id, context: m.contextWindow, maxTokens: m.maxTokens }))
+  }))
+  return `// Written by XLM Studio; changes are overwritten.
+import { OpenAIModel } from '@strands-agents/sdk/models/openai'
+
+const providers = ${JSON.stringify(data, null, 2)}
+
+async function serving({ baseUrl, apiKey, models }) {
+  try {
+    const res = await fetch(baseUrl + '/models', { headers: { Authorization: 'Bearer ' + apiKey }, signal: AbortSignal.timeout(800) })
+    const ids = (await res.json()).data.map(m => m.id)
+    return models.find(m => ids.includes(m.id))
+  } catch {
+    return undefined
+  }
+}
+
+const found = await Promise.all(providers.map(serving))
+const at = Math.max(0, found.findIndex(Boolean))
+const provider = providers[at]
+const model = found[at] ?? provider.models[0]
+
+export default new OpenAIModel({
+  api: 'chat',
+  modelId: model.id,
+  apiKey: provider.apiKey,
+  clientConfig: { baseURL: provider.baseUrl },
+  ...(model.context ? { contextWindowLimit: model.context } : {}),
+  ...(model.maxTokens ? { maxTokens: model.maxTokens } : {})
+})
+`
+}
+
+// Strands writes TOML null as an empty table listed under this key.
+const STRANDS_NULLS = '__strands_null_paths'
+// The setup version of the CLI; a config without it opens the setup wizard,
+// which would pick another model.
+const STRANDS_SETUP_VERSION = 1
+
+export function strandsOwnsModel(profile: Record<string, any> | undefined): boolean {
+  const module = profile?.modelModule?.module
+  return profile?.model === STRANDS_MODEL_ID || (typeof module === 'string' && module.endsWith(STRANDS_MODULE))
+}
+
+// cli.toml: points the profile at the module, unless it names a model of the
+// person's own. An empty module path takes XLM Studio's model out again.
+export function syncStrandsConfig(text: string | null, modulePath: string): SyncResult {
+  const original = text ?? ''
+  let doc: Record<string, any>
+  try { doc = parseToml(original) as Record<string, any> } catch { throw new HarnessConfigError('cli.toml is not valid TOML, so it was left unchanged') }
+  const unchanged = { text: original, changed: false }
+  const profile: Record<string, any> = { ...(doc.profile ?? {}) }
+  const nulls: unknown[] = Array.isArray(doc[STRANDS_NULLS]) ? doc[STRANDS_NULLS] : []
+  const isNull = (key: string) => nulls.some(p => Array.isArray(p) && p[0] === 'profile' && p[1] === key)
+  const theirs = !strandsOwnsModel(profile) && !!((profile.model && !isNull('model')) || (profile.modelModule && !isNull('modelModule')))
+  if (modulePath) {
+    if (theirs) return unchanged
+    if (profile.model === STRANDS_MODEL_ID && profile.modelModule?.module === modulePath) return unchanged
+    profile.model = STRANDS_MODEL_ID
+    profile.modelModule = { kind: 'model', module: modulePath }
+    doc.onboarding ??= { version: STRANDS_SETUP_VERSION }
+    doc.providers ??= { enabled: ['openai'] }
+  } else {
+    if (!strandsOwnsModel(profile)) return unchanged
+    delete profile.model
+    delete profile.modelModule
+  }
+  doc.profile = profile
+  const kept = nulls.filter(p => !(Array.isArray(p) && p[0] === 'profile' && (p[1] === 'model' || p[1] === 'modelModule')))
+  if (kept.length) doc[STRANDS_NULLS] = kept
+  else delete doc[STRANDS_NULLS]
+  return { text: `${stringifyToml(doc)}\n`, changed: true }
 }
 
 // ---------------------------------------------------------------------------

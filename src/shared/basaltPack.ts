@@ -104,6 +104,7 @@ export interface BasaltFacts {
   kvHeads: number | null
   vocabSize: number | null
   hasNativeMtp: boolean
+  hasVision: boolean
 }
 
 function num(v: unknown): number | null {
@@ -133,7 +134,8 @@ export function basaltFacts(meta: Record<string, any>, sectionNames: string[] = 
     kvHeads: of('attention.head_count_kv'),
     vocabSize: Array.isArray(tokens) ? tokens.length : null,
     // A pack carries its drafter as the mtp/* sections.
-    hasNativeMtp: sectionNames.some(n => n.startsWith('mtp/'))
+    hasNativeMtp: sectionNames.some(n => n.startsWith('mtp/')),
+    hasVision: sectionNames.includes('vision/mmproj')
   }
 }
 

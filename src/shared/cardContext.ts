@@ -32,6 +32,8 @@ export interface CardModel {
   isMoe: boolean
   // The file carries its own multi-token-prediction head (speculative decoding without a draft model).
   hasMtp: boolean
+  // The model file carries its own vision encoder.
+  hasVision: boolean
 }
 
 // What the app learned from the installed engine itself (CardProbe in engineCard.ts); null where it does not know:
@@ -46,7 +48,7 @@ export interface CardContext {
   system: CardSystem
   model: CardModel | null
   engine: CardEngineFacts
-  overrides: { port: number | null; host: string | null; apiKeySet: boolean; engine: Record<string, unknown>; defaultContext: number | null }
+  overrides: { port: number | null; host: string | null; apiKeySet: boolean; engine: Record<string, unknown>; defaultContext: number | null; autoVision?: boolean }
   template: { name: string; port: number }
   // What the app computes for expressions (cardExpr.EXPR_APP_FUNCTIONS); left out where the app is not running.
   app?: Partial<Record<ExprAppFunction, (...args: unknown[]) => unknown>>
@@ -113,6 +115,7 @@ export function buildModelContext(modelPath: string, meta: Partial<GgufMetadata>
     headCount: meta?.headCount ?? null,
     kvHeads: meta?.kvHeads ?? null,
     isMoe: !!meta?.isMoe || (meta?.expertCount ?? 0) > 0,
-    hasMtp: !!meta?.hasNativeMtp
+    hasMtp: !!meta?.hasNativeMtp,
+    hasVision: !!meta?.hasVision
   }
 }

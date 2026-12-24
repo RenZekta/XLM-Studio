@@ -8,7 +8,7 @@ import { engineDef, type EngineId } from '../../../shared/engines'
 import { buildCardArgv, cardLauncherFile, cardReservedFlags, commonArgsOf } from '../../../shared/engineCard'
 import { blockBoundArgs, blockInCommon, type CardBlock } from '../../../shared/cardLogic'
 import { SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
-import { applyPreset, cardParamMap, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
+import { applyPreset, cardParamMap, differsFromPreset, presetValue, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
 import { globalOverrideValues } from '../../../shared/cardGlobals'
 import { CUSTOM_ARGS_KEY, importSupportedArgs } from '../../../shared/customArgs'
 import { buildParamSections } from '../../../shared/paramSections'
@@ -126,16 +126,29 @@ export default function CardParamsEditor({
   const quickPreset = engineCard?.params?.presets?.find(p => p.role === 'quick')
   const samplingBlock = engineCard?.params?.blocks?.find(b => b.kind === 'sampling')
   const samplingField = useMemo(() => new Map(Object.entries(samplingBlock?.map ?? {}).map(([field, arg]) => [arg as string, field])), [samplingBlock])
-  const hasValues = Object.keys(args).some(k => !k.startsWith('__') && !samplingField.has(k))
-  const seededQuick = useRef(false)
+  // What the projector block writes by itself is not the person's choice either.
+  const selfFilled = useMemo(() => new Set(engineCard?.params?.blocks?.filter(b => b.kind === 'mmproj').map(b => b.arg ?? '--mmproj')), [engineCard])
+  const hasValues = Object.keys(args).some(k => !k.startsWith('__') && !samplingField.has(k) && !selfFilled.has(k))
+  const seeded = useRef<{ model: string; after: string } | null>(null)
+  const settled = useRef(false)
+  const ownValues = (a: Record<string, any>) => JSON.stringify(Object.entries(a).filter(([k]) => !k.startsWith('__') && !samplingField.has(k) && !selfFilled.has(k)).sort())
   useEffect(() => {
-    if (seededQuick.current || disabled || !engineCard || !quickPreset) return
-    if (templateId || args.__lastPreset !== undefined || hasValues) { seededQuick.current = true; return }
-    if (!modelPath || ctx.model?.arch == null) return
-    seededQuick.current = true
-    commit(applyPreset(engineCard, quickPreset, args, ctx))
+    if (disabled || templateId || !engineCard || !quickPreset || !modelPath || !meta) return
+    const last = seeded.current
+    let from = args
+    if (last) {
+      if (last.model === modelPath || args.__lastPreset !== quickPreset.id || ownValues(args) !== last.after) return
+      // Every other value is one the preset gave, so it is read again for the new model.
+      from = Object.fromEntries(Object.entries(args).filter(([k]) => k.startsWith('__') || samplingField.has(k) || selfFilled.has(k)))
+    } else if (settled.current || args.__lastPreset !== undefined || hasValues) {
+      settled.current = true
+      return
+    }
+    const next = applyPreset(engineCard, quickPreset, from, ctx)
+    seeded.current = { model: modelPath, after: ownValues(next) }
+    commit(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disabled, engineCard, quickPreset, templateId, args.__lastPreset, hasValues, modelPath, ctx.model?.arch])
+  }, [disabled, engineCard, quickPreset, templateId, args.__lastPreset, hasValues, modelPath, meta, ctx])
 
   // The preset in use: the one the Template remembers, Quick for a new Template that has none yet.
   const activePresetId: string | undefined = args.__lastPreset ?? (!templateId && !hasValues ? quickPreset?.id : undefined)
@@ -148,25 +161,19 @@ export default function CardParamsEditor({
     const sel = (samplingPresets ?? []).find((p: any) => p.id === args[SAMPLING_PRESET_MARKER]) ?? (samplingPresets ?? []).find((p: any) => p.isStarred) ?? samplingPresets?.[0]
     return sel?.values?.[field]
   }
-  const baseOf = (cmd: CommandParam): unknown => {
-    const field = samplingField.get(cmd.arg)
-    if (field) return samplingTarget(field)
-    if (!presetBaseline) return undefined
-    return cmd.arg in presetBaseline ? presetBaseline[cmd.arg] : (cmd.default === -1 ? undefined : cmd.default)
-  }
   function isChanged(cmd: CommandParam, val: unknown): boolean {
     if (cmd.internal) return false
     const field = samplingField.get(cmd.arg)
-    if (!field && !presetBaseline) return false
-    const base = baseOf(cmd)
-    // A sampling value is compared with the sampling preset only where there is one and the value is set.
-    if (field && (base === undefined || unsetV(val))) return false
-    if (unsetV(val) && unsetV(base)) return false
-    if (unsetV(val) !== unsetV(base)) return true
-    return String(val) !== String(base)
+    if (field) {
+      // A sampling value is compared with the sampling preset only where there is one and the value is set.
+      const base = samplingTarget(field)
+      return base !== undefined && !unsetV(val) && String(val) !== String(base)
+    }
+    return !!presetBaseline && differsFromPreset(cmd, val, presetBaseline)
   }
   function resetRow(cmd: CommandParam) {
-    commit(setArgValue(cmd, args, cmd.arg, baseOf(cmd)))
+    const field = samplingField.get(cmd.arg)
+    commit(setArgValue(cmd, args, cmd.arg, field ? samplingTarget(field) : presetBaseline ? presetValue(cmd, presetBaseline) : undefined))
   }
 
   const preview = useMemo((): { tokens: PreviewToken[]; error?: string } => {

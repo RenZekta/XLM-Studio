@@ -34,7 +34,7 @@ const rows = [
   check('numbers are right-aligned, text left-aligned', table[1] === '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |')
   check('a result row carries the numbers as the app table shows them (seconds with two decimals, - for a missing one)', table[2].endsWith('| cold | 18 | 210.5 | 1.23 | 120 | 45.3 | 5.68 |') && table[3].endsWith('| warm | - | - | 0.08 | 100 | 47.1 | 2.50 |'), table.slice(2).join('\n'))
   check('a pipe in a prompt cannot end its cell, a newline cannot end its row', table[2].startsWith('| Write a haiku about \\| pipes and newlines |'), table[2])
-  check('a long prompt is cut to one short cell', table[3].split(' | ')[0].length <= 2 + 48 && /\.\.\. *$/.test(table[3].split(' | ')[0].trim()) || table[3].startsWith('| ' + 'x'.repeat(45) + '... |'), table[3].slice(0, 70))
+  check('a long prompt is exported whole', table[3].split(' | ')[0] === '| ' + rows[1].prompt, table[3].slice(0, 70))
   check('every row has as many cells as the header', table.every(l => l.replace(/\\\|/g, '').split('|').length === 10))
   check('no results is a header only, never a crash', M.benchmarkTable([]).split('\n').length === 2)
 
@@ -71,7 +71,7 @@ const rows = [
   check('the renderer reaches it through the preload', /saveBenchmarkMarkdown: \(markdown: string, fileName: string\) => ipcRenderer\.invoke\('save-benchmark-markdown'/.test(read('src/preload/index.ts')) && /saveBenchmarkMarkdown/.test(read('src/renderer/src/env.d.ts')))
   const exp = read('src/renderer/src/components/BenchmarkExport.tsx')
   check('two buttons: copy as Markdown (the table) and save as .md (the document)', /Copy as Markdown/.test(exp) && /Save as \.md/.test(exp) && /writeText\(benchmarkTable\(results\)\)/.test(exp) && /benchmarkDocument\(results/.test(exp))
-  check('they are under the table of a run and under each run of the history', /<BenchmarkExport /.test(read('src/renderer/src/components/BenchmarkDialog.tsx')) && /<BenchmarkExport /.test(read('src/renderer/src/components/BenchmarkHistoryDialog.tsx')))
+  check('they are under the table of a run and under each run of the history', /<BenchmarkExport /.test(read('src/renderer/src/components/BenchmarkPanel.tsx')) && /<BenchmarkExport /.test(read('src/renderer/src/components/BenchmarkHistoryDialog.tsx')))
   check('the note says the file is on the clipboard and Ctrl+V pastes it', /Ctrl\+V pastes it/.test(exp))
 
   console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')

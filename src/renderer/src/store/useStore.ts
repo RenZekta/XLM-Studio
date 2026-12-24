@@ -44,6 +44,8 @@ export interface CardState {
   pid?: number
   expanded: boolean
   tempPort?: number
+  // Set once a running Template's server answers; unset while the model loads.
+  ready?: boolean
 }
 
 export interface ModelDownloadInfo {
@@ -196,6 +198,15 @@ interface AppStore {
   updateCard: (id: string, template: Partial<Template>) => void
   removeCard: (id: string) => void
   setCardStatus: (id: string, status: RunningStatus, pid?: number, tempPort?: number) => void
+  setCardReady: (id: string) => void
+  // The docked benchmark panel. It is not modal, so it lives here and survives moving between views.
+  benchmark: { template: Template; custom: boolean; seq: number } | null
+  benchmarkCollapsed: boolean
+  benchmarkRunning: boolean
+  openBenchmark: (template: Template, custom: boolean) => void
+  closeBenchmark: () => void
+  setBenchmarkCollapsed: (collapsed: boolean) => void
+  setBenchmarkRunning: (running: boolean) => void
   toggleCardExpanded: (id: string) => void
   collapseAllCards: () => void
 
@@ -372,10 +383,22 @@ export const useStore = create<AppStore>((set, get) => ({
     cards: s.cards.map(c => c.template.id === id ? {
       ...c,
       status,
+      ready: status === 'idle' || status === 'error' ? undefined : c.ready,
       pid: status === 'idle' || status === 'error' ? undefined : (pid ?? c.pid),
       tempPort: status === 'idle' || status === 'error' ? undefined : (tempPort ?? c.tempPort)
     } : c)
   })),
+  benchmark: null,
+  benchmarkCollapsed: false,
+  benchmarkRunning: false,
+  // A run in progress is shown, never replaced: one benchmark runs at a time.
+  openBenchmark: (template, custom) => set((s) => s.benchmarkRunning
+    ? { benchmarkCollapsed: false }
+    : { benchmark: { template, custom, seq: (s.benchmark?.seq ?? 0) + 1 }, benchmarkCollapsed: false }),
+  closeBenchmark: () => set({ benchmark: null, benchmarkRunning: false }),
+  setBenchmarkCollapsed: (benchmarkCollapsed) => set({ benchmarkCollapsed }),
+  setBenchmarkRunning: (benchmarkRunning) => set({ benchmarkRunning }),
+  setCardReady: (id) => set((s) => ({ cards: s.cards.map(c => c.template.id === id ? { ...c, ready: true } : c) })),
   toggleCardExpanded: (id) => set((s) => ({
     cards: s.cards.map(c => c.template.id === id ? { ...c, expanded: !c.expanded } : c)
   })),

@@ -83,7 +83,7 @@ export default function HarnessManagerSection() {
     setState(prev => prev && ({
       ...prev,
       settings: { ...prev.settings, ...p },
-      statuses: p.syncOn ? prev.statuses.map(st => ({ ...st, syncOn: p.syncOn!.includes(st.id) })) : prev.statuses
+      statuses: prev.statuses.map(st => ({ ...st, syncOn: p.syncOn?.includes(st.id) ?? st.syncOn, autoLaunch: p.autoLaunch?.includes(st.id) ?? st.autoLaunch }))
     }))
     await window.api.setHarnessSettings(p)
   }
@@ -118,6 +118,12 @@ export default function HarnessManagerSection() {
     const next = new Set(settings!.syncOn)
     if (on) next.add(id); else next.delete(id)
     void patch({ syncOn: [...next] })
+  }
+
+  function toggleAutoLaunch(id: HarnessId, on: boolean) {
+    const next = new Set(settings!.autoLaunch)
+    if (on) next.add(id); else next.delete(id)
+    void patch({ autoLaunch: [...next] })
   }
 
   const installed = state.statuses.filter(s => s.installed)
@@ -207,6 +213,10 @@ export default function HarnessManagerSection() {
             <div className="mmproj-widget-row" style={{ width: '100%', marginTop: 10 }}>
               <span className="mmproj-widget-label">Add the XLM Studio provider</span>
               <Toggle checked={s.syncOn} onChange={on => toggleHarness(s.id, on)} />
+            </div>
+            <div className="mmproj-widget-row" style={{ width: '100%', marginTop: 10 }}>
+              <span className="mmproj-widget-label">Open when XLM Studio starts</span>
+              <Toggle checked={s.autoLaunch} onChange={on => toggleAutoLaunch(s.id, on)} />
             </div>
             {s.syncOn && s.sync && !syncErr && (
               <div className="tracker-release">{s.sync.changed ? `Provider written ${ago(s.sync.at)}.` : 'Provider up to date.'}{s.mcp ? ' MCP server added.' : ''}{s.id === 'goose' ? ' Restart Goose to load it.' : ''}</div>

@@ -125,7 +125,7 @@ export function useStrataEditor({
   const variant = String(args['--model'] || verdict?.model || '')
   const family = String(args['--family'] || verdict?.family || '')
   // Automatic (nothing set) picks the reader the way setup does.
-  const vision = strataVisionReader(args['--vision'], vramTotalGb)
+  const vision = strataVisionReader(args['--vision'] || (modelDefaults?.mmprojOffloadToRam !== false ? 'cpu' : null), vramTotalGb)
   const nativeCtx = meta?.contextLength > 0 ? meta.contextLength : STRATA_NATIVE_CONTEXT
   const rec = strataDefaults({ variant, family, vramTotalGb, ramTotalGb, vision })
   const effectiveCtx = Number(args['--context']) || Number(rec['--context'])

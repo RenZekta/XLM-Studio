@@ -631,11 +631,18 @@ export function rocmToolchain(root: string, platform: string): RocmToolchain {
   const deviceLibDir = findDeviceLibDir(root)
   if (deviceLibDir) {
     // The environment variable is read by clang on every compile; the flag is
-    // there for a clang that does not look at it. A build folder remembers
-    // CMAKE_CXX_FLAGS, so it is set explicitly rather than through CXXFLAGS.
+    // there for a clang that does not look at it.
     env.HIP_DEVICE_LIB_PATH = deviceLibDir
-    cmakeArgs.push(`-DCMAKE_CXX_FLAGS=--rocm-device-lib-path=${deviceLibDir} -Wno-unused-command-line-argument`)
+    // HIP files are always compiled by the SDK's clang, so the flag is safe
+    // in HIP_FLAGS. In CXX_FLAGS it belongs only where the C++ compiler is
+    // clang too (Windows pins the SDK's clang++); the host compiler is
+    // otherwise usually GCC, and GCC fails CMake's compiler check outright on
+    // an unknown clang option. An empty CXX_FLAGS clears the flag from older
+    // versions, which a build folder would otherwise keep from its cache.
     cmakeArgs.push(`-DCMAKE_HIP_FLAGS=--rocm-device-lib-path=${deviceLibDir}`)
+    cmakeArgs.push(platform === 'win32'
+      ? `-DCMAKE_CXX_FLAGS=--rocm-device-lib-path=${deviceLibDir} -Wno-unused-command-line-argument`
+      : '-DCMAKE_CXX_FLAGS=')
   }
   return { env, pathDirs, cmakeArgs, deviceLibDir }
 }

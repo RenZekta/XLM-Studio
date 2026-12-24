@@ -21,6 +21,12 @@ export function resolveMmprojOffloadToRam(mode: MmprojOffloadMode, globalToRam: 
   return globalToRam !== false
 }
 
+// Strata's own automatic choice puts the image encoder on the GPU from 24 GB of
+// VRAM. XLM Studio keeps it on the CPU unless the person chose otherwise.
+export function applyStrataVisionDefault(engine: string | undefined, flags: string[], globalToRam: boolean | undefined): void {
+  if (engine === 'strata' && globalToRam !== false && !flags.includes('--vision')) flags.push('--vision', 'cpu')
+}
+
 // Appends --no-mmproj-offload to a flat CLI flag list when the resolved
 // setting is "RAM" and a projector is actually in use. --mmproj-offload is
 // never emitted: GPU offload is llama-server's default, so "off" means no

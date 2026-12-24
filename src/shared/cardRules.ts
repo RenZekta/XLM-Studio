@@ -67,6 +67,22 @@ export function setArgValue(cmd: CommandParam | null | undefined, args: Record<s
   return next
 }
 
+// The value a preset leaves a parameter at: what it sets, else unset.
+export function presetValue(cmd: CommandParam, preset: Record<string, unknown>): unknown {
+  return cmd.arg in preset ? preset[cmd.arg] : undefined
+}
+
+// Whether a row is off the preset. A parameter left unset runs on the engine's
+// own default, so it only differs when the preset sets something; a value the
+// preset does not speak of is compared with that default.
+export function differsFromPreset(cmd: CommandParam, value: unknown, preset: Record<string, unknown>): boolean {
+  const unset = (v: unknown) => isUnsetValue(v) || v === false
+  const want = presetValue(cmd, preset)
+  if (unset(value)) return !unset(want)
+  const base = cmd.arg in preset ? want : cmd.default === -1 ? undefined : cmd.default
+  return isUnsetValue(base) || String(value) !== String(base)
+}
+
 // Turns what a caller supplies (an MCP client, a preset) into the stored type of a parameter.
 export function coerceParamValue(cmd: CommandParam, raw: unknown): { value: unknown } | { error: string } {
   if (raw === null || raw === undefined || raw === '') return { value: null }

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react'
 import { useStore } from '../store/useStore'
 import { Play, Square, Settings, ChevronDown, Globe, AlertCircle, Gauge, Loader2, Star } from 'lucide-react'
 import type { CardState, CheckpointMode } from '../../../shared/types'
-import { applyMmprojOffloadFlag } from '../../../shared/mmprojOffload'
+import { applyMmprojOffloadFlag, applyStrataVisionDefault } from '../../../shared/mmprojOffload'
 import { modelEntryHasPath } from '../../../shared/ggufShards'
 import { findSameNamedModels } from '../../../shared/modelReconnect'
 import CmdParamsEditor from './CmdParamsEditor'
@@ -101,6 +101,8 @@ export default function ModelCard({ card, selected, cut }: Props) {
   }, [isMainTemplate, myEffectivePort, cards, baseUrlOverride])
   const isRunning = card.status === 'running'
   const isStopping = card.status === 'stopping'
+  // Started, but the server is not answering yet.
+  const isLoading = isRunning && !card.ready
   const isExpanded = card.expanded
   const layoutEditing = layoutEdit?.templateId === card.template.id
   // The layout controls dock to the open list, so editing ends when the list closes.
@@ -248,6 +250,7 @@ export default function ModelCard({ card, selected, cut }: Props) {
     // switch decides whether --no-mmproj-offload is passed. GPU offload is
     // llama-server's default, so "off" adds nothing.
     applyMmprojOffloadFlag(args, tArgs, useStore.getState().modelDefaults?.mmprojOffloadToRam)
+    applyStrataVisionDefault(card.template.engine, args, useStore.getState().modelDefaults?.mmprojOffloadToRam)
     if (!args.includes('--port') && card.template.serverPort) {
       args.push('--port', String(card.template.serverPort))
     }
@@ -320,12 +323,12 @@ export default function ModelCard({ card, selected, cut }: Props) {
     else { alert(`Failed to run: ${res.error}`); setCardStatus(card.template.id, 'error') }
   }
   return (
-    <div className={`model-card ${isRunning ? 'running' : ''} ${selected ? 'selected' : ''} ${cut ? 'card-cut' : ''}`} style={{ overflow: 'visible' }}>
+    <div className={`model-card ${isRunning ? 'running' : ''} ${isLoading ? 'starting' : ''} ${selected ? 'selected' : ''} ${cut ? 'card-cut' : ''}`} style={{ overflow: 'visible' }}>
       <div className="card-drag-region">
         <div className="card-header">
           <div className="card-icon">
             {isRunning ? (
-              <div className="spin"><Settings size={20} className="text-success" /></div>
+              <div className="spin"><Settings size={20} className={isLoading ? 'text-warning' : 'text-success'} /></div>
             ) : isStopping ? (
               <div className="spin"><Settings size={20} className="text-warning" /></div>
             ) : (
@@ -390,8 +393,8 @@ export default function ModelCard({ card, selected, cut }: Props) {
             {!modelExists ? <span style={{ color: 'var(--danger)' }}>Missing File</span> : (card.template.modelPath?.split(/[/\\]/).pop() || 'No model')}
           </span>
           <span className="card-tag">
-            <span className={`status-dot ${isRunning ? 'running' : isStopping ? 'stopping' : 'idle'}`} />
-            {isRunning ? `Port ${card.tempPort || card.template.serverPort || 8080}${(useStore.getState().baseUrlOverride?.enabled && card.template.args?.['__ignoreBaseUrlOverride'] !== true) ? ' (Overridden)' : ''}` : isStopping ? 'Stopping…' : 'Ready'}
+            <span className={`status-dot ${isLoading ? 'stopping' : isRunning ? 'running' : isStopping ? 'stopping' : 'idle'}`} />
+            {isLoading ? `Loading model on port ${card.tempPort || card.template.serverPort || 8080}` : isRunning ? `Port ${card.tempPort || card.template.serverPort || 8080}${(useStore.getState().baseUrlOverride?.enabled && card.template.args?.['__ignoreBaseUrlOverride'] !== true) ? ' (Overridden)' : ''}` : isStopping ? 'Stopping…' : 'Ready'}
           </span>
           {card.template.tags?.map(t => (
             <span key={t} className="card-tag" style={{ background: 'var(--surface-2, rgba(255,255,255,0.05))', border: '1px solid var(--border)' }}>
@@ -434,7 +437,8 @@ export default function ModelCard({ card, selected, cut }: Props) {
                 // badge shows the same value llama-server is actually using.
                 window.api.openChatWindow(card.tempPort || card.template.serverPort || 8080, card.template.name, effectiveCtx)
               }}
-              title="Open Chat Window"
+              disabled={isLoading}
+              title={isLoading ? 'The model is still loading' : 'Open Chat Window'}
             >
               <Globe size={14} /> Open Chat
             </button>

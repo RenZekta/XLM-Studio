@@ -14,7 +14,7 @@ import { applyNgramModifierToggle, getNgramModifierState, NGRAM_MAP_K4V_FLAGS, N
 import { DEFAULT_BENCHMARK_PROMPTS, BENCHMARK_PROMPT_COUNT_MAX, buildBenchmarkPrompt, refineCharsPerToken, describeGeneratedPrompt, clampPromptTokens, CHARS_PER_TOKEN } from '../shared/benchmarkPrompt'
 import { reservedSystemRam } from '../shared/ramReserve'
 import type { Template, CheckpointMode, CommandsSchema, BenchmarkRecord } from '../shared/types'
-import { applyMmprojOffloadFlag, MMPROJ_OFFLOAD_MODE_KEY, MMPROJ_PINNED_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
+import { applyMmprojOffloadFlag, applyStrataVisionDefault, MMPROJ_OFFLOAD_MODE_KEY, MMPROJ_PINNED_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
 import { applySpecDraftKvDefaults } from '../shared/specDraftKv'
 import { resolvePinned } from '../shared/backendPin'
 import { engineOf, engineDef, type EngineId } from '../shared/engines'
@@ -314,6 +314,7 @@ async function buildLaunchArgs(template: Template): Promise<{ args: string[]; ct
   // Same resolution as ModelCard.tsx's handleRunToggle: the Template's own
   // "Offload mmproj to RAM" pin, else the global Overrides switch.
   applyMmprojOffloadFlag(flags, raw, md.mmprojOffloadToRam)
+  applyStrataVisionDefault(template.engine, flags, md.mmprojOffloadToRam)
   // Base URL Override — port substitution, "Serve on local network"
   // (--host 0.0.0.0), and API key, mirroring runModelImpl's own application
   // of these in ipc.ts EXACTLY (including the ignoreBaseUrlOverride escape
@@ -626,7 +627,7 @@ async function cardContextFor(t: Template, args: Record<string, unknown>): Promi
     system: buildSystemContext(process.platform, reservedSystemRam(ram, st?.modelDefaults?.guardrailFreeGB), vram, cpu),
     model: buildModelContext(t.modelPath || '', meta),
     args,
-    overrides: { ...emptyCardContext(process.platform).overrides, defaultContext: defaultContextFor(st?.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
+    overrides: { ...emptyCardContext(process.platform).overrides, defaultContext: defaultContextFor(st?.modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength), autoVision: st?.modelDefaults?.autoEnableMmproj !== false },
     template: { name: t.name, port: t.serverPort || 8080 }
   }
 }

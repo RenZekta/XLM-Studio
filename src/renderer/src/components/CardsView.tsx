@@ -3,7 +3,6 @@ import { useStore } from '../store/useStore'
 import ModelCard from './ModelCard'
 import FolderCard from './FolderCard'
 import ContextMenu, { MenuEntry } from './ContextMenu'
-import BenchmarkDialog from './BenchmarkDialog'
 import BenchmarkHistoryDialog from './BenchmarkHistoryDialog'
 import {
   Plus, Download, Search, ArrowUp, Settings, Star, Copy, Upload, Terminal, FolderPlus, FolderOpen,
@@ -292,7 +291,7 @@ export default function CardsView() {
   }, [view])
 
   // The Benchmark window of the Template the menu was opened on.
-  const [benchmark, setBenchmark] = useState<{ template: Template; custom: boolean } | null>(null)
+  const openBenchmark = useStore(s => s.openBenchmark)
   // The id of the Template whose benchmark history is open (read live, so a finished run shows up).
   const [historyId, setHistoryId] = useState<string | null>(null)
 
@@ -341,8 +340,8 @@ export default function CardsView() {
           key: 'star', icon: <Star size={14} />, onClick: () => toggleMain(t),
           label: isMain ? 'Unstar Main Template' : `Star as Main Template (port ${effectiveTemplatePort(t, baseUrlOverride)})`
         })
-        items.push({ key: 'benchmark', label: 'Benchmark', icon: <Gauge size={14} />, onClick: () => setBenchmark({ template: t, custom: false }) })
-        items.push({ key: 'custom-benchmark', label: 'Custom Benchmark', icon: <SlidersHorizontal size={14} />, onClick: () => setBenchmark({ template: t, custom: true }) })
+        items.push({ key: 'benchmark', label: 'Benchmark', icon: <Gauge size={14} />, onClick: () => openBenchmark(t, false) })
+        items.push({ key: 'custom-benchmark', label: 'Custom Benchmark', icon: <SlidersHorizontal size={14} />, onClick: () => openBenchmark(t, true) })
         if (t.benchmarkHistory && t.benchmarkHistory.length > 0) {
           items.push({ key: 'benchmark-history', label: 'Benchmark History', icon: <History size={14} />, onClick: () => setHistoryId(t.id) })
         }
@@ -819,7 +818,6 @@ export default function CardsView() {
         </>
       )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={buildMenu(menu.ids, menu.y)} onClose={() => setMenu(null)} />}
-      {benchmark && <BenchmarkDialog template={benchmark.template} custom={benchmark.custom} onClose={() => setBenchmark(null)} />}
       {historyId && (() => {
         const t = cards.find(c => c.template.id === historyId)?.template
         return t ? <BenchmarkHistoryDialog template={t} onClose={() => setHistoryId(null)} /> : null

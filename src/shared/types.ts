@@ -433,6 +433,8 @@ export interface CardState {
   pid?: number
   expanded: boolean
   tempPort?: number
+  // Set once a running Template's server answers; unset while the model loads.
+  ready?: boolean
 }
 
 // Tracked backend repository (a fork of llama.cpp to watch for releases).
@@ -623,6 +625,8 @@ export interface GgufMetadata {
   // file, extracted once as part of this same metadata parse/cache — never
   // re-scanned separately by the Speculative Decoding widget.
   hasNativeMtp: boolean
+  // Set for .basalt packs: the pack carries its vision encoder.
+  hasVision?: boolean
   // Strata validation of this file by each installed engine, cached with the
   // rest of the metadata.
   strata?: StrataModelInfo

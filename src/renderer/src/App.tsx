@@ -3,6 +3,7 @@ import { useStore } from './store/useStore'
 import { reconcileTemplatesFromDisk, templateReadToken } from './utils/templateSync'
 import Titlebar from './components/Titlebar'
 import Sidebar from './components/Sidebar'
+import BenchmarkPanel from './components/BenchmarkPanel'
 import CardsView from './components/CardsView'
 import SettingsView from './components/SettingsView'
 import HuggingFaceView from './components/HuggingFaceView'
@@ -18,7 +19,7 @@ import MetadataExtractionToast from './components/MetadataExtractionToast'
 import { phrases } from './utils/phrases'
 import { useTheme } from './hooks/useTheme'
 import type { Template } from '../../shared/types'
-import { engineOf } from '../../shared/engines'
+import { engineOf, setGpuScores } from '../../shared/engines'
 import { restoreGlobalBackend } from './utils/engineBackends'
 import { loadEngineCards } from './utils/engineCards'
 
@@ -153,12 +154,14 @@ export default function App() {
         try {
           for (const r of await window.api.getRunningTemplates()) {
             useStore.getState().setCardStatus(r.id, 'running', r.pid, r.port)
+            if (r.ready) useStore.getState().setCardReady(r.id)
           }
         } catch {}
         useStore.getState().setTemplateFolders(await window.api.listTemplateFolders())
       } catch (e) {
         console.error('Init error:', e)
       }
+      try { setGpuScores(await window.api.getGpuScores()) } catch {}
       // Load CPU info for thread slider bounds + recommended defaults.
       try { setCpuInfo(await window.api?.getCpuInfo?.()) } catch {}
       // Load VRAM + system RAM for the budgeting algorithm.
@@ -229,6 +232,7 @@ export default function App() {
     // so without this, a card kept showing "idle" (Start enabled) for a
     // Template that was actually already running, and clicking Start then
     // failed with "Already running".
+    window.api?.onModelReady?.(data => useStore.getState().setCardReady(data.id))
     window.api?.onModelStarted?.((data) => {
       const s = useStore.getState()
       const card = s.cards.find(c => c.template.id === data.id)
@@ -418,6 +422,7 @@ export default function App() {
             </Activity>
           ))}
         </main>
+        <BenchmarkPanel />
       </div>
       {showCreateModal && <CreateModal />}
       <MetadataExtractionToast />

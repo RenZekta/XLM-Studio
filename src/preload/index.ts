@@ -111,7 +111,7 @@ const api = {
   // ----- Run model -----
   runModel: (opts: object) => ipcRenderer.invoke('run-model', opts),
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => ipcRenderer.invoke('stop-model', id, opts),
-  getRunningTemplates: () => ipcRenderer.invoke('get-running-templates') as Promise<{ id: string; pid: number; port: number }[]>,
+  getRunningTemplates: () => ipcRenderer.invoke('get-running-templates') as Promise<{ id: string; pid: number; port: number; ready: boolean }[]>,
   onModelError: (cb: (data: { id: string; error: string }) => void) => {
     ipcRenderer.removeAllListeners('model-error')
     ipcRenderer.on('model-error', (_e, data) => cb(data))
@@ -123,6 +123,10 @@ const api = {
   onModelStarted: (cb: (data: { id: string; pid?: number; port: number }) => void) => {
     ipcRenderer.removeAllListeners('model-started')
     ipcRenderer.on('model-started', (_e, data) => cb(data))
+  },
+  onModelReady: (cb: (data: { id: string }) => void) => {
+    ipcRenderer.removeAllListeners('model-ready')
+    ipcRenderer.on('model-ready', (_e, data) => cb(data))
   },
   onTemplatesChanged: (cb: () => void) => {
     ipcRenderer.removeAllListeners('templates-changed')
@@ -251,6 +255,7 @@ const api = {
   buildFromSource: (opts: { trackedId: string; type: string; extraArgs?: string; installTools?: boolean; gpuTarget?: string; pull?: boolean }) => ipcRenderer.invoke('build-from-source', opts) as Promise<{ success: boolean; path?: string; error?: string }>,
   cancelSourceBuild: (trackedId: string, type: string) => ipcRenderer.invoke('cancel-source-build', trackedId, type) as Promise<{ success: boolean }>,
   getBuildToolsPlan: (type: string, gpuTarget?: string) => ipcRenderer.invoke('get-build-tools-plan', type, gpuTarget) as Promise<{ manager: string | null; tools: { id: string; label: string; present: boolean; installable: boolean; reason?: string; outdated: boolean; detail?: string; needsGpu?: boolean }[] } | null>,
+  getGpuScores: () => ipcRenderer.invoke('get-gpu-scores') as Promise<{ cuda: number; rocm: number }>,
   getRocmGpus: () => ipcRenderer.invoke('get-rocm-gpus') as Promise<{ detected: { name: string; gfx: string | null }[]; gpus: { gfx: string; label: string; family: string }[] }>,
   setRocmChannel: (channel: 'stable' | 'nightly') => ipcRenderer.invoke('set-rocm-channel', channel) as Promise<{ success: boolean }>,
   setRocmSource: (source: 'tarball' | 'pip') => ipcRenderer.invoke('set-rocm-source', source) as Promise<{ success: boolean }>,

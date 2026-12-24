@@ -109,10 +109,11 @@ interface LlamaCppApi {
   // Run model
   runModel: (opts: { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown> }) => Promise<{ success: boolean; pid?: number; error?: string; port?: number }>
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => Promise<{ success: boolean; error?: string; alreadyStopped?: boolean }>
-  getRunningTemplates: () => Promise<{ id: string; pid: number; port: number }[]>
+  getRunningTemplates: () => Promise<{ id: string; pid: number; port: number; ready: boolean }[]>
   onModelError: (cb: (data: { id: string; error: string }) => void) => void
   onModelExited: (cb: (data: { id: string }) => void) => void
   onModelStarted: (cb: (data: { id: string; pid?: number; port: number }) => void) => void
+  onModelReady: (cb: (data: { id: string }) => void) => void
   onTemplatesChanged: (cb: () => void) => void
   getEngineCards: () => Promise<EngineCardInfo[]>
   refreshEngineCards: () => Promise<void>
@@ -209,6 +210,7 @@ interface LlamaCppApi {
   buildFromSource: (opts: { trackedId: string; type: string; extraArgs?: string; installTools?: boolean; gpuTarget?: string; pull?: boolean }) => Promise<{ success: boolean; path?: string; error?: string }>
   cancelSourceBuild: (trackedId: string, type: string) => Promise<{ success: boolean }>
   getBuildToolsPlan: (type: string, gpuTarget?: string) => Promise<{ manager: string | null; tools: { id: string; label: string; present: boolean; installable: boolean; reason?: string; outdated: boolean; detail?: string; needsGpu?: boolean }[] } | null>
+  getGpuScores: () => Promise<{ cuda: number; rocm: number }>
   getRocmGpus: () => Promise<{ detected: { name: string; gfx: string | null }[]; gpus: { gfx: string; label: string; family: string }[] }>
   setRocmChannel: (channel: 'stable' | 'nightly') => Promise<{ success: boolean }>
   setRocmSource: (source: 'tarball' | 'pip') => Promise<{ success: boolean }>

@@ -2,20 +2,22 @@ import { execFile } from 'child_process'
 import { watch, promises as fsp } from 'fs'
 import { homedir } from 'os'
 import { randomBytes } from 'crypto'
+import { parse as parseToml } from 'smol-toml'
 import { delimiter, dirname, isAbsolute, join } from 'path'
 import net from 'net'
 import { run as runLogged } from './runLogged'
 import { buildLogId } from '../shared/sourceBuild'
 import { BrowserWindow, ipcMain, shell } from 'electron'
 import {
-  HARNESS_ORDER, HARNESSES, PLACEHOLDER_API_KEY, XLM_PROVIDER_PREFIX, buildHarnessProviders, templateContext, templateReasoning, compareVersions, extractVersion, hasMcpClient, isHarnessId, migrateHarnessSettings,
+  HARNESS_ORDER, HARNESSES, PLACEHOLDER_API_KEY, XLM_PROVIDER_PREFIX, buildHarnessProviders, templateContext, templateReasoning, compareVersions, extractVersion, hasMcpClient, isHarnessId, isHarnessProcess, migrateHarnessSettings,
   type HarnessId, type HarnessMcp, type HarnessProvider, type HarnessSettings, type HarnessState, type HarnessStatus, type HarnessSyncInfo, type SkippedTemplate
 } from '../shared/harnesses'
 import {
-  envHasValue, planGooseProviders, setEnvKey, syncCrushConfig, syncDshPatch, syncGooseConfig, syncKimiConfig, syncKimiMcp, syncOpencodeConfig, syncPiModels, syncQwenSettings,
+  STRANDS_MODULE, envHasValue, planGooseProviders, setEnvKey, strandsModelModule, strandsOwnsModel, syncCrushConfig, syncStrandsConfig, syncDshPatch, syncGooseConfig, syncKimiConfig, syncKimiMcp, syncOpencodeConfig, syncPiModels, syncQwenSettings,
   type SyncResult
 } from '../shared/harnessConfig'
 import type { BaseUrlOverride, Template } from '../shared/types'
+import { openInTerminal, processCommandLines } from './harnessLaunch'
 import { ensureToolEnv } from './toolEnv'
 import { getGithubToken } from './githubToken'
 
@@ -225,7 +227,7 @@ async function npmLatest(pkg: string, why: string[]): Promise<string | null> {
 // ---------------------------------------------------------------------------
 
 // How a config file is edited: each kind has its own writer.
-type ConfigKind = 'dsh' | 'pi' | 'opencode' | 'kimi' | 'kimi-mcp' | 'qwen' | 'crush' | 'goose' | 'goose-providers'
+type ConfigKind = 'dsh' | 'pi' | 'opencode' | 'kimi' | 'kimi-mcp' | 'qwen' | 'crush' | 'goose' | 'goose-providers' | 'strands-model' | 'strands' | 'strands-mcp'
 
 // A goose-providers entry is a folder with one file per provider.
 interface ConfigFile { path: string; kind: ConfigKind }
@@ -450,7 +452,31 @@ function gooseDir(s: HarnessSettings): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'goose')
 }
 
+function strandsDir(s: HarnessSettings): string {
+  return s.configDirs.strands || join(homedir(), '.strands')
+}
+
+// A model the person set themselves is kept, which they need to hear about.
+async function strandsNote(config: string): Promise<string | null> {
+  try {
+    const { profile } = parseToml(await fsp.readFile(config, 'utf-8')) as { profile?: Record<string, any> }
+    if (profile?.model && !strandsOwnsModel(profile)) return 'Strands keeps your own model. Remove "model" from ~/.strands/cli.toml to use XLM Studio.'
+  } catch { /* no config yet, or one the sync reports */ }
+  return null
+}
+
 async function locate(id: HarnessId, s: HarnessSettings): Promise<Located> {
+  if (id === 'strands') {
+    const bin = await findCommand('strands')
+    const dir = strandsDir(s)
+    const config = join(dir, 'cli.toml')
+    return {
+      installed: !!bin,
+      binPath: bin,
+      files: bin ? [{ path: join(dir, STRANDS_MODULE), kind: 'strands-model' }, { path: config, kind: 'strands' }, { path: join(dir, 'mcp.json'), kind: 'strands-mcp' }] : [],
+      note: bin ? await strandsNote(config) : null
+    }
+  }
   if (id === 'dsh') {
     const bin = await findCommand('dsh')
     const profiles = join(dshHome(s), 'profiles')
@@ -713,7 +739,7 @@ async function runUpdate(id: HarnessId, d: Detected, s: HarnessSettings, out: Pi
     const r = await execLogged(log, d.binPath!, ['update'], { shell: WIN_SHELL })
     return r.code === 0 ? null : `goose update failed: ${lastLines(r)}`
   }
-  if (id === 'qwen' || id === 'crush') {
+  if (id === 'qwen' || id === 'crush' || id === 'strands') {
     const r = await execLogged(log, 'npm', ['install', '-g', `${HARNESSES[id].npmPackage}@latest`], { shell: WIN_SHELL })
     return r.code === 0 ? null : `npm failed: ${lastLines(r)}`
   }
@@ -800,7 +826,7 @@ async function runRemove(id: HarnessId, d: Detected, log: Log): Promise<string |
 // Writing the provider
 // ---------------------------------------------------------------------------
 
-const WRITERS: Record<Exclude<ConfigKind, 'goose-providers'>, (text: string | null, providers: HarnessProvider[], mcp: HarnessMcp | null) => SyncResult> = {
+const WRITERS: Record<Exclude<ConfigKind, 'goose-providers' | 'strands-model' | 'strands'>, (text: string | null, providers: HarnessProvider[], mcp: HarnessMcp | null) => SyncResult> = {
   dsh: syncDshPatch,
   pi: (text, providers) => syncPiModels(text, providers),
   opencode: syncOpencodeConfig,
@@ -808,7 +834,8 @@ const WRITERS: Record<Exclude<ConfigKind, 'goose-providers'>, (text: string | nu
   'kimi-mcp': (text, _providers, mcp) => syncKimiMcp(text, mcp),
   qwen: syncQwenSettings,
   crush: syncCrushConfig,
-  goose: (text, _providers, mcp) => syncGooseConfig(text, mcp)
+  goose: (text, _providers, mcp) => syncGooseConfig(text, mcp),
+  'strands-mcp': (text, _providers, mcp) => syncKimiMcp(text, mcp)
 }
 
 // A config kept in a dotfiles repo is often a symlink: write to its target so
@@ -852,14 +879,27 @@ async function syncGooseProviders(dir: string, providers: HarnessProvider[]): Pr
 
 async function syncFile(file: ConfigFile, providers: HarnessProvider[], mcp: HarnessMcp | null, createMissing: boolean): Promise<boolean> {
   if (file.kind === 'goose-providers') return syncGooseProviders(file.path, providers)
+  const models = providers.filter(p => p.models.length)
+  // The module is wholly ours: no Template left to serve means no file.
+  if (file.kind === 'strands-model' && !models.length) {
+    if (!(await exists(file.path))) return false
+    await fsp.rm(file.path, { force: true })
+    return true
+  }
   let text: string | null = null
   try { text = await fsp.readFile(file.path, 'utf-8') } catch { text = null }
   // Switching off must not create a file just to hold nothing.
   if (text === null && !createMissing) return false
-  const result = WRITERS[file.kind](text, providers, mcp)
+  const result = file.kind === 'strands-model' ? moduleResult(text, strandsModelModule(models))
+    : file.kind === 'strands' ? syncStrandsConfig(text, models.length ? join(dirname(file.path), STRANDS_MODULE) : '')
+    : WRITERS[file.kind](text, providers, mcp)
   if (!result.changed) return false
-  await writeConfig(file.path, result.text, text !== null)
+  await writeConfig(file.path, result.text, text !== null && file.kind !== 'strands-model')
   return true
+}
+
+function moduleResult(had: string | null, text: string): SyncResult {
+  return { text, changed: had !== text }
 }
 
 // XLM Studio's MCP server, for the harnesses that run a live MCP client. Skill
@@ -1050,6 +1090,7 @@ export function initHarnessManager(deps: HarnessDeps) {
       configFiles: d.files.map(f => f.path),
       api: d.api ?? null,
       syncOn: syncOn(h, id),
+      autoLaunch: h.autoLaunch.includes(id),
       sync: syncInfo.get(id) ?? null,
       canUpdate: d.canUpdate,
       canRebuild: d.canRebuild,
@@ -1161,19 +1202,60 @@ export function initHarnessManager(deps: HarnessDeps) {
     scheduleSync(0)
   }
 
+  // Returns an error message, or null once it was started.
+  async function launch(id: HarnessId, d: Detected, s: HarnessSettings, log: Log): Promise<string | null> {
+    if (id === 'pithagoras') {
+      if ((await pithProbe(pithagorasUrl(s))).present) return null
+      const rt = await pithRuntime()
+      if (!rt?.container) return 'It has no container yet. Press Build first.'
+      const r = await execLogged(log, rt.bin, ['start', rt.container])
+      return r.code === 0 ? null : `${rt.kind} start failed: ${lastLines(r)}`
+    }
+    if (!d.binPath) return 'Its command was not found, so open it yourself.'
+    if (id === 'dsh' && await isListening(DSH_WEB_PORT)) return null
+    return openInTerminal(HARNESSES[id].label, d.binPath, id === 'dsh' ? ['web'] : id === 'goose' ? ['session'] : [])
+  }
+
+  async function autoLaunch(): Promise<void> {
+    const { h } = await settings()
+    if (!h.autoLaunch.length) return
+    let running: string[] = []
+    // Without the process list an open harness cannot be told apart, so none is started.
+    try { running = await processCommandLines() } catch (err) {
+      for (const id of h.autoLaunch) say(id, `Not started: the running processes could not be listed (${(err as Error).message}).`)
+      return
+    }
+    for (const id of h.autoLaunch) {
+      const log: Log = line => say(id, line)
+      try {
+        const d = await detectCached(id, h)
+        if (!d.installed || running.some(line => isHarnessProcess(line, id))) continue
+        const error = await launch(id, d, h, log)
+        say(id, error ? `Not started: ${error}` : 'Started with XLM Studio.')
+      } catch (err) {
+        say(id, `Not started: ${(err as Error).message}`)
+      }
+    }
+    broadcast()
+  }
+
   // After the app starts: sync once, check upstream, and update when asked to.
   async function startup(): Promise<void> {
     await run(() => applySync(true))
     await checkUpdates()
+    // Updated first, so an opened harness is not replaced while it runs.
+    if ((await settings()).h.autoUpdate) await updateAll()
+    await autoLaunch()
     // A lookup that failed (no network yet at login, say) is tried again a few times.
+    let late = false
     for (let attempt = 0; attempt < 3; attempt++) {
       const missing = await unchecked()
       if (!missing.length) break
+      late = true
       await new Promise(resolve => setTimeout(resolve, 60000))
       await checkUpdates(missing)
     }
-    const { h } = await settings()
-    if (h.autoUpdate) await updateAll()
+    if (late && (await settings()).h.autoUpdate) await updateAll()
   }
 
   try {

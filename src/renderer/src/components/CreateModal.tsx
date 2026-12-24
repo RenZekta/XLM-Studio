@@ -121,29 +121,12 @@ export default function CreateModal() {
   const [importCmd, setImportCmd] = useState('')
   // What the last import did that the form does not show by itself.
   const [importNote, setImportNote] = useState('')
-  // Effects fire AFTER every
-  // render, regardless of dependency array contents — dependencies only decide
-  // whether to SKIP a re-run, not whether the very first run happens. So the
-  // seeding effect below always ran once on mount even after removing `cards`
-  // from its deps. React also fires CHILD effects before PARENT effects on
-  // mount — so CmdParamsEditor's own mount effect (which auto-applies the
-  // Quick preset baseline into `args` via onChange -> setArgs) fired FIRST,
-  // and THEN this parent effect's unconditional `setArgs(seeded)` fired
-  // SECOND and silently clobbered it back to bare sampling-only args. The
-  // lazy useState(() => ...) initializer for `args` above already seeds it
-  // identically for a brand-new template, so this ref lets the effect below
-  // skip its own redundant (and destructive) first run entirely, while still
-  // reseeding correctly if it legitimately re-runs later (e.g. editingTemplate
-  // actually changes while the modal stays mounted).
-  const seedEffectRanRef = useRef(false)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowCreateModal(false) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [setShowCreateModal])
   useEffect(() => {
-    const isFirstRun = !seedEffectRanRef.current
-    seedEffectRanRef.current = true
     if (editingTemplate) {
       setName(editingTemplate.name)
       setNameEdited(editingTemplate.name !== modelNameOfPath(editingTemplate.modelPath || ''))
@@ -158,23 +141,9 @@ export default function CreateModal() {
       setArgs(editingTemplate.args || {})
       setTagsStr(editingTemplate.tags?.join(', ') || '')
     } else {
-      // A new template should default to "Default (Active)" (no pinned
-      // backend, i.e. backendKey/backendVersion/backendType left empty) so
-      // it always follows whatever the sidebar's active backend is, rather
-      // than freezing in whatever happened to be active at creation time.
-      // Skip the redundant (and destructive) reseed on the very
-      // first run — see seedEffectRanRef comment above. The lazy `args`
-      // initializer already seeded sampling values identically, and calling
-      // setArgs here again on mount is what was clobbering CmdParamsEditor's
-      // Quick-preset auto-apply every single time. Only reseed on LATER runs
-      // of this effect (a real transition back to "new template" while the
-      // modal stays open, if that ever happens).
-      if (!isFirstRun) {
-        // Stay consistent with the lazy initializer above — a real reseed
-        // should also reapply the Quick engine baseline, not just sampling.
-        setArgs(seedArgsFor(engine, activeBackend, samplingPresets, undefined))
-        setTagsStr('')
-      }
+      // The lazy `args` initializer has already seeded the new Template. This
+      // effect runs again once the prefilled path is consumed, so seeding here
+      // would wipe the preset the parameter editor applied in between.
       if (prefillModelPath) {
         setModelPath(prefillModelPath)
         setPrefillModelPath(null)
@@ -184,21 +153,7 @@ export default function CreateModal() {
       while (usedPorts.has(port)) port++
       setServerPort(port)
     }
-    // This effect used to depend on `cards`
-    // (only needed a few lines up to pick a free default port), so it re-ran —
-    // and re-ran its ENTIRE new-template branch, including `setArgs(seeded)` —
-    // every single time ANY card's status changed ANYWHERE in the app (e.g. a
-    // periodic health/status poll while this modal was still open). That
-    // silently wiped out whatever Quick/FULL AUTO preset (or MTP
-    // auto-detection, or manual edits) had just been applied a moment earlier
-    // by CmdParamsEditor's mount effect, reverting the form back to bare
-    // "Pure"/sampling-only args — which is exactly the "still have to click
-    // Quick preset manually" / "MTP still isn't applied automatically" reports.
-    // `cards` is intentionally NOT a dependency below; the port-picking code
-    // above still reads the current `cards` closure value at the moment this
-    // effect actually runs (mount, or when editingTemplate/activeBackend/
-    // prefillModelPath change), it just no longer RE-runs merely because some
-    // unrelated card's live status changed.
+    // `cards` only picks a free port at mount; a status change must not re-run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingTemplate, activeBackend, prefillModelPath, setPrefillModelPath])
   useEffect(() => {
@@ -654,6 +609,7 @@ export default function CreateModal() {
                   />
                 ) : engine !== 'strata' ? (
                   <CardParamsEditor
+                    key={engine}
                     engine={engine}
                     args={args}
                     onChange={setArgs}

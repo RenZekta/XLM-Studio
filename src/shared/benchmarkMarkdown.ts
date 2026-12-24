@@ -14,16 +14,14 @@ export interface BenchmarkRow {
 const HEADS = ['Prompt', 'Run', 'Read (tok)', 'Read (t/s)', 'First token (s)', 'Written (tok)', 'Write (t/s)', 'Total (s)']
 // Prompt and run are text; the rest are numbers.
 const ALIGN = ['---', '---', '---:', '---:', '---:', '---:', '---:', '---:']
-const PROMPT_CHARS = 48
 
 const seconds = (ms: number): string => (ms / 1000).toFixed(2)
 
-// One line, no pipe that would end the cell, and not longer than a column should be: a generated
-// prompt is hundreds of tokens.
-export function markdownCell(text: string, max = PROMPT_CHARS): string {
+// One line with no pipe that would end the cell. The whole prompt is exported: only the table on
+// screen cuts it to fit.
+export function markdownCell(text: string): string {
   const one = text.replace(/\s+/g, ' ').trim()
-  const cut = one.length > max ? `${one.slice(0, max - 3).trimEnd()}...` : one
-  return cut.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
+  return one.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
 }
 
 export function benchmarkTable(results: BenchmarkRow[]): string {

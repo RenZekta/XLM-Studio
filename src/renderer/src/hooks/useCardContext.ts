@@ -28,7 +28,7 @@ export function useCardContext(opts: {
     model: buildModelContext(opts.modelPath, meta),
     engine: opts.engineFacts ?? { architectures: null },
     args: opts.args,
-    overrides: { port: opts.port, host: opts.host ?? null, apiKeySet: !!opts.apiKeySet, engine: fields ?? {}, defaultContext: defaultContextFor(modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength) },
+    overrides: { port: opts.port, host: opts.host ?? null, apiKeySet: !!opts.apiKeySet, engine: fields ?? {}, defaultContext: defaultContextFor(modelDefaults, !!meta?.isMoe || (meta?.expertCount || 0) > 0, meta?.contextLength), autoVision: modelDefaults.autoEnableMmproj !== false },
     template: { name: opts.templateName, port: opts.port }
   }), [vramInfo, systemRam, cpuInfo, meta, fields, modelDefaults, opts.args, opts.modelPath, opts.templateName, opts.port, opts.host, opts.apiKeySet, opts.engineFacts])
 }

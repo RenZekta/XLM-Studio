@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useStore } from '../store/useStore'
-import { Terminal, Trash, Pause, Play, Upload } from 'lucide-react'
+import { ArrowDown, Terminal, Trash, Pause, Play, Upload } from 'lucide-react'
 import SelectMenu from './SelectMenu'
 import { listLogSources } from '../../../shared/logSources'
 
@@ -66,6 +66,7 @@ export default function LogsView() {
   // following the tail — otherwise a user scrolled up to read history would
   // get yanked back down on every incoming line.
   const stickToBottomRef = useRef(true)
+  const [atBottom, setAtBottom] = useState(true)
 
   const logs = paused ? (pausedSnapshot || storeLogs) : storeLogs
 
@@ -75,11 +76,23 @@ export default function LogsView() {
     setPaused(!paused)
   }
 
+  function measureBottom(): boolean {
+    const el = scrollRef.current
+    const bottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 4
+    setAtBottom(bottom)
+    return bottom
+  }
+
   function handleScroll() {
+    stickToBottomRef.current = measureBottom()
+  }
+
+  function jumpToBottom() {
     const el = scrollRef.current
     if (!el) return
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    stickToBottomRef.current = distanceFromBottom < 4
+    el.scrollTop = el.scrollHeight
+    stickToBottomRef.current = true
+    setAtBottom(true)
   }
 
   // Auto-scroll to bottom when new logs arrive, but only if the user was
@@ -89,6 +102,9 @@ export default function LogsView() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [logs, paused])
+
+  // Another source or filter, or new lines while scrolled up, move the bottom without a scroll event.
+  useEffect(() => { measureBottom() }, [logs, logsSource, filter])
 
   const sources = useMemo(
     () => listLogSources(logSources, cards.map(c => c.template), cards.filter(c => c.status === 'running').map(c => c.template.id)),
@@ -183,6 +199,18 @@ export default function LogsView() {
       </div>
 
       {/* Log window */}
+      <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      {!atBottom && (
+        <button
+          className="btn btn-secondary btn-icon"
+          onClick={jumpToBottom}
+          title="Jump to the latest line"
+          aria-label="Jump to the latest line"
+          style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', zIndex: 1, background: 'var(--surface)', boxShadow: '0 2px 8px rgba(0,0,0,.25)' }}
+        >
+          <ArrowDown size={15} />
+        </button>
+      )}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -214,6 +242,7 @@ export default function LogsView() {
         ) : (
           displayed.map((l, i) => <LogRow key={l.seq ?? i} l={l} name={liveName(l)} />)
         )}
+      </div>
       </div>
     </div>
   )

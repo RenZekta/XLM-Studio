@@ -47,7 +47,7 @@
           {
             "arg": "--vision",
             "label": "Image Input",
-            "description": "Let the model read images. Automatic sends nothing, which is the engine's own default: images are on where the model can read them, the encoder runs on the CPU under 24 GB of VRAM and on the GPU from 24 GB. no is text only (no encoder download); gpu / cpu choose the reader.",
+            "description": "Let the model read images. Images are on where the model can read them. Automatic keeps the encoder on the CPU while Overrides keeps projectors in RAM; otherwise the engine picks (CPU under 24 GB of VRAM, GPU from 24 GB). no is text only (no encoder download); gpu / cpu choose the reader.",
             "type": "select",
             "options": [
               "yes",

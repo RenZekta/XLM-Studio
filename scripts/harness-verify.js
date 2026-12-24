@@ -407,6 +407,25 @@ check('a version is found in command output', H.extractVersion('pi coding agent 
   check('output: Crush with an unknown window budgets from its fallback window', crush.providers['xlm-studio'].models[0].default_max_tokens === Math.floor(H.CRUSH_FALLBACK_CONTEXT / 2))
 }
 
+// ---- Strands
+{
+  const mod = '/home/u/.strands/' + H.STRANDS_MODULE
+  const first = H.syncStrandsConfig(null, mod)
+  check('Strands: a new config points at the model module', first.changed && first.text.includes(mod) && first.text.includes('[onboarding]'))
+  check('Strands: a second pass changes nothing', !H.syncStrandsConfig(first.text, mod).changed)
+  check('Strands: a model of the person\'s own is kept', !H.syncStrandsConfig('[profile]\nmodel = "bedrock/x"\n', mod).changed)
+  check('Strands: switching off takes the model out', !H.syncStrandsConfig(first.text, '').text.includes('xlm-studio'))
+  check('Strands: an unreadable config is left alone', throws(() => H.syncStrandsConfig('[profile', mod)))
+}
+
+// ---- Running processes
+{
+  check('a harness binary is recognised', H.isHarnessProcess('/usr/bin/crush', 'crush') && H.isHarnessProcess('pi', 'pi'))
+  check('a script run by node is recognised', H.isHarnessProcess('"C:\\Program Files\\nodejs\\node.exe" "C:\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js"', 'pi'))
+  check('a file of the same name is not the harness', !H.isHarnessProcess('vim goose', 'goose') && !H.isHarnessProcess('npm install -g @qwen-code/qwen-code', 'qwen'))
+}
+
+
 // ---- The Harnesses page opens with its state already read
 {
   const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')

@@ -5,7 +5,7 @@ import { STRATA_NATIVE_CONTEXT } from './strata'
 // (which templates become which provider, and how each harness's config file
 // is edited) live here so they can be verified without Electron.
 
-export type HarnessId = 'dsh' | 'pi' | 'pithagoras' | 'opencode' | 'kimi' | 'qwen' | 'crush' | 'goose'
+export type HarnessId = 'dsh' | 'pi' | 'pithagoras' | 'opencode' | 'kimi' | 'qwen' | 'crush' | 'goose' | 'strands'
 
 export interface HarnessDef {
   id: HarnessId
@@ -76,15 +76,22 @@ export const HARNESSES: Record<HarnessId, HarnessDef> = {
     url: 'https://github.com/aaif-goose/goose',
     githubRepo: 'aaif-goose/goose',
     binaries: ['goose']
+  },
+  strands: {
+    id: 'strands',
+    label: 'Strands',
+    url: 'https://github.com/strands-agents/harness-sdk',
+    npmPackage: '@strands-agents/cli',
+    binaries: ['strands']
   }
 }
 
 // Shown order: the harnesses XLM Studio supports best come first.
-export const HARNESS_ORDER: HarnessId[] = ['dsh', 'opencode', 'pi', 'kimi', 'qwen', 'crush', 'goose', 'pithagoras']
+export const HARNESS_ORDER: HarnessId[] = ['dsh', 'opencode', 'pi', 'kimi', 'qwen', 'crush', 'goose', 'strands', 'pithagoras']
 
 // The harnesses with a live MCP client, which get XLM Studio's MCP server added.
 // The others (pi, Pithagoras) have none and use the skill instead.
-export const MCP_HARNESSES: HarnessId[] = ['dsh', 'opencode', 'kimi', 'qwen', 'crush', 'goose']
+export const MCP_HARNESSES: HarnessId[] = ['dsh', 'opencode', 'kimi', 'qwen', 'crush', 'goose', 'strands']
 
 export function hasMcpClient(id: HarnessId): boolean {
   return MCP_HARNESSES.includes(id)
@@ -104,6 +111,8 @@ export interface HarnessSettings {
   // Harnesses the person switched off. An installed harness gets the provider unless it is here,
   // so the choice outlasts a removal and a reinstall.
   syncOff: HarnessId[]
+  // Harnesses opened when XLM Studio starts, unless already running.
+  autoLaunch: HarnessId[]
   autoUpdate: boolean
   // The share of a model's context window a harness may ask for as one reply
   // (its max output tokens). A reply as long as the whole window leaves no room
@@ -137,6 +146,7 @@ export function maxOutputTokens(contextWindow: number, percent: number): number 
 export const DEFAULT_HARNESS_SETTINGS: HarnessSettings = {
   syncOn: [],
   syncOff: [],
+  autoLaunch: [],
   autoUpdate: true,
   maxOutputPercent: DEFAULT_MAX_OUTPUT_PERCENT,
   configDirs: {},
@@ -170,6 +180,7 @@ export function migrateHarnessSettings(raw: any): HarnessSettings {
   return {
     syncOn: HARNESS_ORDER.filter(id => syncOn.includes(id)),
     syncOff: HARNESS_ORDER.filter(id => syncOff.includes(id) && !syncOn.includes(id)),
+    autoLaunch: HARNESS_ORDER.filter(id => Array.isArray(raw?.autoLaunch) && raw.autoLaunch.includes(id)),
     // A saved choice is kept; settings with none (a new install) take the default.
     autoUpdate: typeof raw?.autoUpdate === 'boolean' ? raw.autoUpdate : DEFAULT_HARNESS_SETTINGS.autoUpdate,
     maxOutputPercent: raw?.maxOutputPercent === undefined ? DEFAULT_MAX_OUTPUT_PERCENT : clampMaxOutputPercent(raw.maxOutputPercent),
@@ -179,6 +190,30 @@ export function migrateHarnessSettings(raw: any): HarnessSettings {
     pithagorasPassword: typeof raw?.pithagorasPassword === 'string' ? raw.pithagorasPassword : '',
     pithagorasWorkspacesDir: typeof raw?.pithagorasWorkspacesDir === 'string' ? raw.pithagorasWorkspacesDir.trim() : ''
   }
+}
+
+// ---------------------------------------------------------------------------
+// Running processes
+// ---------------------------------------------------------------------------
+
+const INTERPRETERS = /^(node|nodejs|bun)$/
+
+function programName(token: string): string {
+  return (token.split(/[\\/]/).pop() || '').toLowerCase().replace(/\.(exe|cmd|bat|js|mjs|cjs)$/, '')
+}
+
+// Whether a process command line is this harness. Only the program (or the
+// script an interpreter runs) is looked at, so an editor with a file called
+// "goose" open does not count.
+export function isHarnessProcess(commandLine: string, id: HarnessId): boolean {
+  const def = HARNESSES[id]
+  const [program = '', ...rest] = (commandLine.match(/"[^"]*"|\S+/g) ?? []).map(t => t.replace(/"/g, ''))
+  if (def.binaries.includes(programName(program))) return true
+  if (!INTERPRETERS.test(programName(program))) return false
+  const script = rest.find(t => !t.startsWith('-')) ?? ''
+  if (def.binaries.includes(programName(script))) return true
+  const path = commandLine.replace(/\\/g, '/')
+  return [def.npmPackage, ...(def.legacyNpmPackages ?? [])].some(pkg => !!pkg && path.includes(`node_modules/${pkg}/`))
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +459,7 @@ export interface HarnessStatus {
   api: string | null
   // Whether this harness keeps the provider.
   syncOn: boolean
+  autoLaunch: boolean
   sync: HarnessSyncInfo | null
   canUpdate: boolean
   // Pithagoras only: there is a clone and a container runtime to build it with.

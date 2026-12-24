@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Plus, X, Loader2 } from 'lucide-react'
+import { Plus, X, Loader2, Gauge, PanelRightClose, Check, AlertTriangle } from 'lucide-react'
 import type { BenchmarkRunResult, Template } from '../../../shared/types'
 import { BENCHMARK_PROMPT_COUNT_MAX, BENCHMARK_PROMPT_TOKENS_MAX, DEFAULT_BENCHMARK_PROMPTS, clampPromptTokens } from '../../../shared/benchmarkPrompt'
-import { useOverlayClose } from '../hooks/useOverlayClose'
+import { useStore } from '../store/useStore'
 import BenchmarkTable from './BenchmarkTable'
 import BenchmarkExport from './BenchmarkExport'
 
@@ -13,7 +13,11 @@ interface Props {
   onClose: () => void
 }
 
-export default function BenchmarkDialog({ template, custom, onClose }: Props) {
+function BenchmarkRun({ template, custom, onClose }: Props) {
+  const collapsed = useStore(s => s.benchmarkCollapsed)
+  const setCollapsed = useStore(s => s.setBenchmarkCollapsed)
+  const setRunning = useStore(s => s.setBenchmarkRunning)
+  const name = useStore(s => s.cards.find(c => c.template.id === template.id)?.template.name) ?? template.name
   const [phase, setPhase] = useState<'form' | 'running' | 'done'>(custom ? 'form' : 'running')
   const [prompts, setPrompts] = useState<string[]>([...DEFAULT_BENCHMARK_PROMPTS])
   const [tokensText, setTokensText] = useState('')
@@ -21,7 +25,6 @@ export default function BenchmarkDialog({ template, custom, onClose }: Props) {
   const [result, setResult] = useState<BenchmarkRunResult | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const started = useRef(false)
-  const overlayClose = useOverlayClose(() => { if (phase !== 'running') onClose() })
 
   const tokens = clampPromptTokens(tokensText)
   const generated = tokensText.trim() !== '' && tokens !== null
@@ -37,6 +40,8 @@ export default function BenchmarkDialog({ template, custom, onClose }: Props) {
     }
     setPhase('done')
   }
+
+  useEffect(() => { setRunning(phase === 'running') }, [phase])
 
   // The plain Benchmark starts as soon as the window opens.
   useEffect(() => {
@@ -60,13 +65,33 @@ export default function BenchmarkDialog({ template, custom, onClose }: Props) {
     await window.api.cancelBenchmark()
   }
 
+  const failed = phase === 'done' && !!result && !result.success && !result.cancelled
+  const status = phase === 'running' ? <Loader2 size={15} className="spin" />
+    : failed ? <AlertTriangle size={15} className="text-warning" />
+    : phase === 'done' ? <Check size={15} className="text-success" /> : <Gauge size={15} />
+
+  if (collapsed) {
+    return (
+      <button type="button" className="bench-rail" onClick={() => setCollapsed(false)} title={`Show the benchmark of ${name}`}>
+        {status}
+        <span>Benchmark</span>
+      </button>
+    )
+  }
+
   return (
-    <div className="modal-overlay" {...overlayClose}>
-      <div className="modal modal-wide" style={{ width: 'min(780px, 94vw)', maxWidth: '94vw' }} onClick={e => e.stopPropagation()}>
-        <div className="modal-header">
-          <h2 className="modal-title">{custom ? 'Custom Benchmark' : 'Benchmark'}: {template.name}</h2>
-        </div>
-        <div className="modal-body">
+    <aside className="bench-dock" aria-label={`Benchmark of ${name}`}>
+      <div className="bench-head">
+        {status}
+        <h2 title={name}>{custom ? 'Custom Benchmark' : 'Benchmark'}: {name}</h2>
+        <button type="button" className="btn btn-ghost btn-icon" onClick={() => setCollapsed(true)} title="Collapse to the side">
+          <PanelRightClose size={15} />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} disabled={phase === 'running'} title={phase === 'running' ? 'Cancel the run to close' : 'Close'}>
+          <X size={15} />
+        </button>
+      </div>
+        <div className="bench-body">
           {phase === 'form' && (
             <>
               <p className="form-hint" style={{ marginBottom: 12 }}>
@@ -134,7 +159,7 @@ export default function BenchmarkDialog({ template, custom, onClose }: Props) {
                 <div className="form-hint">
                   {cancelling
                     ? 'Stopping the benchmark and starting again what was running before. Nothing is saved.'
-                    : 'Starting the model fresh and sending the prompts. A large model can take a few minutes to load.'}
+                    : 'Starting the model fresh and sending the prompts. A large model can take a few minutes to load. Anything else you run meanwhile shares the hardware and changes the numbers.'}
                 </div>
               </div>
             </div>
@@ -153,16 +178,22 @@ export default function BenchmarkDialog({ template, custom, onClose }: Props) {
             </>
           )}
         </div>
-        <div className="modal-footer">
+      {(phase !== 'done' || result) && (
+        <div className="bench-foot">
           {phase === 'form' && <button type="button" className="btn btn-primary" onClick={start}>Run benchmark</button>}
           {phase === 'done' && (
             <button type="button" className="btn btn-secondary" onClick={() => (custom ? setPhase('form') : void run())}>{custom ? 'Change and run again' : 'Run again'}</button>
           )}
-          {phase === 'running'
-            ? <button type="button" className="btn btn-secondary" disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling...' : 'Cancel'}</button>
-            : <button type="button" className="btn btn-ghost" onClick={onClose}>Close</button>}
+          {phase === 'running' && <button type="button" className="btn btn-secondary" disabled={cancelling} onClick={cancel}>{cancelling ? 'Cancelling...' : 'Cancel'}</button>}
         </div>
-      </div>
-    </div>
+      )}
+    </aside>
   )
+}
+
+export default function BenchmarkPanel() {
+  const open = useStore(s => s.benchmark)
+  const close = useStore(s => s.closeBenchmark)
+  // A new request starts from a clean panel.
+  return open ? <BenchmarkRun key={open.seq} template={open.template} custom={open.custom} onClose={close} /> : null
 }

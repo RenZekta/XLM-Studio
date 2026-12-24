@@ -236,7 +236,7 @@
           {
             "arg": "--vision",
             "label": "Image Input",
-            "description": "Image and video input. Dynamic encodes inside the engine and borrows expert-cache slots while it reads an image; CPU uses no VRAM but is slow. To run the encoder on a card of its own, write --vision N (the GPU number) in Custom Arguments. Default: off.",
+            "description": "Image and video input. Dynamic keeps the encoder's weights in RAM and encodes on the GPU while it reads an image. CPU also encodes on the CPU, which is much slower; DeepSeek, Gemma, Hy4, Inkling, Mistral and Muse do not take it. Default: off.",
             "type": "select",
             "options": [
               "dynamic",
@@ -277,13 +277,20 @@
             "slider": {
               "min": 2048,
               "max": {
-                "expr": "coalesce(model.contextLength, 262144)"
+                "expr": "arg('--yarn-auto') && (model.arch == null || model.arch == 'qwen4exp' || model.arch == 'qwen35' || model.arch == 'qwen35moe') ? 2097152 : coalesce(model.contextLength, 262144)"
               },
               "step": 1024,
               "scale": "linear",
               "allowAuto": true
             },
             "common": true
+          },
+          {
+            "arg": "--yarn-auto",
+            "label": "Scale automatically with YaRN",
+            "description": "Lets the context go past the trained one and sets --rope-scaling yarn and --rope-scale (context / trained context).",
+            "type": "boolean",
+            "internal": true
           },
           {
             "arg": "--rope-scaling",
@@ -300,7 +307,7 @@
               "linear": "Linear",
               "yarn": "YaRN"
             },
-            "emptyLabel": "Automatic"
+            "emptyLabel": "Model default"
           },
           {
             "arg": "--rope-scale",
@@ -1221,7 +1228,12 @@
         "section": "Context Window",
         "arg": "--max-context",
         "ladder": "--ctx-2x",
-        "common": true
+        "common": true,
+        "checks": [
+          {
+            "arg": "--yarn-auto"
+          }
+        ]
       },
       {
         "id": "spec",
@@ -1289,25 +1301,35 @@
         "name": "FULL AUTO",
         "role": "auto",
         "mode": "replace",
-        "description": "Leave everything to Caldera: its own 8192-token context, and the cache, GPU placement and drafter that its own checks pick for the model.",
+        "description": "Caldera's own 8192-token context, GPU placement and drafter, with the model's low-precision KV cache and image input where the model takes them.",
         "keep": [
           "category:Sampling",
           "category:Server",
           "category:Logging"
         ],
-        "args": {}
+        "args": {
+          "--kv": {
+            "expr": "model.arch == 'qwen4exp' && model.layers == 40 && model.expertCount == 256 ? 'nvfp4' : (model.arch == 'qwen4exp' || model.arch == 'qwen35' || model.arch == 'qwen35moe' || model.arch == 'museglimmer' ? 'int8' : (model.arch == 'inkling2' || model.arch == 'gemma4' || model.arch == 'hy4flash' || model.arch == 'hy_v4_flash' || model.arch == 'deepseek41' || model.arch == 'ernie55' || model.arch == 'mistral5' ? 'fp8' : null))"
+          },
+          "--vision": {
+            "expr": "model.hasVision && overrides.autoVision ? 'dynamic' : null"
+          }
+        }
       },
       {
         "id": "quick",
         "name": "Quick",
         "role": "quick",
-        "description": "The context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts, both settable; 0 leaves it to the engine) and the int8 KV cache for a Qwen4 model; the engine places the rest.",
+        "description": "The context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts, both settable; 0 leaves it to the engine), the model's low-precision KV cache and image input where the model takes them; the engine places the rest.",
         "args": {
           "--max-context": {
             "expr": "coalesce(arg('--max-context'), overrides.defaultContext == 0 ? null : min(coalesce(model.contextLength, coalesce(overrides.defaultContext, 32768)), coalesce(overrides.defaultContext, 32768)))"
           },
           "--kv": {
-            "expr": "model.arch == 'qwen4exp' ? 'int8' : null"
+            "expr": "model.arch == 'qwen4exp' && model.layers == 40 && model.expertCount == 256 ? 'nvfp4' : (model.arch == 'qwen4exp' || model.arch == 'qwen35' || model.arch == 'qwen35moe' || model.arch == 'museglimmer' ? 'int8' : (model.arch == 'inkling2' || model.arch == 'gemma4' || model.arch == 'hy4flash' || model.arch == 'hy_v4_flash' || model.arch == 'deepseek41' || model.arch == 'ernie55' || model.arch == 'mistral5' ? 'fp8' : null))"
+          },
+          "--vision": {
+            "expr": "coalesce(arg('--vision'), model.hasVision && overrides.autoVision ? 'dynamic' : null)"
           }
         }
       }
@@ -1315,10 +1337,10 @@
     "rules": [
       {
         "id": "architecture",
-        "when": "model.arch != null && model.arch != 'qwen4exp' && model.arch != 'deepseek41' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'hy_v4_flash' && model.arch != 'inkling2' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'glm5-next'",
+        "when": "model.arch != null && model.arch != 'qwen4exp' && model.arch != 'deepseek41' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'hy_v4_flash' && model.arch != 'hy4flash' && model.arch != 'inkling2' && model.arch != 'mistral5' && model.arch != 'museglimmer' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'glm5-next' && model.arch != 'glm5next'",
         "then": [
           {
-            "warn": "Caldera runs these architectures: qwen4exp, deepseek41, qwen35, qwen35moe, hy_v4_flash, inkling2, ernie55, gemma4, glm5-next. This model is ${model.arch}, and the load will be refused.",
+            "warn": "Caldera runs these architectures: qwen4exp, deepseek41, qwen35, qwen35moe, hy_v4_flash, inkling2, ernie55, gemma4, glm5-next, mistral5, museglimmer. This model is ${model.arch}, and the load will be refused.",
             "tone": "danger"
           }
         ]
@@ -1375,7 +1397,7 @@
       },
       {
         "id": "models-4",
-        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'hy_v4_flash' && model.arch != 'inkling2' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'qwen4exp'",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'gemma4' && model.arch != 'hy_v4_flash' && model.arch != 'hy4flash' && model.arch != 'inkling2' && model.arch != 'mistral5' && model.arch != 'museglimmer' && model.arch != 'qwen35' && model.arch != 'qwen35moe' && model.arch != 'qwen4exp'",
         "then": [
           {
             "hide": [
@@ -1402,12 +1424,17 @@
               "--yarn-ext-factor",
               "--yarn-orig-ctx"
             ]
+          },
+          {
+            "disable": [
+              "--yarn-auto"
+            ]
           }
         ]
       },
       {
         "id": "models-6",
-        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'hy_v4_flash' && model.arch != 'qwen4exp'",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'hy_v4_flash' && model.arch != 'hy4flash' && model.arch != 'qwen4exp'",
         "then": [
           {
             "hide": [
@@ -1418,7 +1445,7 @@
       },
       {
         "id": "models-7",
-        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'hy_v4_flash' && model.arch != 'qwen4exp'",
+        "when": "model.arch != null && model.arch != 'deepseek41' && model.arch != 'ernie55' && model.arch != 'hy_v4_flash' && model.arch != 'hy4flash' && model.arch != 'qwen4exp'",
         "then": [
           {
             "hide": [
@@ -1430,12 +1457,111 @@
       },
       {
         "id": "single-slot",
-        "when": "model.arch == 'ernie55' || model.arch == 'glm5-next'",
+        "when": "model.arch == 'ernie55' || model.arch == 'glm5-next' || model.arch == 'glm5next' || model.arch == 'mistral5'",
         "then": [
           {
             "hide": [
               "--max-running"
             ]
+          }
+        ]
+      },
+      {
+        "id": "yarn-auto",
+        "when": "arg('--yarn-auto') && model.contextLength && arg('--max-context') > model.contextLength && (model.arch == null || model.arch == 'qwen4exp' || model.arch == 'qwen35' || model.arch == 'qwen35moe')",
+        "then": [
+          {
+            "force": {
+              "--rope-scaling": "yarn",
+              "--rope-scale": {
+                "expr": "ceil(arg('--max-context') / model.contextLength * 100) / 100"
+              }
+            }
+          },
+          {
+            "warn": "The context is past the trained ${model.contextLength}, so YaRN scaling is applied.",
+            "tone": "info",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "past-trained",
+        "when": "!arg('--yarn-auto') && model.contextLength && arg('--max-context') > model.contextLength && !arg('--rope-scaling')",
+        "then": [
+          {
+            "warn": "The context is past the trained ${model.contextLength}, and the load can be refused without RoPE scaling.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "kv-qwen4exp",
+        "when": "(model.arch == 'qwen4exp') && arg('--kv') && arg('--kv') != 'fp16' && arg('--kv') != 'int8' && arg('--kv') != 'nvfp4' && arg('--kv') != 'k8v4' && arg('--kv') != 'k8v5' && arg('--kv') != 'q4_0'",
+        "then": [
+          {
+            "warn": "This model takes --kv fp16, int8, nvfp4, k8v4, k8v5; the load will be refused with ${arg('--kv')}.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "kv-qwen35",
+        "when": "(model.arch == 'qwen35' || model.arch == 'qwen35moe') && arg('--kv') && arg('--kv') != 'fp16' && arg('--kv') != 'int8' && arg('--kv') != 'nvfp4' && arg('--kv') != 'k8v5'",
+        "then": [
+          {
+            "warn": "This model takes --kv fp16, int8, nvfp4, k8v5; the load will be refused with ${arg('--kv')}.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "kv-e4",
+        "when": "(model.arch == 'inkling2' || model.arch == 'museglimmer') && arg('--kv') && arg('--kv') != 'fp16' && arg('--kv') != 'fp8' && arg('--kv') != 'int8' && arg('--kv') != 'nvfp4'",
+        "then": [
+          {
+            "warn": "This model takes --kv fp16, fp8, int8, nvfp4; the load will be refused with ${arg('--kv')}.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "kv-compressed",
+        "when": "(model.arch == 'gemma4' || model.arch == 'hy4flash' || model.arch == 'hy_v4_flash' || model.arch == 'deepseek41' || model.arch == 'ernie55') && arg('--kv') && arg('--kv') != 'fp16' && arg('--kv') != 'fp8' && arg('--kv') != 'f32'",
+        "then": [
+          {
+            "warn": "This model takes --kv fp16, fp8; the load will be refused with ${arg('--kv')}.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "kv-mistral5",
+        "when": "(model.arch == 'mistral5') && arg('--kv') && arg('--kv') != 'fp8' && arg('--kv') != 'int8'",
+        "then": [
+          {
+            "warn": "This model takes --kv fp8, int8; the load will be refused with ${arg('--kv')}.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "nvfp4-one-card",
+        "when": "arg('--kv') == 'nvfp4' && (arg('--gpu') == 'all' || contains(coalesce(arg('--gpu'), ''), ','))",
+        "then": [
+          {
+            "warn": "The nvfp4 KV cache can be refused on more than one card; int8 runs on several.",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "vision-dynamic-only",
+        "when": "(model.arch == 'deepseek41' || model.arch == 'gemma4' || model.arch == 'hy4flash' || model.arch == 'hy_v4_flash' || model.arch == 'inkling2' || model.arch == 'mistral5' || model.arch == 'museglimmer') && arg('--vision') && arg('--vision') != 'dynamic' && arg('--vision') != 'off'",
+        "then": [
+          {
+            "warn": "This model reads images with Dynamic only; the load will be refused with ${arg('--vision')}.",
+            "at": "Context Window"
           }
         ]
       }

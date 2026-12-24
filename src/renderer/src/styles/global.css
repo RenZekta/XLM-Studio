@@ -119,6 +119,16 @@ textarea::-webkit-resizer {
 }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
 .main-layout { display: flex; flex: 1; overflow: hidden; }
+/* The benchmark panel is docked beside the content rather than over it. */
+.bench-dock { width: min(540px, 46vw); flex-shrink: 0; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--border); }
+.bench-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--border); }
+.bench-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bench-body { flex: 1; overflow-y: auto; padding: 14px; }
+.bench-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.bench-foot:empty { display: none; }
+.bench-rail { width: 36px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0; background: var(--surface); color: var(--text); border: 0; border-left: 1px solid var(--border); cursor: pointer; }
+.bench-rail span { writing-mode: vertical-rl; font-size: 12px; font-weight: 600; }
+.bench-rail:hover { background: var(--bg); }
 .sidebar {
   width: 220px;
   flex-shrink: 0;
@@ -263,6 +273,8 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 }
 .model-card:hover { box-shadow: var(--shadow-md); border-color: var(--border-strong); }
 .model-card.running { border-color: var(--success); box-shadow: 0 0 0 3px rgba(22,163,74,.1), var(--shadow-md); }
+/* Started but still loading the model. */
+.model-card.running.starting { border-color: var(--warning); box-shadow: 0 0 0 3px rgba(217,119,6,.12), var(--shadow-md); }
 .card-header { padding: 18px 18px 14px; display: flex; align-items: flex-start; gap: 12px; }
 .card-icon {
   width: 40px; height: 40px; border-radius: 10px;

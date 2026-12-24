@@ -533,7 +533,8 @@ function buildModelContext(modelPath, meta) {
     headCount: meta?.headCount ?? null,
     kvHeads: meta?.kvHeads ?? null,
     isMoe: !!meta?.isMoe || (meta?.expertCount ?? 0) > 0,
-    hasMtp: !!meta?.hasNativeMtp
+    hasMtp: !!meta?.hasNativeMtp,
+    hasVision: !!meta?.hasVision
   };
 }
 
