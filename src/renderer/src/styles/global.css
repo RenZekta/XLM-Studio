@@ -220,8 +220,8 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
   background: linear-gradient(rgba(59, 130, 246, .09), rgba(59, 130, 246, .09)), var(--surface);
   animation: card-select-pop 280ms cubic-bezier(.2, .8, .3, 1);
 }
-/* Selected and running: ring just outside the green border so both show. */
-.model-card.running.selected, .folder-card.has-running.selected { outline-offset: 2px; }
+/* Selected and running: ring just outside the colored border so both show. */
+.model-card.running.selected, .folder-card.has-running.selected, .folder-card.has-starting.selected { outline-offset: 2px; }
 @keyframes card-select-pop {
   0% { transform: scale(.985); box-shadow: 0 0 0 0 rgba(59, 130, 246, .5); }
   55% { transform: scale(1.007); }
@@ -242,6 +242,10 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
 .folder-card.folder-stretch { height: 100%; box-sizing: border-box; }
 .folder-card.has-running, .folder-card.has-running:hover {
   border-color: var(--success); box-shadow: 0 0 0 3px rgba(22, 163, 74, .1), var(--shadow-md);
+}
+/* A Template inside is still loading the model. */
+.folder-card.has-starting, .folder-card.has-starting:hover {
+  border-color: var(--warning); box-shadow: 0 0 0 3px rgba(217, 119, 6, .12), var(--shadow-md);
 }
 .folder-drop-target { border-color: var(--info-blue); background: linear-gradient(rgba(59, 130, 246, .14), rgba(59, 130, 246, .14)), var(--surface); }
 .folder-rename-input {

@@ -10,13 +10,14 @@ interface Props {
   dropTarget: boolean
   // Fills the height of its grid row instead of sitting at its own height.
   stretch: boolean
-  // A Template inside it (or in a folder below it) is running.
-  hasRunning: boolean
+  // State of a Template inside it (or in a folder below it): 'starting' while
+  // one is still loading, 'running' once they are up.
+  state: 'starting' | 'running' | null
   renaming: boolean
   onRename: (name: string | null) => void
 }
 
-export default function FolderCard({ name, templateCount, folderCount, selected, cut, dropTarget, stretch, hasRunning, renaming, onRename }: Props) {
+export default function FolderCard({ name, templateCount, folderCount, selected, cut, dropTarget, stretch, state, renaming, onRename }: Props) {
   const [draft, setDraft] = useState(name)
   const inputRef = useRef<HTMLInputElement>(null)
   const settled = useRef(false)
@@ -40,7 +41,7 @@ export default function FolderCard({ name, templateCount, folderCount, selected,
   ].filter(Boolean)
 
   return (
-    <div className={`folder-card card-drag-region ${selected ? 'selected' : ''} ${cut ? 'card-cut' : ''} ${dropTarget ? 'folder-drop-target' : ''} ${stretch ? 'folder-stretch' : ''} ${hasRunning ? 'has-running' : ''}`}>
+    <div className={`folder-card card-drag-region ${selected ? 'selected' : ''} ${cut ? 'card-cut' : ''} ${dropTarget ? 'folder-drop-target' : ''} ${stretch ? 'folder-stretch' : ''} ${state === 'running' ? 'has-running' : ''} ${state === 'starting' ? 'has-starting' : ''}`}>
       <div className="card-icon"><Folder size={20} /></div>
       <div className="card-info">
         {renaming ? (

@@ -93,14 +93,22 @@ export default function CardsView() {
   const orderedIds = [...levelFolders.map(f => f.id), ...levelCards.map(c => c.template.id)]
   const path = folderPath(templateFolders, currentFolderId)
 
-  // Folders holding a running Template, at any depth, get the green outline.
-  const runningFolderIds = useMemo(() => {
-    const out = new Set<string>()
+  // Folders holding a running Template, at any depth, get its outline: orange
+  // while the Template is still loading, green once it is up. A loading
+  // Template keeps its folder orange even when a sibling is already running.
+  const folderStates = useMemo(() => {
+    const out = new Map<string, 'starting' | 'running'>()
     const parentOf = new Map(templateFolders.map(f => [f.id, f.parentId]))
     for (const c of cards) {
       if (c.status !== 'running') continue
+      const state = c.ready ? 'running' : 'starting'
       let id = folderOfTemplate(c.template, folderIdSet)
-      while (id && !out.has(id)) { out.add(id); id = parentOf.get(id) ?? null }
+      while (id) {
+        const cur = out.get(id)
+        if (cur === 'starting' || cur === state) break
+        out.set(id, state)
+        id = parentOf.get(id) ?? null
+      }
     }
     return out
   }, [cards, templateFolders, folderIdSet])
@@ -773,7 +781,7 @@ export default function CardsView() {
                     cut={!!cutIds?.has(folder.id)}
                     dropTarget={dropFolder === folder.id}
                     stretch={stretch}
-                    hasRunning={runningFolderIds.has(folder.id)}
+                    state={folderStates.get(folder.id) ?? null}
                     renaming={renamingId === folder.id}
                     onRename={name => {
                       setRenamingId(null)
