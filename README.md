@@ -163,6 +163,10 @@ Engines XLM Studio installs are marked as tracked; one you put into the engines 
 
 [Basalt](https://github.com/jesdga95/basalt) (NVIDIA, CUDA) and [Caldera](https://github.com/yassinsolim/caldera) (AMD, HIP) have built-in engine cards. They run `.basalt` model files, which appear in the model list like GGUF files (a pack in several parts, `NAME-01.basalt`, `NAME-02.basalt`, is one model) and select these engines in the Template form. Install them from Settings > Engines > Engine Cards: they are cloned and built from source, which needs CMake 3.28+, a C++20 compiler, git, and the CUDA toolkit (Basalt) or the ROCm/HIP SDK and Python 3.12+ (Caldera).
 
+**Radiance (engine card)**
+
+[Radiance](https://codeberg.org/StillDeadcode/radiance) (Linux, AMD GPUs) has a built-in engine card for `.rad` and GGUF files. It is built from source with CMake and Ninja and needs ROCm 10.1 or 7.2. XLM Studio writes a Template's settings to the `radiance.yaml` it starts the engine with.
+
 **Strata (model-specific engine)**
 
 [Strata](https://github.com/Niko1221/Strata) runs Qwen3.8-Flash-Next on consumer GPUs by keeping the MoE weights in RAM. One instance per OS for separate engines.
@@ -186,6 +190,14 @@ Settings > General, off by default. Pick a folder, for example on a drive you mo
 **Engine priority**
 
 An engine card's `priority` decides which engine a new Template gets when several run its model ([details](docs/engine-cards.md)). Strata has 20 and Ares 10, both ahead of llama.cpp.
+
+**Open Chat**
+
+Every engine is shown in llama.cpp's chat UI (an installed llama.cpp build provides it). A Template of an engine with a web page of its own can use that page instead: **Use engine UI for Open Chat**.
+
+**Web UI for other devices**
+
+Settings > General, off by default. A browser on the same network or tailnet opens XLM Studio at `https://<address>:8480` and signs in once with the password of the account XLM Studio runs as. The certificate is self-signed. Allow the port (and, for chat, the engine port plus 30000) in the firewall. XLM Studio has to be running.
 
 **Logs**
 

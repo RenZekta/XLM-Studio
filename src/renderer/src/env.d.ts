@@ -79,6 +79,7 @@ interface LlamaCppApi {
   removeTrackedBackend: (trackedId: string) => Promise<{ success: boolean; error?: string }>
   checkAllBackends: () => Promise<{ results: TrackedBackendRelease[] }>
   checkTrackedBackend: (trackedId: string) => Promise<TrackedBackendRelease | { error: string }>
+  getTrackerResults: () => Promise<TrackedBackendRelease[]>
   checkUpdates: () => Promise<ReleaseInfo>
   downloadRelease: (opts: { url: string; version: string; assetName: string; backendKey: string; trackedId?: string }) => Promise<{ success: boolean; path?: string; error?: string }>
   cancelBackendDownload: (trackedId?: string, assetName?: string) => Promise<{ success: boolean }>
@@ -159,6 +160,12 @@ interface LlamaCppApi {
 
   // GGUF metadata + VRAM + system RAM
   getGgufMetadata: (modelPath: string) => Promise<any>
+  getWebUi: () => Promise<import('../../shared/webui').WebUiStatus>
+  setWebUi: (next: { enabled: boolean; port: number }) => Promise<import('../../shared/webui').WebUiStatus>
+  forgetWebUiDevices: () => Promise<import('../../shared/webui').WebUiStatus>
+  reextractModelMetadata: (modelPath: string) => Promise<{ success: boolean; meta?: any; error?: string }>
+  describeModelFolder: (folderPath: string) => Promise<{ success: boolean; files?: number; folders?: number; bytes?: number; error?: string }>
+  deleteModelFolder: (folderPath: string) => Promise<{ success: boolean; error?: string }>
   // Metadata cache
   getMetadataCache: () => Promise<Record<string, any>>
   clearMetadataCache: () => Promise<{ success: boolean; cleared: number }>

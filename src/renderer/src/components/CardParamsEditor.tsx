@@ -4,7 +4,7 @@ import { Box, Cpu, Database, GitBranch, Image as ImageIcon, Lock, Server, Slider
 import { useStore } from '../store/useStore'
 import CommandPreview, { type PreviewToken } from './CommandPreview'
 import type { CommandParam, Template } from '../../../shared/types'
-import { engineDef, type EngineId } from '../../../shared/engines'
+import { engineDef, ENGINE_CHAT_UI_KEY, type EngineId } from '../../../shared/engines'
 import { buildCardArgv, cardLauncherFile, cardReservedFlags, commonArgsOf } from '../../../shared/engineCard'
 import { blockBoundArgs, blockInCommon, type CardBlock } from '../../../shared/cardLogic'
 import { SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
@@ -19,6 +19,7 @@ import { useCardContext } from '../hooks/useCardContext'
 import { useEngineFacts } from '../hooks/useEngineFacts'
 import { useVramBudget } from '../hooks/useVramBudget'
 import ServerParamsBlock from './ServerParamsBlock'
+import ChatUiRow from './ChatUiRow'
 import SegmentedToggle from './SegmentedToggle'
 import LayoutSections, { type LayoutSection } from './LayoutSections'
 import CardPresetBar, { PresetRoleToggle } from './CardPresetBar'
@@ -286,6 +287,13 @@ export default function CardParamsEditor({
     />
   )
 
+  const chatUiRow = engineCard?.chatPath ? (
+    <ChatUiRow
+      engineLabel={def.label} chatPath={engineCard.chatPath} port={effectivePort}
+      checked={args[ENGINE_CHAT_UI_KEY] === true} onChange={on => update(null, ENGINE_CHAT_UI_KEY, on)}
+    />
+  ) : null
+
   // Custom Arguments: the flags the card lists move into their own controls on import, the flags the launch
   // gives Template values to are left out of the command, and the rest stay as typed.
   const customArgsText = typeof args[CUSTOM_ARGS_KEY] === 'string' ? (args[CUSTOM_ARGS_KEY] as string) : ''
@@ -346,7 +354,7 @@ export default function CardParamsEditor({
     { query: '', full: true, common: commonArgs, sections: engineCard?.params?.sections, hidden: engineCard?.params?.hidden }
   ).filter(sec => sec.rows.length > 0 || (engineCard?.params?.blocks ?? []).some(b => (b.section ?? firstCategory) === sec.key))
   const layoutSections: LayoutSection<CommandParam>[] = [
-    { key: 'card-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }], hideTitle: true },
+    { key: 'card-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }, ...(engineCard?.chatPath ? [{ id: 'chat-ui', title: 'Chat UI', node: chatUiRow }] : [])], hideTitle: true },
     ...visibleSections.map(sec => ({ key: sec.key, title: sec.title, icon: CATEGORY_ICONS[sec.icon] ?? CATEGORY_ICONS.Sliders, rows: sec.rows, blocks: blocksFor(sec.key).filter(b => !query || b.title.toLowerCase().includes(query)) })),
     ...(engineCard?.checkpoints ? [{ key: 'card-checkpoints', title: 'KV Cache Checkpoints', icon: CATEGORY_ICONS.Database, rows: [] as CommandParam[], blocks: [{ id: 'checkpoints', title: 'KV Cache Checkpoints', node: checkpointBlock }] }] : []),
     { key: 'card-custom-args', title: 'Custom Arguments', icon: CATEGORY_ICONS.Wrench, hideTitle: true, rows: [], blocks: [{ id: 'custom-args', title: 'Custom Arguments', node: customArgsBlock }] }

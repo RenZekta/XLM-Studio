@@ -3,6 +3,7 @@
   "id": "caldera",
   "label": "Caldera",
   "description": "A Basalt fork for AMD GPUs through HIP (ROCm), with an OpenAI-compatible API, that runs the .basalt packs of Basalt's models: Qwen3.8 Flash-Next, Qwen3.5, Qwen4 35B-A3B, DeepSeek V4.1 Flash, Hy4 Flash, Inkling 2, Ernie 5.5 and others. Linux and Windows. Built from source: it needs CMake 3.28 or newer, a C++20 compiler, the ROCm or HIP SDK, git, and Python 3.12 or newer for its server (a .venv is made in the clone). On Windows the build covers every supported RDNA 2 to 4 GPU and takes long; on Linux the GPU is found with rocminfo and built for alone. Models are .basalt files, converted from a GGUF with Basalt's own converter.",
+  "chatPath": "/",
   "engine": {
     "folder": "Caldera",
     "platforms": [

@@ -3,6 +3,7 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcHandlers, cleanupAllProcesses, getRunningProcessCount } from './ipc'
 import { shutdownMcpLayer } from './mcpServer'
+import { attachWindow, captureIpcHandlers, initWebUi, shutdownWebUi } from './webui'
 import { resolveAppIcon } from './appIcon'
 import { relaunchIfRtTimeCapped } from './rtLimits'
 import { disarmWatchdog, keepOpenArmed } from './watchdog'
@@ -26,6 +27,7 @@ function createWindow(): void {
       nodeIntegration: false
     }
   })
+  attachWindow(mainWindow)
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
   })
@@ -73,7 +75,9 @@ app.whenReady().then(() => {
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
+  captureIpcHandlers()
   registerIpcHandlers()
+  initWebUi()
   createWindow()
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -96,6 +100,7 @@ app.on('before-quit', (event) => {
   // Quitting on purpose: the guard must not reopen the app.
   disarmWatchdog()
   shutdownMcpLayer().catch(() => {})
+  shutdownWebUi()
   if (getRunningProcessCount() > 0) {
     _cleaningUp = true
     event.preventDefault()

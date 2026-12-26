@@ -8,11 +8,14 @@ import SegmentedToggle from './SegmentedToggle'
 import HybridSlider from './HybridSlider'
 import CommandPreview from './CommandPreview'
 import type { CommandParam } from '../../../shared/types'
-import { ENGINES } from '../../../shared/engines'
+import { ENGINES, ENGINE_CHAT_UI_KEY } from '../../../shared/engines'
 import { PresetRoleToggle } from './CardPresetBar'
-import { formatWithSpaces, snapToNearestPowerOfTwo } from '../utils/contextFormat'
+import { snapToNearestPowerOfTwo } from '../utils/contextFormat'
 import { findPortConflict } from '../utils/templatePort'
 import ServerParamsBlock from './ServerParamsBlock'
+import ChatUiRow from './ChatUiRow'
+import ContextRow from './ContextRow'
+import { nativeCardOf } from '../utils/engineCards'
 import LayoutSections, { type LayoutSection } from './LayoutSections'
 import { useStrataEditor, type StrataEditorProps } from '../hooks/useStrataEditor'
 
@@ -58,7 +61,6 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
     verdict,
     schema,
     commit,
-    nativeCtx,
     effectiveCtx,
     defaults,
     preset,
@@ -95,6 +97,7 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
     layoutEditing,
     headerPortalTarget
   } = useStrataEditor(props)
+  const contextSection = nativeCardOf(engine)?.params?.blocks?.find(b => b.kind === 'context')?.section
   const renderRow = (cmdIn: CommandParam) => {
     const options = catalogOptions(cmdIn.arg)
     const cmd: CommandParam = options
@@ -109,13 +112,28 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
     const showReset = changed && !rowDisabled
     // The row's own controls are the shared ones. A select offers an empty choice only where the schema names one.
     const control: CommandParam = cmd.type === 'select' && !cmd.widget && !cmd.emptyLabel ? { ...cmd, requireValue: true, emptyLabel: 'Not set' } : cmd
-    return (
-      <ParamRow
-        key={cmd.arg} label={cmd.label} description={cmd.description} arg={cmd.arg} changed={changed} hybrid={isCtx}
-        onReset={showReset ? () => reset(cmd.arg) : undefined}
-      >
-        {isCtx ? (
-          <>
+    const onReset = showReset ? () => reset(cmd.arg) : undefined
+    if (isCtx) {
+      const param = (arg: string) => schema?.categories.flatMap(c => c.commands).find(c => c.arg === arg)
+      return (
+        <ContextRow
+          key={cmd.arg} label={cmd.label} description={cmd.description} arg={cmd.arg} changed={changed} onReset={onReset}
+          notes={ruleWarnings.filter(w => w.at === contextSection)}
+          checks={[
+            {
+              key: '--ctx-2x', label: param('--ctx-2x')?.label ?? 'Use 2x increments', checked: ctxUse2x, disabled: rowDisabled,
+              onChange: on => {
+                const next: Record<string, any> = { ...args, '__ctxUse2xIncrements': on }
+                if (on && effectiveCtx > 0) next['--context'] = snapToNearestPowerOfTwo(effectiveCtx, ctxLadder)
+                commit(next)
+              }
+            },
+            {
+              key: '--yarn-auto', label: param('--yarn-auto')?.label ?? 'Scale automatically with YaRN', title: param('--yarn-auto')?.description,
+              checked: yarnAuto, disabled: rowDisabled, onChange: on => commit({ ...args, '__yarnAutoScale': on })
+            }
+          ]}
+        >
             {/* The value is the explicit one only, so the field can be erased to
                 type a number by hand; the engine's default shows as the placeholder. */}
             <HybridSlider
@@ -124,39 +142,19 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
               placeholder={String(defaults['--context'])} defaultVal={defaults['--context']} disabled={rowDisabled}
               useSpacedFormat use2xIncrements={ctxUse2x} ladderSteps={ctxLadder}
             />
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 6, flexWrap: 'wrap' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', cursor: rowDisabled ? 'not-allowed' : 'pointer' }}>
-                <input type="checkbox" checked={ctxUse2x} disabled={rowDisabled} onChange={e => {
-                  const next: Record<string, any> = { ...args, '__ctxUse2xIncrements': e.target.checked }
-                  if (e.target.checked && effectiveCtx > 0) next['--context'] = snapToNearestPowerOfTwo(effectiveCtx, ctxLadder)
-                  commit(next)
-                }} />
-                Use 2x increments
-              </label>
-              <label
-                style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', cursor: rowDisabled ? 'not-allowed' : 'pointer' }}
-                title="Sets RoPE scaling to yarn and the scale factor to reach the chosen context whenever it is longer than the model's native context."
-              >
-                <input type="checkbox" checked={yarnAuto} disabled={rowDisabled} onChange={e => commit({ ...args, '__yarnAutoScale': e.target.checked })} />
-                Automatic YaRN scaling control
-              </label>
-            </div>
-            {yarnAuto && (
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                Native context: {formatWithSpaces(nativeCtx)}. RoPE Scaling and RoPE Scale are now managed automatically for this Template.
-              </div>
-            )}
-          </>
-        ) : (
-          <ParamControl
-            cmd={control}
-            view={{ label: cmd.label, description: cmd.description, min: cmd.min, max: cmd.max, default: cmd.default, options: cmd.options }}
-            // A widget shows what is stored; a plain control shows the value the engine will actually use.
-            value={cmd.widget ? raw : val}
-            disabled={rowDisabled}
-            onChange={v => cmd.arg === '--family' ? changeFamily(v) : update(cmd.arg, v)}
-          />
-        )}
+        </ContextRow>
+      )
+    }
+    return (
+      <ParamRow key={cmd.arg} label={cmd.label} description={cmd.description} arg={cmd.arg} changed={changed} onReset={onReset}>
+        <ParamControl
+          cmd={control}
+          view={{ label: cmd.label, description: cmd.description, min: cmd.min, max: cmd.max, default: cmd.default, options: cmd.options }}
+          // A widget shows what is stored; a plain control shows the value the engine will actually use.
+          value={cmd.widget ? raw : val}
+          disabled={rowDisabled}
+          onChange={v => cmd.arg === '--family' ? changeFamily(v) : update(cmd.arg, v)}
+        />
       </ParamRow>
     )
   }
@@ -190,15 +188,23 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
       onApiKeyChange={v => update('--api-key', v)}
     />
   )
+  const chatPath = nativeCardOf(engine)?.chatPath
+  const chatUiRow = chatPath ? (
+    <ChatUiRow
+      engineLabel={ENGINES[engine].label} chatPath={chatPath} port={serverOverrides.port ?? port}
+      checked={args[ENGINE_CHAT_UI_KEY] === true} onChange={on => update(ENGINE_CHAT_UI_KEY, on)}
+    />
+  ) : null
   const layoutSections: LayoutSection<CommandParam>[] = [
-    { key: 'strata-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }], hideTitle: true },
+    { key: 'strata-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }, ...(chatPath ? [{ id: 'chat-ui', title: 'Chat UI', node: chatUiRow }] : [])], hideTitle: true },
     ...visibleSections.map(sec => ({
       key: sec.key,
       title: sec.title,
       icon: CATEGORY_ICONS[sec.icon],
       rows: sec.rows,
       // A notice a rule of the card puts at this section.
-      blocks: ruleWarnings.flatMap((w, i) => w.at === sec.key ? [{ id: `card:warn-${i}`, title: 'Notice', node: <Banner tone={w.tone}>{w.text}</Banner> }] : [])
+      // Those of the context's section are shown under the context row.
+      blocks: ruleWarnings.flatMap((w, i) => w.at === sec.key && !(w.at === contextSection && sec.rows.some(r => r.arg === '--context')) ? [{ id: `card:warn-${i}`, title: 'Notice', node: <Banner tone={w.tone}>{w.text}</Banner> }] : [])
     })),
     {
       key: 'Custom Arguments', title: 'Custom Arguments', rows: [], hideTitle: true,

@@ -27,7 +27,7 @@ function UrlDownloadModal({ onClose }: { onClose: () => void }) {
     return m ? m[1] : null
   }
   function isDirectGguf(url: string) {
-    return url.toLowerCase().includes('.gguf') || url.toLowerCase().includes('.ggml') || url.toLowerCase().includes('.bin') || url.toLowerCase().includes('.basalt')
+    return url.toLowerCase().includes('.gguf') || url.toLowerCase().includes('.ggml') || url.toLowerCase().includes('.bin') || url.toLowerCase().includes('.basalt') || /\.rad($|\?)/i.test(url)
   }
   async function handleAnalyze() {
     setError(''); setHfFiles([]); setLoading(true)
@@ -154,6 +154,17 @@ function ModelFileRow({
     if (res.success) onDeleted()
     else alert('Delete failed: ' + res.error)
   }
+  const [rereading, setRereading] = useState(false)
+  async function handleReextract() {
+    setRereading(true)
+    try {
+      const res = await window.api.reextractModelMetadata(path)
+      if (res.success) useStore.getState().setGgufMetadata(path, res.meta)
+      else alert('Metadata extraction failed: ' + res.error)
+    } finally {
+      setRereading(false)
+    }
+  }
   async function handleRename() {
     if (!newName.trim() || newName === name.replace(/\.[^.]+$/, '')) { setEditing(false); return }
     const res = await window.api.renameModel(path, newName.trim())
@@ -231,9 +242,27 @@ function ModelFileRow({
           title={shardFile ? 'Rename the whole model from its grouped entry' : 'Rename'}
           disabled={!!shardFile}
         ><Pencil size={14} /></button>
+        <button className="btn btn-ghost btn-icon" onClick={handleReextract} disabled={rereading} title="Re-extract metadata for this model">
+          <Layers size={14} className={rereading ? 'spin' : ''} />
+        </button>
         <button className="btn btn-ghost btn-icon" onClick={() => window.api.openFolder(group.folderPath)} title="Open folder"><FolderOpen size={14} /></button>
         <button className="btn btn-ghost btn-icon text-danger" onClick={handleDelete} title={shardFile ? 'Delete this shard file only' : 'Delete'}><Trash size={14} /></button>
       </div>
+    </div>
+  )
+}
+
+// Delete for the files a folder's models share (projectors, drafters, companions).
+function DeleteFileButton({ name, path, onDeleted }: { name: string; path: string; onDeleted: () => void }) {
+  async function remove() {
+    if (!confirm(`Delete "${name}"? This cannot be undone.`)) return
+    const res = await window.api.deleteModel(path)
+    if (res.success) onDeleted()
+    else alert('Delete failed: ' + res.error)
+  }
+  return (
+    <div className="models-file-actions">
+      <button className="btn btn-ghost btn-icon text-danger" onClick={remove} title="Delete"><Trash size={14} /></button>
     </div>
   )
 }
@@ -248,6 +277,18 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
   const companions = group.strataCompanions ?? []
   const packsOnly = group.models.every(m => /\.strata$/i.test(m.name)) && (group.models.length > 0 || companions.length > 0)
   const hasVision = companions.some(c => c.role === 'vision')
+  // Loose files at the top of a models folder form a group too; that folder itself is never deleted.
+  const deletable = group.folderPath !== group.rootPath
+  async function handleDeleteFolder(e: React.MouseEvent) {
+    e.stopPropagation()
+    const info = await window.api.describeModelFolder(group.folderPath)
+    if (!info.success) { alert('Delete failed: ' + info.error); return }
+    const inside = `${info.files} file${info.files !== 1 ? 's' : ''}${info.folders ? `, ${info.folders} subfolder${info.folders !== 1 ? 's' : ''}` : ''} (${formatBytes(info.bytes ?? 0)})`
+    if (!confirm(`Delete the folder "${group.folder}" and everything in it: ${inside}?\n\n${group.folderPath}\n\nThis cannot be undone.`)) return
+    const res = await window.api.deleteModelFolder(group.folderPath)
+    if (res.success) onDeleted()
+    else alert('Delete failed: ' + res.error)
+  }
   return (
     <div className="model-group">
       <div className="model-group-header" onClick={() => toggleModelGroup(group.folderPath)}>
@@ -274,6 +315,9 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
             ? `Total ${formatBytes(group.totalSize)}`
             : formatBytes(group.totalSize)}
         </span>
+        {deletable && (
+          <button className="btn btn-ghost btn-icon text-danger" style={{ margin: '-6px -4px -6px 0' }} onClick={handleDeleteFolder} title="Delete folder"><Trash size={14} /></button>
+        )}
       </div>
       {expanded && (
         <div className="model-group-body">
@@ -324,6 +368,7 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
                   </span>
                 </div>
               </div>
+              <DeleteFileButton name={p.name} path={p.path} onDeleted={onDeleted} />
             </div>
           ))}
           {companions.map(c => (
@@ -337,6 +382,7 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
                   <span style={{ fontSize: 10 }}>Strata companion file, auto-detected</span>
                 </div>
               </div>
+              <DeleteFileButton name={c.name} path={c.path} onDeleted={onDeleted} />
             </div>
           ))}
           {/* Speculative-decoding sidecar files (draft/EAGLE3/DSpark2/DFlash2
@@ -353,6 +399,7 @@ function ModelGroupCard({ group, onDeleted }: { group: ModelGroup; onDeleted: ()
                   <span style={{ fontSize: 10 }}>speculative decoding sidecar, auto-detected</span>
                 </div>
               </div>
+              <DeleteFileButton name={s.name} path={s.path} onDeleted={onDeleted} />
             </div>
           ))}
         </div>

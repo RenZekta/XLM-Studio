@@ -1,7 +1,7 @@
 import { ipcMain, dialog, shell, BrowserWindow, nativeTheme, session, clipboard, ClipboardItem } from 'electron'
 import { SPEC_TIER_DEFS, type SpecTierDef } from '../shared/specTiers'
 import {
-  existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync,
+  existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, chmodSync,
   unlinkSync, createWriteStream, statSync, rmdirSync, renameSync, promises as fsPromises,
   copyFileSync as fsCopyFileSync
 } from 'fs'
@@ -27,7 +27,7 @@ import { initPerfMonitor, registerPerfHandlers, startTracking, stopTracking, sto
 import { initMcpLayer, registerMcpHandlers } from './mcpServer'
 import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
 import { randomBytes } from 'crypto'
-import { engineOf, engineDef, isBuiltinEngine, isEngineId, type EngineId } from '../shared/engines'
+import { engineOf, engineDef, isBuiltinEngine, isEngineId, ENGINE_CHAT_UI_KEY, type EngineId } from '../shared/engines'
 import { reservedSystemRam } from '../shared/ramReserve'
 import { applyEngineMemoryLimit } from './engineLimits'
 import { sendWindowsCtrlC } from './gracefulStop'
@@ -71,7 +71,13 @@ import { removeStrataRunScripts, type StrataRef } from './strataCleanup'
 import { readStrataPack, strataImportPlan } from './strataPack'
 import { basaltPackFileCount, readBasaltPack } from './basaltPack'
 import { engineDir, listForkDirs, setLlamaFamily } from './engineFamily'
-import { backupMetadata, removeMetadataBackups, restoreMetadata } from './metadataBackup'
+import { backupMetadata, removeMetadataBackupEntries, removeMetadataBackups, restoreMetadata } from './metadataBackup'
+import { describeModelFolder, deleteModelFolder } from './modelFolderDelete'
+import { repoHost, repoName as nameOfRepo, repoOwner, repoWebUrl } from '../shared/repoSlug'
+import { isRadFile, readRadFacts } from './radPack'
+import { configFileYaml, configModelName } from '../shared/engineConfigFile'
+import { openGateway, closeGateways, isGatewayPort, type ChatUiRequest } from './chatUi'
+import { allowFramedEngineUi } from './framedEngineUi'
 import { basaltFacts, groupBasaltParts, isBasaltFile, parseBasaltPartName } from '../shared/basaltPack'
 import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataPackWeights, strataVerdictFromPlan } from '../shared/strataPack'
 import { resolvePinned, canonicalKey } from '../shared/backendPin'
@@ -250,7 +256,7 @@ const DEFAULT_TRACKED: TrackedBackend[] = [
 // A branch other than the default is appended as "@branch": the same repo on
 // two branches is two engines with unrelated builds.
 function backendFolderNameFor(repo: string, taken: Set<string>, branch?: string): string {
-  const [owner, repoName] = repo.split('/')
+  const [owner, repoName] = [repoOwner(repo), nameOfRepo(repo)]
   const isOfficial = (owner || '').toLowerCase() === 'ggml-org' && (repoName || '').toLowerCase() === 'llama.cpp'
   let base = isOfficial ? repoName : `${repoName}-${owner}`
   base = base.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-+|-+$/g, '') || 'backend'
@@ -819,7 +825,7 @@ async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean
   return [...roots.filter(r => resolve(r.dir) === main), ...roots.filter(r => resolve(r.dir) !== main)]
 }
 
-const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string }>
+const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
 let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
@@ -1037,6 +1043,8 @@ function isModelFile(name: string): boolean {
   if (lower.endsWith('.tmp')) return false
   // A .basalt pack is a model of Basalt and its forks (every part is listed here; part 1 stands for the pack).
   if (isBasaltFile(lower)) return true
+  // A format an engine card adds (Radiance's .rad).
+  if (isRadFile(lower)) return true
   // A Strata pack is a model unless it is a file that belongs to one (Vision, Engram).
   if (isStrataPackFile(lower)) return strataPackRole(lower) === 'model'
   // No longer excludes spec-decode sidecars here — that
@@ -2840,6 +2848,7 @@ export async function cleanupAllProcesses(): Promise<void> {
   if (runningProcesses.size === 0) return
   const entries = Array.from(runningProcesses.entries())
   runningProcesses.clear()
+  closeGateways()
   noteRunningEngines()
   // Stop polling timers + archive any still-active perf sessions before the
   // processes actually die, so their data gets persisted to history instead
@@ -2883,6 +2892,9 @@ function broadcastEngineCards(): void {
     if (!win.isDestroyed()) win.webContents.send('engine-cards-changed')
   })
 }
+
+// Set by registerIpcHandlers: the chat of a running engine for the web UI (see webui/index.ts).
+export let openRemoteChat: ((port: number, access: Pick<ChatUiRequest, 'authorize' | 'tls'>) => Promise<{ port: number; path: string } | null>) | null = null
 
 export function registerIpcHandlers(): void {
   initEngineCards(
@@ -3093,6 +3105,29 @@ export function registerIpcHandlers(): void {
     await removeMetadataBackups(await modelFolders())
     saveMetadataCache()
     return { success: true, cleared: count }
+  })
+
+  // Re-reads one model. The copy kept in its models folder goes too, or it would be restored as it was.
+  ipcMain.handle('reextract-model-metadata', async (_e, modelPath: string) => {
+    const paths = ggufPresentShards(modelPath)
+    if (!paths.includes(modelPath)) paths.push(modelPath)
+    for (const p of paths) {
+      delete metadataCache[p]
+      metadataAttempted.delete(p)
+    }
+    await removeMetadataBackupEntries(await modelFolders(), paths)
+    saveMetadataCache()
+    const meta = await getGgufMetadataImpl(modelPath)
+    return meta?.error ? { success: false, error: String(meta.error) } : { success: true, meta }
+  })
+
+  const runningModelPaths = () => [...runningProcesses.values()].map(r => r.modelPath).filter((p): p is string => !!p)
+  ipcMain.handle('describe-model-folder', async (_e, folderPath: string) => describeModelFolder(await modelFolders(), folderPath, runningModelPaths()))
+  ipcMain.handle('delete-model-folder', async (_e, folderPath: string) => {
+    const res = await deleteModelFolder(await modelFolders(), folderPath, runningModelPaths())
+    // Listing again drops the cached metadata and KV checkpoints of what is gone.
+    if (res.success) await listModelsImpl()
+    return res
   })
 
   ipcMain.handle('list-external-model-folders', async () => {
@@ -3991,7 +4026,7 @@ export function registerIpcHandlers(): void {
 
   // ----- File pickers -----
   ipcMain.handle('pick-model-file', async () => {
-    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML / Strata / Basalt Models', extensions: ['gguf', 'bin', 'ggml', 'strata', 'basalt'] }], properties: ['openFile'] })
+    const r = await dialog.showOpenDialog({ title: 'Select Model File', filters: [{ name: 'GGUF / GGML / Strata / Basalt / Radiance Models', extensions: ['gguf', 'bin', 'ggml', 'strata', 'basalt', 'rad'] }], properties: ['openFile'] })
     if (r.canceled || !r.filePaths.length) return null
     return { name: basename(r.filePaths[0]), path: r.filePaths[0] }
   })
@@ -4336,7 +4371,21 @@ export function registerIpcHandlers(): void {
       let cardSpawn: ReturnType<typeof buildCardSpawn> | null = null
       if (card) {
         if (!cardSupportsPlatform(card, process.platform)) return { success: false, error: cardUnsupportedMessage(card) }
-        cardSpawn = buildCardSpawn(exePath, finalArgs, cardEnvVars)
+        let launchArgs = finalArgs
+        const configFile = card.launch.configFile
+        if (configFile) {
+          const made = configFileYaml(finalArgs, configModelName(basename(opts.modelPath ?? opts.name)), configFile)
+          if ('error' in made) return { success: false, error: made.error }
+          const dir = join(APP_ROOT, 'engine-configs')
+          mkdirSync(dir, { recursive: true })
+          const file = join(dir, `${opts.id.replace(/[^A-Za-z0-9._-]/g, '_')}.yaml`)
+          // It can hold the API key: readable by this user only, also when the file was there already.
+          writeFileSync(file, made.yaml, { mode: 0o600 })
+          chmodSync(file, 0o600)
+          launchArgs = [configFile.flag, file]
+          emitAppLog(opts.id, opts.name, `Settings written to ${file}`)
+        }
+        cardSpawn = buildCardSpawn(exePath, launchArgs, cardEnvVars)
         if ('error' in cardSpawn) return { success: false, error: cardSpawn.error }
       }
       const proc = cardSpawn && !('error' in cardSpawn)
@@ -4449,6 +4498,8 @@ export function registerIpcHandlers(): void {
       })
       const serverApiKey = extractArgValue(finalArgs, '--api-key') || undefined
       runningProcesses.set(opts.id, {
+        contextSize: Number(extractArgValue(finalArgs, isStrata ? '--context' : card?.params?.blocks?.find(b => b.kind === 'context')?.arg ?? '--ctx-size')) || 0,
+        vision: metadataCache[opts.modelPath ?? '']?.hasVision === true || finalArgs.includes('--mmproj'),
         proc, port: finalPort,
         modelPath: (!isLlama ? opts.modelPath : extractArgValue(finalArgs, '--model', '-m')) || undefined,
         templateName: opts.name,
@@ -4513,6 +4564,7 @@ export function registerIpcHandlers(): void {
         const current = runningProcesses.get(opts.id)
         if (current && current.proc !== proc) return
         runningProcesses.delete(opts.id)
+        closeGateways({ enginePort: current?.port ?? finalPort })
         noteRunningEngines()
         stopTracking(opts.id)
         const wasReady = serverReadyFlags.get(opts.id)
@@ -4601,13 +4653,80 @@ export function registerIpcHandlers(): void {
   }
 
   async function resolveChatUrl(port: number): Promise<string> {
+    // A detached tab passes back the port it already shows.
+    if (isGatewayPort(port)) return `http://127.0.0.1:${port}`
     // If override is enabled, ALWAYS use the override port, ignoring
     // the card's original port completely.
-    const overridePort = await getOverridePort()
-    if (overridePort !== null) {
-      return `http://127.0.0.1:${overridePort}`
+    const enginePort = (await getOverridePort()) ?? port
+    return chatUrlFor(enginePort)
+  }
+
+  const runningOnPort = (port: number) => [...runningProcesses.entries()].find(([, r]) => r.port === port)
+
+  // Installed llama.cpp builds, the one Templates follow by default first.
+  async function llamaBuilds(): Promise<BackendVersion[]> {
+    const chosen = (await loadSettings()).globalBackend
+    const builds = (await listBackendsImpl()).filter(b => engineOf(b) === 'llama.cpp')
+    const rank = (b: BackendVersion) => (b.backendKey === chosen?.backendKey ? 2 : 0) + (b.name === chosen?.backendVersion ? 1 : 0)
+    return builds.sort((a, b) => rank(b) - rank(a))
+  }
+
+  // Which page shows a running engine's chat: llama.cpp serves its own UI. Another engine is shown through
+  // llama.cpp's UI, unless the Template asks for the engine's own page (its card's chatPath) or no llama.cpp build
+  // can provide the UI. Null when nothing XLM Studio started listens on the port.
+  async function chatPlan(port: number) {
+    const found = runningOnPort(port)
+    const engine = found?.[1].engine
+    if (!found || !engine) return null
+    const [id, run] = found
+    const own = engine === 'llama.cpp' ? '/' : (engineCardOf(engine) ?? nativeCardOf(engine))?.chatPath
+    const ownPath = !own || own === '/' ? '' : own
+    const template = listTemplatesImpl().find(t => t.id === id)
+    const info = () => ({ alias: template?.name ?? '', contextSize: run.contextSize ?? 0, vision: !!run.vision })
+    const useOwn = engine === 'llama.cpp' || (!!own && template?.args?.[ENGINE_CHAT_UI_KEY] === true)
+    return { id, name: template?.name ?? id, own, ownPath, info, useOwn }
+  }
+
+  // llama.cpp builds that may serve the UI, newest choice first.
+  async function uiBuilds() {
+    return (await llamaBuilds()).slice(0, 3).map(b => ({ exe: join(b.path, b.exe), env: engineRuntimeEnv(dirname(join(b.path, b.exe))) }))
+  }
+
+  function noUiNotice(id: string, name: string, own: string | undefined): void {
+    emitAppLog(id, name, own
+      ? 'No installed llama.cpp build can serve its chat UI, so the engine\'s own page is opened.'
+      : 'This engine has no web page. Install a llama.cpp build to chat with it in its UI.')
+  }
+
+  async function chatUrlFor(port: number): Promise<string> {
+    const direct = `http://127.0.0.1:${port}`
+    const plan = await chatPlan(port)
+    if (!plan) return direct
+    if (plan.useOwn) return direct + plan.ownPath
+    for (const llama of await uiBuilds()) {
+      const gatewayPort = await openGateway({ scope: 'local', enginePort: port, host: '127.0.0.1', llama, info: plan.info }).catch(() => null)
+      if (gatewayPort !== null) return `http://127.0.0.1:${gatewayPort}`
     }
-    return `http://127.0.0.1:${port}`
+    noUiNotice(plan.id, plan.name, plan.own)
+    return direct + plan.ownPath
+  }
+
+  // The same choice for a device signed in to the web UI, which cannot reach the engine itself.
+  openRemoteChat = async (port, access) => {
+    const enginePort = (await getOverridePort()) ?? port
+    const plan = await chatPlan(enginePort)
+    if (!plan) return null
+    const open = (llama: ChatUiRequest['llama']) =>
+      openGateway({ scope: 'remote', enginePort, host: '0.0.0.0', llama, info: plan.info, ...access }).catch(() => null)
+    if (!plan.useOwn) {
+      for (const llama of await uiBuilds()) {
+        const gatewayPort = await open(llama)
+        if (gatewayPort !== null) return { port: gatewayPort, path: '' }
+      }
+      noUiNotice(plan.id, plan.name, plan.own)
+    }
+    const gatewayPort = await open(null)
+    return gatewayPort === null ? null : { port: gatewayPort, path: plan.ownPath }
   }
 
   function openChatWindow(port: number, name?: string, ctxSize?: number) {
@@ -4663,6 +4782,11 @@ export function registerIpcHandlers(): void {
   }
 
   ipcMain.handle('open-chat-window', (_e, port: number, name: string, ctxSize?: number) => openChatWindow(port, name, ctxSize))
+  allowFramedEngineUi(url => {
+    const port = Number(new URL(url).port)
+    const run = runningOnPort(port)?.[1]
+    return !!run?.engine && run.engine !== 'llama.cpp'
+  })
   // The bundled llama.cpp webui is a PWA (vite-plugin-pwa, "prompt for
   // update" mode): every navigation to its origin makes the browser
   // byte-compare the currently served service-worker script against
@@ -4781,6 +4905,7 @@ export function registerIpcHandlers(): void {
     if (!entry) return { success: true, alreadyStopped: true }
     const { proc, port } = entry
     runningProcesses.delete(id)  // remove immediately so a concurrent Start doesn't see "Already running"
+    closeGateways({ enginePort: port })
     noteRunningEngines()
     serverReadyFlags.delete(id)
     modelLoadingFlags.delete(id)
@@ -5244,7 +5369,7 @@ export function registerIpcHandlers(): void {
   // OS, made from the clone another OS left when there is one.
   async function cardInstallInstance(t: TrackedBackend, card: EngineCard, rootDir?: string): Promise<{ dest: string; copyFrom?: string } | undefined> {
     if (!card.source?.perOs) return undefined
-    const repoName = t.repo.split('/')[1]
+    const repoName = nameOfRepo(t.repo)
     for (const root of rootDir ? [{ dir: rootDir }] : await mainFirstBackendRoots()) {
       const forkDir = engineDir(root.dir, t.folderName)
       const instances = cardCloneInstances(forkDir)
@@ -5282,7 +5407,7 @@ export function registerIpcHandlers(): void {
   }
   async function createGitEngineInstance(t: TrackedBackend, rootDir?: string): Promise<{ success: boolean; path?: string; error?: string; copiedFrom?: string }> {
     if (!(await gitAvailable())) return { success: false, error: 'git was not found. Install git and make sure it is on PATH.' }
-    const repoName = t.repo.split('/')[1]
+    const repoName = nameOfRepo(t.repo)
     for (const root of rootDir ? [{ dir: rootDir }] : await backendRoots()) {
       const forkDir = engineDir(root.dir, t.folderName)
       const instances = gitEngineInstances(forkDir)
@@ -5369,7 +5494,7 @@ export function registerIpcHandlers(): void {
       installedKinds: installedBuildKinds(roots, tracked.folderName),
       tagName: remote.commit.slice(0, 7),
       name: `${remote.branch ?? 'default branch'} @ ${remote.commit.slice(0, 7)}`,
-      url: `https://github.com/${tracked.repo}${tracked.branch ? `/tree/${tracked.branch}` : ''}`,
+      url: `${repoWebUrl(tracked.repo)}${tracked.branch ? `/${repoHost(tracked.repo) === 'github.com' ? 'tree' : 'src/branch'}/${tracked.branch}` : ''}`,
       isNewer: builds.some(b => b.outdated) ? true : builds.length > 0 ? false : undefined,
       source: { gitAvailable: true, remoteCommit: remote.commit, builds }
     }
@@ -5471,10 +5596,16 @@ export function registerIpcHandlers(): void {
     }
   }
 
+  // The newest result of each engine's update check. Update notices reach renderers as
+  // events, which only arrive at renderers that were already listening when the check ran;
+  // a late one (a web browser signed in after the startup check) reads this instead.
+  const trackerResults = new Map<string, TrackedBackendRelease>()
+
   // Remembers what the tracker found to be newest, so installs can be called old
   // later without another check (see resolveVariants).
   async function fetchTrackedRelease(tracked: TrackedBackend): Promise<TrackedBackendRelease> {
     const r = await fetchTrackedReleaseRaw(tracked)
+    trackerResults.set(tracked.id, r)
     try {
       const info: LatestInfo = r.git
         ? { tag: r.git.latestTag, commit: r.git.latestCommit ?? null }
@@ -5685,6 +5816,9 @@ export function registerIpcHandlers(): void {
     if (s.autoUpdateTrackedEngines && isOutdatedRelease(r)) autoUpdateOutdated().catch(() => {})
     return r
   })
+
+  // For renderers that mount after the startup check has already broadcast its results.
+  ipcMain.handle('tracker-results', () => [...trackerResults.values()])
 
   // Git engines are pulled in parallel, so two requests for the same clone
   // (a row's button during Update all) share one pull instead of racing in it.
@@ -6095,7 +6229,7 @@ export function registerIpcHandlers(): void {
         const m = String(res.headers.link || '').match(/<([^>]+)>\s*;\s*rel="next"/)
         next = m && new URL(m[1]).hostname === 'huggingface.co' ? m[1] : null
       }
-      return entries.filter((f: any) => f.type === 'file' && /\.(gguf|strata|basalt)$/i.test(f.path)).map((f: any) => ({
+      return entries.filter((f: any) => f.type === 'file' && /\.(gguf|strata|basalt|rad)$/i.test(f.path)).map((f: any) => ({
         name: f.path,
         size: f.size || 0,
         downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${f.path}`
@@ -6267,7 +6401,7 @@ export function registerIpcHandlers(): void {
   // shards; undefined while a shard is missing or the file cannot be read.
   async function perLayerEmbdMBOf(modelPath: string): Promise<number | undefined> {
     try {
-      if (isStrataPackFile(modelPath) || isBasaltFile(modelPath)) return undefined
+      if (isStrataPackFile(modelPath) || isBasaltFile(modelPath) || isRadFile(modelPath)) return undefined
       const fp = await fingerprintCached(modelPath)
       return fp ? Math.round((fp.pleBytes ?? 0) / (1024 * 1024)) : undefined
     } catch {
@@ -6385,6 +6519,24 @@ export function registerIpcHandlers(): void {
     return result
   }
 
+  async function extractRadMetadata(modelPath: string, result: any) {
+    const facts = await readRadFacts(modelPath)
+    const n = (key: string) => (typeof facts.values[key] === 'number' && (facts.values[key] as number) > 0 ? facts.values[key] as number : null)
+    Object.assign(result, {
+      architecture: facts.architecture, modelName: facts.modelName,
+      blockCount: n('n_layers'), contextLength: n('n_ctx_train'), expertCount: n('n_expert'), expertUsedCount: n('n_expert_used'),
+      hiddenSize: n('n_embd'), headCount: n('n_head'), headCountKv: n('n_head_kv'), kvHeads: n('n_head_kv'), vocabSize: n('n_vocab'),
+      isMoe: (n('n_expert') ?? 0) > 0, fileType: facts.quant ? `rad ${facts.quant.slice(0, 40)}` : 'rad',
+      schemaVersion: METADATA_SCHEMA_VERSION
+    })
+    metadataCache[modelPath] = result
+    saveMetadataCache()
+    BrowserWindow.getAllWindows().forEach(win => {
+      if (!win.isDestroyed()) win.webContents.send('gguf-metadata-updated', { modelPath, meta: result })
+    })
+    return result
+  }
+
   async function extractGgufMetadataImpl(modelPath: string) {
     // Check the persistent cache first — metadata is stable for a given
     // file (it's read from the GGUF header), so caching avoids re-parsing on
@@ -6451,6 +6603,7 @@ export function registerIpcHandlers(): void {
       }
       if (isStrataPackFile(modelPath)) return await extractStrataPackMetadata(modelPath, result)
       if (isBasaltFile(modelPath)) return await extractBasaltMetadata(modelPath, result)
+      if (isRadFile(modelPath)) return await extractRadMetadata(modelPath, result)
       // The weights of a split model are spread over all its shards.
       const set = await ggufSetSize(modelPath)
       result.fileSizeMB = Math.round(set.bytes / (1024 * 1024))
@@ -7088,7 +7241,7 @@ export function registerIpcHandlers(): void {
   // verdict per installed engine, recomputed only for an engine whose table
   // changed since (a Strata update) and for engines installed since.
   function withStrataInfo(modelPath: string, meta: any, engines?: StrataEngineData[]): Promise<any> {
-    if (!modelPath || !meta || meta.error || isMmprojFile(basename(modelPath)) || isBasaltFile(modelPath)) return Promise.resolve(meta)
+    if (!modelPath || !meta || meta.error || isMmprojFile(basename(modelPath)) || isBasaltFile(modelPath) || isRadFile(modelPath)) return Promise.resolve(meta)
     const run = strataQueue.then(() => computeStrataInfo(modelPath, meta, engines))
     strataQueue = run.catch(() => {})
     return run

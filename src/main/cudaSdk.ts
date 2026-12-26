@@ -191,7 +191,9 @@ export function cudaToolchain(root: string, platform: string): { env: Record<str
   const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
   const pathDirs = [join(root, 'bin')]
   return {
-    env: { CUDA_PATH: root, CUDA_HOME: root, [pathKey]: [...pathDirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter) },
+    // CMAKE_PREFIX_PATH reaches card installs, which run with this env only;
+    // see the same entry in rocmToolchain.
+    env: { CUDA_PATH: root, CUDA_HOME: root, CMAKE_PREFIX_PATH: root, [pathKey]: [...pathDirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter) },
     pathDirs,
     cmakeArgs: [`-DCUDAToolkit_ROOT=${root}`, `-DCMAKE_CUDA_COMPILER=${join(root, 'bin', platform === 'win32' ? 'nvcc.exe' : 'nvcc')}`],
     deviceLibDir: null

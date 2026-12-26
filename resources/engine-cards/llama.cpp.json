@@ -2469,7 +2469,7 @@
             }
           },
           {
-            "warn": "The context is ${round(arg(\"--ctx-size\") / model.contextLength, 2)}x the native ${model.contextLength}, so YaRN scaling is applied.",
+            "warn": "The context is past the trained ${model.contextLength}, so YaRN scaling is applied.",
             "tone": "info",
             "at": "Model"
           }

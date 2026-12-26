@@ -1,8 +1,8 @@
-import { RotateCcw } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import HybridSlider from './HybridSlider'
 import { contextState } from '../../../shared/ctxState'
-import { formatWithSpaces, CONTEXT_POWER_OF_TWO_STEPS, snapToNearestPowerOfTwo, ladderUpTo } from '../utils/contextFormat'
+import { CONTEXT_POWER_OF_TWO_STEPS, snapToNearestPowerOfTwo, ladderUpTo } from '../utils/contextFormat'
+import ContextRow from './ContextRow'
 import type { BlockEnv } from './CardBlocks'
 
 // The context size row with the app's own handling of the llama.cpp engine (`auto`): the slider can follow the 2x
@@ -19,60 +19,39 @@ export function AutoContext({ block: b, params, args, ctx, disabled, commit, upd
   const ctxDisabled = st.autoFill === 'auto'
   const rowDisabled = !!disabled || ctxDisabled
   const changed = rowChanged ? rowChanged(cmd, val) : false
-  const check = (off: boolean): React.CSSProperties => ({ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', cursor: off ? 'not-allowed' : 'pointer' })
+  const pastTrained = st.effectiveYarnAutoScale && contextLength > 0 && st.current > contextLength
+  const checks = [
+    {
+      key: '--ctx-2x', label: params.get('--ctx-2x')?.label ?? 'Use 2x increments', checked: st.use2xIncrements, disabled: rowDisabled,
+      onChange: (use2x: boolean) => {
+        const next: Record<string, unknown> = { ...args, '__ctxUse2xIncrements': use2x }
+        if (use2x && st.current > 0) next[arg] = snapToNearestPowerOfTwo(st.current, ladderUpTo(st.sliderMax))
+        commit(next)
+      }
+    },
+    // Per-template YaRN auto-scaling; the editor's effect computes --rope-scaling/--rope-scale/--yarn-orig-ctx.
+    {
+      key: '--yarn-auto', label: params.get('--yarn-auto')?.label ?? 'Scale automatically with YaRN', title: params.get('--yarn-auto')?.description,
+      checked: st.yarnAutoScale, disabled: rowDisabled, onChange: (on: boolean) => commit({ ...args, '__yarnAutoScale': on })
+    }
+  ]
   return (
-    <div className={`cmd-row ${changed ? 'changed-param' : ''} cmd-row-hybrid`}>
-      {changed && <div className="changed-indicator" />}
-      <div className="cmd-label-group">
-        <div className="cmd-label tooltip-wrap">
-          {cmd.label}
-          <span className="tooltip">{cmd.description}</span>
-        </div>
-        <div className="cmd-arg">{cmd.short ? `${cmd.short}, ` : ''}{cmd.arg}</div>
-      </div>
-      <div className="cmd-input-group">
-        <HybridSlider
-          value={val as number | string} min={0} max={st.sliderMax} step={1}
-          onChange={v => update(cmd, arg, v)}
-          placeholder="32768" defaultVal={32768} disabled={rowDisabled}
-          useSpacedFormat
-          use2xIncrements={st.use2xIncrements}
-          ladderSteps={CONTEXT_POWER_OF_TWO_STEPS}
-        />
-        {ctxDisabled && (
-          <span style={{ fontSize: 10, color: 'var(--warning)', marginLeft: 6, whiteSpace: 'nowrap' }} title="Automatic Context Fill is on — llama-server --fit decides context">
-            auto (--fit)
-          </span>
-        )}
-        {/* "Use 2x increments" locks the slider above to the 2k/4k/8k/.../2M ladder and formats the number field
-            with spaces, same convention as the global AutoFit slider in Settings. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 6, flexWrap: 'wrap' }}>
-          <label style={check(rowDisabled)}>
-            <input type="checkbox" checked={st.use2xIncrements} disabled={rowDisabled} onChange={e => {
-              const use2x = e.target.checked
-              const next: Record<string, unknown> = { ...args, '__ctxUse2xIncrements': use2x }
-              if (use2x && st.current > 0) next[arg] = snapToNearestPowerOfTwo(st.current, ladderUpTo(st.sliderMax))
-              commit(next)
-            }} />
-            Use 2x increments
-          </label>
-          {/* Per-template YaRN auto-scaling; the editor's effect computes --rope-scaling/--rope-scale/--yarn-orig-ctx. */}
-          <label style={check(rowDisabled)} title="Overrides RoPE Scaling to 'yarn', unlocks this slider to 2 097 152, and auto-computes the scale factor needed to reach whatever context you pick.">
-            <input type="checkbox" checked={st.yarnAutoScale} disabled={rowDisabled} onChange={e => {
-              commit({ ...args, '__yarnAutoScale': e.target.checked })
-            }} />
-            Automatic YaRN scaling control
-          </label>
-        </div>
-        {st.effectiveYarnAutoScale && (
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-            {contextLength > 0
-              ? `Native context: ${formatWithSpaces(contextLength)}. RoPE Scaling, RoPE Scale and YaRN Original Context are now managed automatically for this preset${(!st.yarnAutoScale && st.globalYarnUpscale) ? ' (via the global "upscale to AutoFit" setting)' : ''}.`
-              : `Waiting on model metadata to know the native context to scale from…`}
-          </div>
-        )}
-      </div>
-      {changed && <button type="button" className="cmd-reset-btn" onClick={() => rowReset?.(cmd)} disabled={disabled} title="Reset to default"><RotateCcw size={12} /></button>}
-    </div>
+    <ContextRow label={cmd.label} description={cmd.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${cmd.arg}`}
+      changed={changed} onReset={changed ? () => rowReset?.(cmd) : undefined} resetDisabled={disabled} checks={checks}
+      notes={pastTrained ? [{ text: `The context is past the trained ${contextLength}, so YaRN scaling is applied.${!st.yarnAutoScale && st.globalYarnUpscale ? ' (The global \"upscale to AutoFit\" setting turned it on.)' : ''}`, tone: 'info' }] : []}>
+      <HybridSlider
+        value={val as number | string} min={0} max={st.sliderMax} step={1}
+        onChange={v => update(cmd, arg, v)}
+        placeholder="32768" defaultVal={32768} disabled={rowDisabled}
+        useSpacedFormat
+        use2xIncrements={st.use2xIncrements}
+        ladderSteps={CONTEXT_POWER_OF_TWO_STEPS}
+      />
+      {ctxDisabled && (
+        <span style={{ fontSize: 10, color: 'var(--warning)', marginLeft: 6, whiteSpace: 'nowrap' }} title="Automatic Context Fill is on: llama-server --fit decides context">
+          auto (--fit)
+        </span>
+      )}
+    </ContextRow>
   )
 }

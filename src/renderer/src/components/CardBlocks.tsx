@@ -2,7 +2,7 @@ import React from 'react'
 import { Sparkles } from 'lucide-react'
 import SamplingPresets from './SamplingPresets'
 import SelectMenu from './SelectMenu'
-import { Banner, ParamControl, ParamRow } from './paramParts'
+import { Banner, ParamControl } from './paramParts'
 import type { CardBlock } from '../../../shared/cardLogic'
 import { SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
 import type { CardContext } from '../../../shared/cardContext'
@@ -18,6 +18,7 @@ import { DrafterSpeculation } from './DrafterSpeculation'
 import { OverrideBlock } from './OverrideBlock'
 import { MoeBlock } from './MoeBlock'
 import { AutoContext } from './AutoContext'
+import ContextRow, { type ContextCheck } from './ContextRow'
 import ServerParamsBlock from './ServerParamsBlock'
 import type { ServerOverrides } from '../utils/templatePort'
 
@@ -56,10 +57,6 @@ export interface BlockEnv {
   text: string
 }
 
-const checkStyle = (off: boolean): React.CSSProperties => ({
-  display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', cursor: off ? 'not-allowed' : 'pointer'
-})
-
 // The context size: a slider that can be switched to the 2x ladder, with checkboxes for what
 // the card does with the size (fill free memory, scale automatically, ...).
 export function ContextBlock(env: BlockEnv) {
@@ -80,32 +77,20 @@ function PlainContext({ block: b, params, shown, ctx, disabled, isDisabled, upda
   const view = { ...base, min: base.min ?? 0, max: base.max ?? ctx.model?.contextLength ?? 131072 }
   const off = !!disabled || isDisabled(b.arg)
   const set = (arg: string, v: unknown) => update(params.get(arg) ?? null, arg, v)
-  const check = (a: string) => ({ ...checkStyle(!!disabled || isDisabled(a)), fontSize: 11 })
+  const changed = rowChanged ? rowChanged(cmd, shown[b.arg]) : false
+  const checkOf = (arg: string, fallback: string, checked: boolean, locked: boolean): ContextCheck => ({
+    key: arg, label: params.get(arg)?.label ?? fallback, title: params.get(arg)?.description, checked, disabled: locked, onChange: v => set(arg, v)
+  })
+  const checks = [
+    ...(b.ladder ? [checkOf(b.ladder, 'Use 2x increments', ladderOn, off)] : []),
+    ...(b.checks ?? []).map(c => ({ ...checkOf(c.arg, c.arg, shown[c.arg] === true, !!disabled || isDisabled(c.arg)), ...(c.label ? { label: c.label } : {}) }))
+  ]
   return (
-    <ParamRow label={base.label ?? b.label ?? 'Context'} description={base.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${b.arg}`} hybrid
-      changed={rowChanged ? rowChanged(cmd, shown[b.arg]) : false} onReset={rowChanged?.(cmd, shown[b.arg]) ? () => rowReset?.(cmd) : undefined} resetDisabled={disabled} resetTitle="Reset to this preset's value">
+    <ContextRow label={base.label ?? b.label ?? 'Context'} description={base.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${b.arg}`}
+      changed={changed} onReset={changed ? () => rowReset?.(cmd) : undefined} resetDisabled={disabled}
+      checks={checks} notes={text ? [{ text, tone: 'muted' }] : []}>
       <ParamControl cmd={asSlider} view={view} value={shown[b.arg]} disabled={off} onChange={v => update(cmd, b.arg!, v)} />
-      {(b.ladder || (b.checks?.length ?? 0) > 0) && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', marginTop: 6 }}>
-          {b.ladder && (
-            <label style={check(b.ladder)}>
-              <input type="checkbox" checked={ladderOn} disabled={off} onChange={e => set(b.ladder!, e.target.checked)} />
-              {params.get(b.ladder)?.label ?? 'Use 2x increments'}
-            </label>
-          )}
-          {(b.checks ?? []).map(c => {
-            const p = params.get(c.arg)
-            return (
-              <label key={c.arg} style={check(c.arg)} title={p?.description}>
-                <input type="checkbox" checked={shown[c.arg] === true} disabled={!!disabled || isDisabled(c.arg)} onChange={e => set(c.arg, e.target.checked)} />
-                {c.label ?? p?.label ?? c.arg}
-              </label>
-            )
-          })}
-        </div>
-      )}
-      {text && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{text}</div>}
-    </ParamRow>
+    </ContextRow>
   )
 }
 

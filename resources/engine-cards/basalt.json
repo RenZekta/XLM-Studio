@@ -3,6 +3,7 @@
   "id": "basalt",
   "label": "Basalt",
   "description": "An inference engine and OpenAI-compatible server for NVIDIA GPUs through CUDA, built around the .basalt model container: Qwen3.8 Flash-Next, Qwen3.5, Qwen4 35B-A3B, DeepSeek V4.1 Flash, Hy4 Flash, Inkling 2, Ernie 5.5 and others, with mixture-of-experts weights split over VRAM, RAM and SSD. Linux and Windows. Built from source: it needs CMake 3.28 or newer, a C++20 compiler, the CUDA toolkit, git and Python 3.11 or newer (uv is fetched by the build). Models are .basalt files, converted from a GGUF with its own converter.",
+  "chatPath": "/",
   "engine": {
     "folder": "Basalt",
     "platforms": [

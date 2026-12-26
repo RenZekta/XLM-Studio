@@ -5,6 +5,14 @@
 var import_fs = require("fs");
 var import_child_process = require("child_process");
 
+// src/shared/repoSlug.ts
+var OTHER_HOSTS = ["codeberg.org"];
+var REPO_SLUG_RE = /^(?:codeberg\.org\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+function repoHost(slug) {
+  const parts = slug.split("/");
+  return parts.length === 3 && OTHER_HOSTS.includes(parts[0]) ? parts[0] : "github.com";
+}
+
 // src/shared/engines.ts
 var BUILTIN_IDS = ["llama.cpp", "strata"];
 var ENGINE_IDS = [...BUILTIN_IDS];
@@ -1220,8 +1228,8 @@ function checkCardLogic(input) {
 }
 function checkSource(raw, where, errors, warnings, allowPerOs = false) {
   if (raw === void 0) return void 0;
-  if (!isObj(raw) || !isStr(raw.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo.trim())) {
-    errors.push(`${where}.repo: required, the GitHub repository as "owner/repo"`);
+  if (!isObj(raw) || !isStr(raw.repo) || !REPO_SLUG_RE.test(raw.repo.trim())) {
+    errors.push(`${where}.repo: required, the GitHub repository as "owner/repo" (or "codeberg.org/owner/repo")`);
     return void 0;
   }
   for (const k of Object.keys(raw)) if (!["repo", "branch", ...allowPerOs ? ["perOs"] : []].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`);
@@ -1853,7 +1861,7 @@ function validateEngineCard(raw, opts = {}) {
   const warnings = [];
   if (!isObj3(raw)) return { card: null, errors: ["The file must hold one JSON object."], warnings };
   if (raw.extends !== void 0) return validateForkCard(raw);
-  unknownKeys(raw, ["cardVersion", "id", "label", "description", "priority", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory", ...opts.native ? ["native"] : []], "card", warnings);
+  unknownKeys(raw, ["cardVersion", "id", "label", "description", "priority", "chatPath", "engine", "source", "install", "release", "launch", "params", "overrides", "checkpoints", "memory", ...opts.native ? ["native"] : []], "card", warnings);
   checkIdentity(raw, errors, !!opts.native);
   if (opts.native) {
     if (!isStr2(raw.native)) errors.push("native: required in a card shipped for a built-in engine, saying what the app does itself");
@@ -1878,6 +1886,7 @@ function validateEngineCard(raw, opts = {}) {
     }
   }
   if (raw.priority !== void 0 && !(typeof raw.priority === "number" && Number.isFinite(raw.priority))) errors.push("priority: must be a number");
+  if (raw.chatPath !== void 0 && !(isStr2(raw.chatPath) && /^\/(?!\/)[^\s?#\\]*$/.test(raw.chatPath))) errors.push(`chatPath: must be a path on the engine's server, such as "/"`);
   let architectures;
   if (isObj3(raw.engine) && raw.engine.architectures !== void 0) {
     const a = raw.engine.architectures;
@@ -1911,7 +1920,13 @@ function validateEngineCard(raw, opts = {}) {
     else errors.push("launch: required");
   } else {
     const l = raw.launch;
-    unknownKeys(l, ["file", "argv", "env", "ready", "stop", "metrics", "probe"], "launch", warnings);
+    unknownKeys(l, ["file", "argv", "env", "ready", "stop", "metrics", "probe", "configFile"], "launch", warnings);
+    if (l.configFile !== void 0) {
+      const c = l.configFile;
+      const ok = isObj3(c) && c.format === "yaml" && isStr2(c.flag) && c.flag.startsWith("-") && (c.serverKeys === void 0 || Array.isArray(c.serverKeys) && c.serverKeys.every(isStr2)) && (c.defaults === void 0 || isObj3(c.defaults) && Object.values(c.defaults).every((v) => typeof v === "string"));
+      if (!ok) errors.push('launch.configFile: needs "format": "yaml" and "flag"; "serverKeys" is a list of names and "defaults" maps names to strings');
+      else unknownKeys(c, ["format", "flag", "serverKeys", "defaults"], "launch.configFile", warnings);
+    }
     const files = [];
     const addFile = (v, where) => {
       const list = Array.isArray(v) ? v : [v];
@@ -1980,6 +1995,7 @@ function validateEngineCard(raw, opts = {}) {
   const source = checkSource(raw.source, "source", errors, warnings, true);
   const install = checkInstall(raw.install, errors, warnings);
   const release = checkRelease(raw.release, !!source, errors, warnings);
+  if (release && source && repoHost(source.repo) !== "github.com") errors.push("release: releases are read from GitHub only; leave it out for a repository elsewhere");
   if (platforms && launch) {
     const probe = { launch };
     for (const os of platforms) {
@@ -2007,6 +2023,7 @@ function validateEngineCard(raw, opts = {}) {
       label: raw.label.trim(),
       description: typeof raw.description === "string" ? raw.description : void 0,
       ...typeof raw.priority === "number" ? { priority: raw.priority } : {},
+      ...isStr2(raw.chatPath) ? { chatPath: raw.chatPath } : {},
       engine: { folder, ...platforms ? { platforms } : {}, ...modelExtensions ? { modelExtensions } : {}, ...architectures ? { architectures } : {}, ...sdk ? { sdk } : {}, ...sdkMin ? { sdkMin } : {}, detect },
       ...opts.native && isStr2(raw.native) ? { native: raw.native } : {},
       ...source ? { source } : {},

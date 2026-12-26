@@ -100,7 +100,7 @@ export default function HybridSlider({
         <input
           type="text"
           inputMode="numeric"
-          className="hybrid-text"
+          className="hybrid-text hybrid-text-spaced"
           value={isAuto || value === undefined || value === null || value === '' || isNaN(Number(value)) ? '' : formatWithSpaces(Number(value))}
           placeholder={placeholder || (allowAuto ? 'auto' : undefined)}
           onChange={e => handleText(e.target.value)}

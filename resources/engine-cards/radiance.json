@@ -1,0 +1,836 @@
+{
+  "cardVersion": 1,
+  "id": "radiance",
+  "label": "Radiance",
+  "description": "A C++/HIP inference server with an OpenAI-compatible API for AMD GPUs (RDNA2 to RDNA4, Vega 20, CDNA1), with tensor parallelism, tiered MoE experts and its own quantised .rad format; it also serves GGUF files. Linux only. Built from source: it needs ROCm 10.1 (or 7.2), CMake and Ninja.",
+  "chatPath": "/",
+  "engine": {
+    "folder": "Radiance",
+    "platforms": [
+      "linux"
+    ],
+    "modelExtensions": [
+      ".rad",
+      ".gguf"
+    ],
+    "sdk": "rocm",
+    "sdkMin": "7.2",
+    "detect": {
+      "files": [
+        "build/bin/radiance",
+        "abi/rad_format.h"
+      ],
+      "repo": [
+        "abi/rad_format.h",
+        "core/fleet/config.cpp",
+        "core/main.cpp"
+      ]
+    }
+  },
+  "source": {
+    "repo": "codeberg.org/StillDeadcode/radiance",
+    "branch": "main"
+  },
+  "install": {
+    "steps": [
+      {
+        "run": [
+          "cmake",
+          "-S",
+          ".",
+          "-B",
+          "build",
+          "-G",
+          "Ninja",
+          "-DCMAKE_BUILD_TYPE=Release",
+          "-DRAD_BUILD_TESTS=OFF"
+        ],
+        "platform": [
+          "linux"
+        ]
+      },
+      {
+        "run": [
+          "cmake",
+          "--build",
+          "build"
+        ],
+        "platform": [
+          "linux"
+        ]
+      }
+    ]
+  },
+  "launch": {
+    "file": "build/bin/radiance",
+    "argv": [
+      "--model",
+      "{model}",
+      "--port",
+      "{port}",
+      [
+        "--host",
+        "{host}"
+      ],
+      [
+        "--api-key",
+        "{apiKey}"
+      ],
+      "{params}"
+    ],
+    "configFile": {
+      "format": "yaml",
+      "flag": "--config",
+      "serverKeys": [
+        "host",
+        "port",
+        "api-key",
+        "allow-host",
+        "no-cors",
+        "read-timeout",
+        "write-timeout",
+        "live"
+      ],
+      "defaults": {
+        "host": "127.0.0.1"
+      }
+    },
+    "env": {
+      "RADIANCE_HOME": "{engineDir}/build/radiance_home"
+    },
+    "ready": {
+      "http": "/health"
+    },
+    "stop": {
+      "graceMs": 30000
+    }
+  },
+  "overrides": {
+    "global": {
+      "parallel": "--max-num-seqs"
+    }
+  },
+  "params": {
+    "categories": [
+      {
+        "name": "Model",
+        "icon": "Box",
+        "commands": [
+          {
+            "arg": "--override-chat-template",
+            "label": "Chat Template File",
+            "description": "A Jinja chat template used in place of the one the model file carries.",
+            "type": "string",
+            "placeholder": "/path/to/template.jinja"
+          },
+          {
+            "arg": "--chat-template-kwargs",
+            "label": "Chat Template Variables",
+            "description": "A JSON object handed to the chat template on every chat request.",
+            "type": "string",
+            "placeholder": "{\"enable_thinking\": false}"
+          },
+          {
+            "arg": "--generation-config",
+            "label": "Generation Config",
+            "description": "A generation_config.json whose sampler settings are the defaults for requests that send none.",
+            "type": "string"
+          },
+          {
+            "arg": "--mm-max-patches",
+            "label": "Image Patches per Pass",
+            "description": "The largest image one vision encoder pass takes, in 16x16 patches. Default: 16384 when the model has a vision tower. 0 serves text only and keeps the tower off the card.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--vision-tower-placement",
+            "label": "Vision Tower Placement",
+            "description": "Where the vision and audio encoders live.",
+            "type": "select",
+            "options": [
+              "vram",
+              "ram"
+            ],
+            "emptyLabel": "Default (VRAM)",
+            "optionLabels": {
+              "vram": "VRAM",
+              "ram": "System RAM"
+            }
+          },
+          {
+            "arg": "--lora",
+            "label": "LoRA Adapters",
+            "description": "NAME=PATH of an adapter served beside the base model; a request picks it as \"model:NAME\".",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "name=/path/to/adapter"
+          }
+        ]
+      },
+      {
+        "name": "Context Window",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--ctx-2x",
+            "label": "Use 2x increments",
+            "description": "Moves the context slider along 2k, 4k, 8k, ... instead of in small steps.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--max-model-len",
+            "label": "Context Size",
+            "description": "The longest context of one request, in tokens. 0 or empty takes the context the model was trained for.",
+            "type": "number",
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": {
+                "expr": "arg('--yarn-auto') ? 2097152 : coalesce(model.contextLength, 262144)"
+              },
+              "step": 1024,
+              "scale": "linear",
+              "allowAuto": true
+            },
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--yarn-auto",
+            "label": "Scale automatically with YaRN",
+            "description": "Lets the context go past the trained one and sets --rope-scaling yarn:FACTOR:TRAINED.",
+            "type": "boolean",
+            "internal": true
+          },
+          {
+            "arg": "--rope-scaling",
+            "label": "RoPE Scaling",
+            "description": "Static YaRN over the model's own rotary keys: yarn:FACTOR or yarn:FACTOR:TRAINED_CONTEXT, or none.",
+            "type": "string",
+            "placeholder": "yarn:4:32768"
+          },
+          {
+            "arg": "--kv-cache-dtype",
+            "label": "KV Cache Format",
+            "description": "How keys and values are stored. int8 halves what a token of context costs; the narrower formats cost more accuracy.",
+            "type": "select",
+            "options": [
+              "bf16",
+              "fp8",
+              "i8",
+              "i6r",
+              "i4r"
+            ],
+            "emptyLabel": "Default (bf16)",
+            "common": true,
+            "optionLabels": {
+              "bf16": "bf16",
+              "fp8": "fp8",
+              "i8": "int8",
+              "i6r": "6-bit",
+              "i4r": "4-bit"
+            }
+          },
+          {
+            "arg": "--state-cache-dtype",
+            "label": "Recurrent State Format",
+            "description": "Storage of the recurrent state of hybrid models. f16 halves the state pool.",
+            "type": "select",
+            "options": [
+              "f32",
+              "f16"
+            ],
+            "emptyLabel": "Default (f32)"
+          }
+        ]
+      },
+      {
+        "name": "Memory & Placement",
+        "icon": "Cpu",
+        "commands": [
+          {
+            "arg": "--placement",
+            "label": "Weight Placement",
+            "description": "All in VRAM, layers offloaded to system RAM, or MoE experts moved between VRAM and RAM as they are used.",
+            "type": "select",
+            "options": [
+              "auto",
+              "all_vram",
+              "layer_offload",
+              "expert_tiered"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "common": true,
+            "optionLabels": {
+              "auto": "Automatic",
+              "all_vram": "All in VRAM",
+              "layer_offload": "Layer offload",
+              "expert_tiered": "Tiered experts (MoE)"
+            }
+          },
+          {
+            "arg": "--gpu-memory-mib",
+            "label": "VRAM per Card (MiB)",
+            "description": "VRAM Radiance claims on every card. Not together with the headroom.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--gpu-headroom-mib",
+            "label": "VRAM Headroom (MiB)",
+            "description": "VRAM left unclaimed on every card. Default: 96.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--host-pool-mib",
+            "label": "Host Weight Pool (MiB)",
+            "description": "Pinned system RAM for weights that do not fit in VRAM.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--host-headroom-mib",
+            "label": "Host RAM Headroom (MiB)",
+            "description": "System RAM left free when Radiance pins its host memory. Default: 4096.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--weights-disk-tier",
+            "label": "Read Weights from Disk",
+            "description": "Weights that fit neither VRAM nor the host pool are read from the model file while running. Slow; best on NVMe.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--prefix-cache-mib",
+            "label": "Prefix Cache in RAM (MiB)",
+            "description": "Copies finished conversations' KV to system RAM, so a return to one does not process it again.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--prefix-cache-ttl",
+            "label": "Prefix Cache Lifetime (s)",
+            "description": "How long an unused cached conversation is kept. 0 keeps it until the space is needed. Default: 3600.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--embedding-placement",
+            "label": "Embedding Placement",
+            "description": "Where the token embedding table lives.",
+            "type": "select",
+            "options": [
+              "ram",
+              "vram"
+            ],
+            "emptyLabel": "Default (RAM)",
+            "optionLabels": {
+              "ram": "System RAM",
+              "vram": "VRAM"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Parallelism",
+        "icon": "Cpu",
+        "commands": [
+          {
+            "arg": "--tp",
+            "label": "Tensor-Parallel Cards",
+            "description": "The number of cards the model is split over. Default: 1.",
+            "type": "number",
+            "min": 1,
+            "common": true
+          },
+          {
+            "arg": "--tp-wire",
+            "label": "All-Reduce Payload",
+            "description": "What cards exchange: exact, or a lossy 6-bit format that moves less data.",
+            "type": "select",
+            "options": [
+              "exact",
+              "wht6"
+            ],
+            "emptyLabel": "Default (exact)",
+            "optionLabels": {
+              "exact": "Exact",
+              "wht6": "6-bit (lossy)"
+            }
+          },
+          {
+            "arg": "--tp-attn-split",
+            "label": "Prefill Attention Split",
+            "description": "How a prefill step's attention is split over the cards. Rows prefills faster and is not bit-identical.",
+            "type": "select",
+            "options": [
+              "heads",
+              "rows"
+            ],
+            "emptyLabel": "Default (heads)",
+            "optionLabels": {
+              "heads": "By heads",
+              "rows": "By rows"
+            }
+          },
+          {
+            "arg": "--p2p",
+            "label": "Peer-to-Peer",
+            "description": "How cards reach each other. Off exchanges through pinned host memory.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "optionLabels": {
+              "auto": "Automatic",
+              "on": "Require",
+              "off": "Off"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Scheduler",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--max-num-seqs",
+            "label": "Parallel Sequences",
+            "description": "The most requests one step carries. The context memory is shared between them.",
+            "type": "number",
+            "min": 1,
+            "common": true
+          },
+          {
+            "arg": "--max-num-batched-tokens",
+            "label": "Tokens per Step",
+            "description": "The largest number of tokens one step processes.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--sched-policy",
+            "label": "Scheduling Policy",
+            "description": "latency admits requests in arrival order; throughput takes the cheapest prefill first.",
+            "type": "select",
+            "options": [
+              "latency",
+              "throughput"
+            ],
+            "emptyLabel": "Default (latency)",
+            "optionLabels": {
+              "latency": "Latency",
+              "throughput": "Throughput"
+            }
+          },
+          {
+            "arg": "--max-queued-requests",
+            "label": "Queued Requests",
+            "description": "Requests admitted and unfinished at once, past which the answer is 429. Default: 8 x parallel sequences. Not below the largest n one request may ask for (256 unless parallel sequences is higher).",
+            "type": "number",
+            "min": 256
+          }
+        ]
+      },
+      {
+        "name": "Speculative Decoding",
+        "icon": "Zap",
+        "commands": [
+          {
+            "arg": "--num-speculative-tokens",
+            "label": "Draft Tokens",
+            "description": "How many tokens the model file's drafter proposes each step. Empty: the drafter's own setting. 0 turns speculation off.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--draft-window",
+            "label": "Draft Window",
+            "description": "Whether every step drafts the full number, or each request follows its acceptance rate.",
+            "type": "select",
+            "options": [
+              "fixed",
+              "adaptive"
+            ],
+            "optionLabels": {
+              "fixed": "Fixed",
+              "adaptive": "Adaptive"
+            },
+            "emptyLabel": "Default"
+          },
+          {
+            "arg": "--spec-ngram",
+            "label": "Prompt Lookup Drafts",
+            "description": "Drafts copied from what followed the same text earlier in the conversation. Needs no drafter.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--spec-ngram-min",
+            "label": "Lookup Shortest Match",
+            "description": "The shortest pattern prompt lookup matches. Default: 2.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--spec-ngram-max",
+            "label": "Lookup Longest Match",
+            "description": "The longest pattern tried first, at most 15. Default: 4.",
+            "type": "number",
+            "min": 1,
+            "max": 15
+          }
+        ]
+      },
+      {
+        "name": "Sampling",
+        "icon": "Sliders",
+        "commands": [
+          {
+            "arg": "--temp",
+            "label": "Temperature",
+            "description": "For requests that name none. 0 picks the most probable token.",
+            "type": "number",
+            "min": 0,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 2,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--top-k",
+            "label": "Top K",
+            "description": "For requests that name none. 0 keeps the sampler's widest candidate set.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--top-p",
+            "label": "Top P",
+            "description": "For requests that name none.",
+            "type": "number",
+            "min": 0,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--min-p",
+            "label": "Min P",
+            "description": "For requests that name none. 0 is off.",
+            "type": "number",
+            "min": 0,
+            "widget": "slider",
+            "slider": {
+              "min": 0,
+              "max": 1,
+              "step": 0.01,
+              "allowAuto": true
+            },
+            "common": true
+          },
+          {
+            "arg": "--repetition-penalty",
+            "label": "Repetition Penalty",
+            "description": "Above 1 discourages repeating. For requests that name none.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--presence-penalty",
+            "label": "Presence Penalty",
+            "description": "From -2 to 2. For requests that name none.",
+            "type": "number",
+            "min": -2,
+            "max": 2
+          },
+          {
+            "arg": "--frequency-penalty",
+            "label": "Frequency Penalty",
+            "description": "From -2 to 2. For requests that name none.",
+            "type": "number",
+            "min": -2,
+            "max": 2
+          },
+          {
+            "arg": "--repeat-last-n",
+            "label": "Penalty Window",
+            "description": "Tokens the penalties look back over; -1 is all.",
+            "type": "number",
+            "min": -1
+          },
+          {
+            "arg": "--typical-p",
+            "label": "Typical P",
+            "description": "From above 0 to 1.",
+            "type": "number",
+            "max": 1,
+            "min": 0
+          },
+          {
+            "arg": "--xtc-probability",
+            "label": "XTC Probability",
+            "description": "0 to 1.",
+            "type": "number",
+            "max": 1,
+            "min": 0
+          },
+          {
+            "arg": "--xtc-threshold",
+            "label": "XTC Threshold",
+            "description": "0 to 1.",
+            "type": "number",
+            "max": 1,
+            "min": 0
+          },
+          {
+            "arg": "--dry-multiplier",
+            "label": "DRY Multiplier",
+            "description": "0 turns DRY off.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--default-max-tokens",
+            "label": "Default Reply Limit",
+            "description": "max_tokens for requests that set none. Empty: whatever the context leaves.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--max-tokens-cap",
+            "label": "Reply Limit Cap",
+            "description": "The most any request may generate.",
+            "type": "number",
+            "min": 0
+          }
+        ]
+      },
+      {
+        "name": "Reasoning & Tools",
+        "icon": "Wrench",
+        "commands": [
+          {
+            "arg": "--reasoning-format",
+            "label": "Reasoning Format",
+            "description": "auto returns reasoning as reasoning_content; none leaves it inside the answer.",
+            "type": "select",
+            "options": [
+              "auto",
+              "none"
+            ],
+            "emptyLabel": "Default (auto)",
+            "optionLabels": {
+              "auto": "Separate field",
+              "none": "Inline"
+            }
+          },
+          {
+            "arg": "--reasoning-effort",
+            "label": "Reasoning Effort",
+            "description": "The effort for requests that name none. The model's chat template decides what it means.",
+            "type": "select",
+            "options": [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "emptyLabel": "Automatic",
+            "optionLabels": {
+              "none": "None",
+              "low": "Low",
+              "medium": "Medium",
+              "high": "High",
+              "xhigh": "Extra high",
+              "max": "Max"
+            }
+          },
+          {
+            "arg": "--thinking-token-budget",
+            "label": "Reasoning Budget",
+            "description": "Closes the reasoning block after this many tokens, for requests that set no budget.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--documents",
+            "label": "Read PDF and Text Files",
+            "description": "Accepts documents sent as file parts of a chat request.",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "Server",
+        "icon": "Server",
+        "commands": [
+          {
+            "arg": "--allow-host",
+            "label": "Allowed Host Names",
+            "description": "Extra Host names the loopback-only admin and diagnostics routes accept.",
+            "type": "string",
+            "widget": "list"
+          },
+          {
+            "arg": "--no-cors",
+            "label": "Disable CORS",
+            "description": "Sends no CORS headers, so web pages of other origins cannot read the API.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--read-timeout",
+            "label": "Read Timeout (s)",
+            "description": "How long a client may go silent while sending a request. Default: 30.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--write-timeout",
+            "label": "Write Timeout (s)",
+            "description": "How long one write to a client may block. Default: 600.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--live",
+            "label": "Live View in Logs",
+            "description": "Periodically logs cards, throughput and draft acceptance.",
+            "type": "boolean"
+          }
+        ]
+      }
+    ],
+    "rules": [
+      {
+        "id": "yarn-auto",
+        "when": "arg('--yarn-auto') && model.contextLength && arg('--max-model-len') > model.contextLength",
+        "then": [
+          {
+            "force": {
+              "--rope-scaling": {
+                "expr": "'yarn:' + (ceil(arg('--max-model-len') / model.contextLength * 100) / 100) + ':' + model.contextLength"
+              }
+            }
+          },
+          {
+            "warn": "The context is past the trained ${model.contextLength}, so YaRN scaling is applied.",
+            "tone": "info",
+            "at": "Context Window"
+          }
+        ]
+      },
+      {
+        "id": "vram-claim",
+        "when": "isSet('--gpu-memory-mib')",
+        "then": [
+          {
+            "disable": [
+              "--gpu-headroom-mib"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "headroom",
+        "when": "isSet('--gpu-headroom-mib') && !isSet('--gpu-memory-mib')",
+        "then": [
+          {
+            "disable": [
+              "--gpu-memory-mib"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dense-model",
+        "when": "model.arch != null && !model.isMoe && arg('--placement') == 'expert_tiered'",
+        "then": [
+          {
+            "warn": "Tiered experts is for mixture-of-experts models; this one is dense.",
+            "tone": "warning",
+            "at": "--placement"
+          }
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "id": "auto",
+        "name": "FULL AUTO",
+        "role": "auto",
+        "mode": "replace",
+        "description": "Leave context, placement and speculation to Radiance, which plans them from the model and the cards.",
+        "keep": [
+          "category:Sampling",
+          "category:Server",
+          "category:Reasoning & Tools"
+        ],
+        "args": {}
+      },
+      {
+        "id": "quick",
+        "name": "Quick",
+        "role": "quick",
+        "description": "The context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts, both settable; 0 leaves it to Radiance); Radiance places the rest.",
+        "args": {
+          "--max-model-len": {
+            "expr": "coalesce(arg('--max-model-len'), overrides.defaultContext == 0 ? null : min(coalesce(model.contextLength, coalesce(overrides.defaultContext, 32768)), coalesce(overrides.defaultContext, 32768)))"
+          }
+        }
+      }
+    ],
+    "blocks": [
+      {
+        "id": "ctx-size",
+        "kind": "context",
+        "section": "Context Window",
+        "arg": "--max-model-len",
+        "ladder": "--ctx-2x",
+        "common": true,
+        "checks": [
+          {
+            "arg": "--yarn-auto"
+          }
+        ]
+      },
+      {
+        "id": "sampling-presets",
+        "kind": "sampling",
+        "section": "Sampling",
+        "map": {
+          "temperature": "--temp",
+          "topP": "--top-p",
+          "topK": "--top-k",
+          "minP": "--min-p",
+          "repeatPenalty": "--repetition-penalty",
+          "presencePenalty": "--presence-penalty"
+        },
+        "common": true
+      }
+    ]
+  }
+}

@@ -5,6 +5,7 @@
   "description": "Strata, the inference engine for the models it supports (Hy4-Flash, Inkling-2-Mini and others), run from a git clone.",
   "priority": 20,
   "native": "XLM Studio itself clones and updates Strata (one clone per operating system), runs it in its managed Python environment, checks the model against its fingerprints and handles its data directory, so the card has no install steps or launch. The Template editor is drawn from the rest of the card: parameters, groups, widgets, rules, blocks, presets and layout, in the format a custom card uses, so it can be copied. It is the reference for writing a card.",
+  "chatPath": "/",
   "engine": {
     "folder": "Strata",
     "detect": {
@@ -725,7 +726,7 @@
             }
           },
           {
-            "warn": "The context is ${round(arg(\"--context\") / model.contextLength, 2)}x the native ${model.contextLength}, so YaRN scaling is applied.",
+            "warn": "The context is past the trained ${model.contextLength}, so YaRN scaling is applied.",
             "tone": "info",
             "at": "Context"
           }

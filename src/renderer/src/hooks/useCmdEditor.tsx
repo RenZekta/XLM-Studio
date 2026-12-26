@@ -744,9 +744,14 @@ export function useCmdEditor({
     // Same unification as isChanged() above.
     if (derivedPresetMode !== 'clear' && !SAMPLING_KEYS.includes(cmd.arg)) {
       const quickBaselines: Record<string, any> = buildQuickEngineBaseline({ cpuInfo, backendKey: effectiveBackend?.backendKey, backendInfo: effectiveBackend, cpuThreadsOverridePercent })
-      // Ctx-size baseline = model's native context (or 32768 if unknown).
-      if (meta?.contextLength && meta.contextLength > 0) {
-        quickBaselines['--ctx-size'] = Math.min(meta.contextLength, 32768)
+      // The same Ctx-size baseline isChanged() diffs against; 0 means the flag is left to llama.cpp.
+      if (cmd.arg === '--ctx-size' && meta?.contextLength && meta.contextLength > 0) {
+        if (quickDefaultContext === 0) {
+          delete newArgs[cmd.arg]
+          commit(newArgs)
+          return
+        }
+        quickBaselines['--ctx-size'] = quickDefaultContext
       }
       const baseline = quickBaselines[cmd.arg]
       if (baseline !== undefined) {

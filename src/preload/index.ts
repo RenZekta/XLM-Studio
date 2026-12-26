@@ -9,6 +9,7 @@ import type { EngineId } from '../shared/engines'
 import type { EngineCardInfo } from '../shared/engineCard'
 import type { DataSyncConfig, DataSyncStatus } from '../shared/dataSync'
 import { syncUiPrefs } from './uiPrefs'
+import type { WebUiStatus } from '../shared/webui'
 import type { HarnessSettings, HarnessState } from '../shared/harnesses'
 
 try { syncUiPrefs(window.localStorage) } catch (err) { console.error('[data-sync] preferences:', err) }
@@ -77,6 +78,7 @@ const api = {
   removeTrackedBackend: (trackedId: string) => ipcRenderer.invoke('remove-tracked-backend', trackedId),
   checkAllBackends: () => ipcRenderer.invoke('check-all-backends') as Promise<{ results: TrackedBackendRelease[] }>,
   checkTrackedBackend: (trackedId: string) => ipcRenderer.invoke('check-tracked-backend', trackedId) as Promise<TrackedBackendRelease | { error: string }>,
+  getTrackerResults: () => ipcRenderer.invoke('tracker-results') as Promise<TrackedBackendRelease[]>,
   // Legacy single check (for UpdateBanner / Titlebar) — returns llama.cpp release.
   checkUpdates: () => ipcRenderer.invoke('check-updates') as Promise<ReleaseInfo>,
   downloadRelease: (opts: object) => ipcRenderer.invoke('download-release', opts),
@@ -191,7 +193,13 @@ const api = {
   detectSpeculation: (modelPath: string, hasNativeMtp?: boolean) => ipcRenderer.invoke('detect-speculation', modelPath, hasNativeMtp) as Promise<SpecDetectionResult>,
 
   // ----- GGUF metadata parser (features 12/13/14/16/29) -----
+  getWebUi: () => ipcRenderer.invoke('webui-get') as Promise<WebUiStatus>,
+  setWebUi: (next: { enabled: boolean; port: number }) => ipcRenderer.invoke('webui-set', next) as Promise<WebUiStatus>,
+  forgetWebUiDevices: () => ipcRenderer.invoke('webui-forget-devices') as Promise<WebUiStatus>,
   getGgufMetadata: (modelPath: string) => ipcRenderer.invoke('get-gguf-metadata', modelPath) as Promise<any>,
+  reextractModelMetadata: (modelPath: string) => ipcRenderer.invoke('reextract-model-metadata', modelPath) as Promise<{ success: boolean; meta?: any; error?: string }>,
+  describeModelFolder: (folderPath: string) => ipcRenderer.invoke('describe-model-folder', folderPath) as Promise<{ success: boolean; files?: number; folders?: number; bytes?: number; error?: string }>,
+  deleteModelFolder: (folderPath: string) => ipcRenderer.invoke('delete-model-folder', folderPath) as Promise<{ success: boolean; error?: string }>,
   // Metadata cache (bulk-load + live updates)
   getMetadataCache: () => ipcRenderer.invoke('get-metadata-cache') as Promise<Record<string, any>>,
   clearMetadataCache: () => ipcRenderer.invoke('clear-metadata-cache') as Promise<{ success: boolean; cleared: number }>,

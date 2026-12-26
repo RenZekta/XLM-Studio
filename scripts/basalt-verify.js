@@ -187,7 +187,7 @@ for (const id of ['basalt', 'caldera']) {
   L.initEngineCards(path.join(root, 'resources/engine-cards'), dir, () => {}, () => [])
   const info = id => L.listLoadedCards().find(c => c.id === id)
   for (const id of ['basalt', 'caldera']) check(`${id}: the loader lists it as built-in, with no errors and no warnings`, info(id) && info(id).source === 'built-in' && info(id).errors.length === 0 && info(id).warnings.length === 0, JSON.stringify(info(id)))
-  check('basalt and caldera are card engines', L.activeEngineCards().map(c => c.id).join() === 'ares,basalt,caldera')
+  check('basalt and caldera are card engines, beside ares and radiance', L.activeEngineCards().map(c => c.id).join() === 'ares,basalt,caldera,radiance')
 }
 
 // ----- the .basalt file -----

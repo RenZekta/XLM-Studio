@@ -1,4 +1,5 @@
 import { execFile, type SpawnOptions } from 'child_process'
+import { REPO_SLUG_RE, repoWebUrl } from '../shared/repoSlug'
 import { existsSync, readFileSync, readdirSync, statSync, promises as fsPromises } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -212,11 +213,11 @@ export async function updateGitEngine(dir: string): Promise<GitUpdateResult> {
   return { updated: before !== after, before, after }
 }
 
-// Only GitHub https remotes are accepted. The URL goes after "--" and the
-// transport is restricted to https, so a crafted value cannot smuggle in a
+// Only https remotes of the hosts in repoSlug are accepted. The URL goes after "--"
+// and the transport is restricted to https, so a crafted value cannot smuggle in a
 // git option or an ext:: transport.
 export function githubCloneUrl(slug: string): string | null {
-  return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(slug) ? `https://github.com/${slug}.git` : null
+  return REPO_SLUG_RE.test(slug) ? `${repoWebUrl(slug)}.git` : null
 }
 
 export async function cloneGitEngine(slug: string, destDir: string, branch?: string): Promise<{ ok: boolean; error?: string }> {
@@ -230,8 +231,8 @@ export async function cloneGitEngine(slug: string, destDir: string, branch?: str
   return r.ok ? { ok: true } : { ok: false, error: r.stderr }
 }
 
-// A GitHub https remote, the only kind a copy is given as its origin.
-const GITHUB_REMOTE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(?:\.git)?\/?$/
+// A https remote of a known host, the only kind a copy is given as its origin.
+const GITHUB_REMOTE = /^https:\/\/(?:github\.com|codeberg\.org)\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(?:\.git)?\/?$/
 
 // Makes an instance from a clone made on another OS, without fetching it again:
 // git clones it locally, so only what git tracks comes over, checked out the way

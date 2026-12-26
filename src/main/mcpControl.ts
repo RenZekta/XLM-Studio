@@ -17,7 +17,7 @@ import type { Template, CheckpointMode, CommandsSchema, BenchmarkRecord } from '
 import { applyMmprojOffloadFlag, applyStrataVisionDefault, MMPROJ_OFFLOAD_MODE_KEY, MMPROJ_PINNED_KEY, getMmprojOffloadMode, resolveMmprojOffloadToRam } from '../shared/mmprojOffload'
 import { applySpecDraftKvDefaults } from '../shared/specDraftKv'
 import { resolvePinned } from '../shared/backendPin'
-import { engineOf, engineDef, type EngineId } from '../shared/engines'
+import { engineOf, engineDef, type EngineId, ENGINE_CHAT_UI_KEY } from '../shared/engines'
 import { syncYarnAuto } from '../shared/yarnAuto'
 import { applyPreset } from '../shared/cardRules'
 import { modelNameOfPath } from '../shared/ggufShards'
@@ -376,19 +376,17 @@ async function waitForServerReady(port: number, timeoutMs = 10 * 60 * 1000, poll
 
 // Builds the same "Quick" engine baseline the renderer's Quick button and
 // CreateModal use: buildQuickEngineBaseline() for the static (CPU/backend
-// derived) fields, plus --ctx-size and --gpu-layers set the same way
-// handleQuickPreset() sets them (see CmdParamsEditor.tsx). --ctx-size uses
-// the flat `min(model max, 32768)` cap for BOTH Dense and MoE — the
-// renderer additionally VRAM-fits MoE's context via estimateMoeDefaultContext(),
-// which needs live vramBudget/mmproj UI state not reproduced here; see the
-// leftover-plan doc.
+// derived) fields, plus --ctx-size (Overrides > Default Context) and
+// --gpu-layers. The renderer additionally fits a MoE context to free memory,
+// which needs live editor state not available here.
 async function buildQuickBaseline(meta: any, isMoe: boolean, gpuLayersMax: number, backend: { backendKey?: string; name?: string; displayName?: string; exe?: string; path?: string } | undefined): Promise<Record<string, any>> {
   const settings = await D().loadSettings()
   const cpu = await D().getCpuInfo()
   const cpuThreadsOverridePercent = settings.modelDefaults?.cpuThreadsOverrideEnabled ? settings.modelDefaults.cpuThreadsOverridePercent : null
   const baseline = buildQuickEngineBaseline({ cpuInfo: { physicalCores: cpu.physicalCores }, backendKey: backend?.backendKey, backendInfo: backend, cpuThreadsOverridePercent })
-  if (meta?.contextLength && meta.contextLength > 0) {
-    baseline['--ctx-size'] = Math.min(meta.contextLength, 32768)
+  const defaultContext = defaultContextFor(settings.modelDefaults, isMoe, meta?.contextLength)
+  if (meta?.contextLength && meta.contextLength > 0 && defaultContext > 0) {
+    baseline['--ctx-size'] = defaultContext
   }
   if (!isMoe && gpuLayersMax > 0) {
     baseline['--gpu-layers'] = gpuLayersMax
@@ -969,6 +967,8 @@ export async function toolApplyParametersPreset(args: { preset: string | number;
       const defaultContext = defaultContextFor((await D().loadSettings().catch(() => null))?.modelDefaults, moe, contextLength)
       engineArgs = { ...buildStrataQuickBaseline({ contextLength, defaultContext }), __lastPreset: 'quick' }
     }
+    // Which page Open Chat shows is not an engine setting.
+    if (t.args?.[ENGINE_CHAT_UI_KEY] === true) engineArgs[ENGINE_CHAT_UI_KEY] = true
     const enginePatch = { ...t, args: engineArgs, updatedAt: new Date().toISOString() }
     delete (enginePatch as any)._file
     await D().saveTemplate(enginePatch)

@@ -1568,6 +1568,8 @@ body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-sel
   transition: border-color var(--transition);
   flex-shrink: 0;
 }
+/* Fits "2 097 152" without clipping. */
+.hybrid-text-spaced { width: 104px; flex-shrink: 0; }
 .hybrid-text:focus { border-color: var(--accent); }
 .hybrid-text::placeholder { color: var(--text-muted); font-style: italic; }
 .hybrid-recommended-btn {

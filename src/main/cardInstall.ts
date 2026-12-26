@@ -10,6 +10,7 @@ import type { EngineCard } from '../shared/engineCard'
 import { run, BuildFailed, type RunHooks } from './runLogged'
 import { isStaleCmakeLine } from './sourceBuild'
 import { cloneGitEngineFrom, githubCloneUrl, gitVersionLabel, readHeadCommit } from './strataEngine'
+import { repoName } from '../shared/repoSlug'
 import { writeInstallMarker } from './installMarker'
 
 const PLATFORM = { win32: 'windows', darwin: 'macos', linux: 'linux' } as const
@@ -64,7 +65,7 @@ export async function installCardEngine(
   const platform = PLATFORM[(opts.platform ?? process.platform) as keyof typeof PLATFORM] ?? 'linux'
   const folder = join(rootDir, opts.folder ?? card.engine.folder)
   // A per-OS engine is installed in the clone of this OS, which the caller picked.
-  const dest = opts.instance?.dest ?? (source ? join(folder, source.repo.split('/')[1]) : join(folder, 'local'))
+  const dest = opts.instance?.dest ?? (source ? join(folder, repoName(source.repo)) : join(folder, 'local'))
   try {
     mkdirSync(opts.instance ? dirname(dest) : folder, { recursive: true })
     if (source) {

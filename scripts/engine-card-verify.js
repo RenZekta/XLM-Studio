@@ -370,7 +370,7 @@ check('fork loader: a refused fork card gets an errors file', /Errors/.test(fs.r
   check('native loader: both shipped cards are listed as built-in', ['llama.cpp', 'strata'].every(id => nl.some(c => c.id === id && c.source === 'built-in' && c.card?.native)))
   check('native loader: the parameter list is there for each', L.nativeCardOf('llama.cpp').params.categories.length > 5 && L.nativeCardOf('strata').params.categories.length > 5)
   check('native loader: they are not card engines', L.engineCardOf('llama.cpp') === null && L.engineCardOf('strata') === null)
-  check('native loader: Ares, Basalt and Caldera are the shipped engines that are card engines', L.activeEngineCards().map(c => c.id).join() === 'ares,basalt,caldera' && ['ares', 'basalt', 'caldera'].every(id => L.listLoadedCards().find(c => c.id === id).source === 'built-in' && L.nativeCardOf(id) === null))
+  check('native loader: Ares, Basalt, Caldera and Radiance are the shipped engines that are card engines', L.activeEngineCards().map(c => c.id).join() === 'ares,basalt,caldera,radiance' && ['ares', 'basalt', 'caldera', 'radiance'].every(id => L.listLoadedCards().find(c => c.id === id).source === 'built-in' && L.nativeCardOf(id) === null))
 
   // The shipped Ares card (github.com/prometheion/ares).
   {

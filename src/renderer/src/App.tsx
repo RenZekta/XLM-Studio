@@ -100,6 +100,11 @@ export default function App() {
         setExternalModelFolders(extModelFolders)
         setExternalBackendFolders(extBackendFolders)
         setTrackedBackends(tracked)
+        // Update checks are broadcast once at startup; a renderer mounting later (a web
+        // browser signed in after that) reads the results the main process already has.
+        try {
+          for (const r of await window.api?.getTrackerResults?.() ?? []) setTrackerResult(r)
+        } catch {}
         // Resolve which folder is currently starred.
         try {
           const mm = await window.api.getMainModelFolder()

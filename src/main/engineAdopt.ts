@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, promises as fsPromises } from 'fs'
+import { repoName } from '../shared/repoSlug'
 import { join } from 'path'
 import { extractBackendTypeFromAssetName } from '../shared/backendType'
 import { gitEngineInstances, instanceForOs, instanceNameFor } from './strataEngine'
@@ -112,7 +113,7 @@ export async function adoptLooseEngines(
         const os = deps.cloneOs(from) ?? NATIVE_PLATFORM
         const existing = instanceForOs(gitEngineInstances(forkDir), os)
         if (existing) { report.conflicts.push({ from, existing: existing.path, label: `${git.folderName} (${os})` }); continue }
-        const dest = join(forkDir, instanceNameFor(forkDir, git.repo.split('/')[1] || git.folderName, os))
+        const dest = join(forkDir, instanceNameFor(forkDir, repoName(git.repo) || git.folderName, os))
         await fsPromises.mkdir(forkDir, { recursive: true })
         await moveDir(from, dest)
         report.adopted.push({ from, to: dest, label: `${git.folderName} (${os})` })

@@ -25,6 +25,14 @@ async function read(folder: string): Promise<Record<string, Entry>> {
   }
 }
 
+async function write(folder: string, models: Record<string, Entry>): Promise<void> {
+  const file = join(folder, METADATA_BACKUP_FILE)
+  try {
+    await fsp.writeFile(`${file}.tmp`, JSON.stringify({ models }), 'utf-8')
+    await fsp.rename(`${file}.tmp`, file)
+  } catch { /* a read-only folder keeps no copy */ }
+}
+
 export async function restoreMetadata(folders: string[], path: string, schema: number): Promise<Meta | null> {
   for (const folder of folders) {
     const key = inside(folder, path)
@@ -54,11 +62,17 @@ export async function backupMetadata(folders: string[], cache: Record<string, Me
       if (!existsSync(path) && existsSync(dirname(path))) delete models[key]
     }
     if (JSON.stringify(models) === before) continue
-    const file = join(folder, METADATA_BACKUP_FILE)
-    try {
-      await fsp.writeFile(`${file}.tmp`, JSON.stringify({ models }), 'utf-8')
-      await fsp.rename(`${file}.tmp`, file)
-    } catch { /* a read-only folder keeps no copy */ }
+    await write(folder, models)
+  }
+}
+
+export async function removeMetadataBackupEntries(folders: string[], paths: string[]): Promise<void> {
+  for (const folder of folders) {
+    const models = await read(folder)
+    const keys = paths.map(p => inside(folder, p)).filter((k): k is string => !!k && k in models)
+    if (!keys.length) continue
+    for (const key of keys) delete models[key]
+    await write(folder, models)
   }
 }
 

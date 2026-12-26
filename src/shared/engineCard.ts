@@ -4,6 +4,7 @@
 // Kept free of Node and React so the main process, the renderer and
 // scripts/engine-card-verify.js all read it the same way.
 
+import { repoHost } from './repoSlug'
 import type { CommandCategory, CommandParam, CommandsSchema, NativeSectionDef } from './types'
 import type { EngineDef } from './engines'
 import { isBuiltinEngine } from './engines'
@@ -60,6 +61,16 @@ export interface CardDetect {
   roots?: string[]
 }
 
+// For an engine that reads its settings from a file: the launch's `--flag value` words are written to one, and the
+// launcher gets `flag FILE` instead. Flags in `serverKeys` go under `server:`, the others under the model's entry.
+export interface CardConfigFile {
+  format: 'yaml'
+  flag: string
+  serverKeys?: string[]
+  // Keys of `server:` written when the launch names none.
+  defaults?: Record<string, string>
+}
+
 export interface CardLaunch {
   // Launcher, relative to the engine folder: a file, or a list of candidates
   // of which the first that exists is used ("*" matches within one name), or
@@ -73,6 +84,7 @@ export interface CardLaunch {
   stop?: { graceMs?: number }
   metrics?: CardMetrics
   probe?: CardProbe
+  configFile?: CardConfigFile
 }
 
 // Something the app asks the installed engine, to know what this build can do. The launcher is run with
@@ -102,6 +114,8 @@ export interface EngineCard {
   // Which engine a new Template gets when several run its model: the highest number. An engine
   // above 0 is preferred over the generic ones (priority 0) for the models it says it runs.
   priority?: number
+  // The path of the engine's own chat page on its server ("/"). Left out, the engine has none.
+  chatPath?: string
   // `platforms`: the systems the engine runs on; left out, all of them.
   // `detect`: which files say a folder or a repository is this engine. Required: the
   // app places an engine by it, and refuses one no card can place.
@@ -452,7 +466,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   const warnings: string[] = []
   if (!isObj(raw)) return { card: null, errors: ['The file must hold one JSON object.'], warnings }
   if (raw.extends !== undefined) return validateForkCard(raw)
-  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'priority', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory', ...(opts.native ? ['native'] : [])], 'card', warnings)
+  unknownKeys(raw, ['cardVersion', 'id', 'label', 'description', 'priority', 'chatPath', 'engine', 'source', 'install', 'release', 'launch', 'params', 'overrides', 'checkpoints', 'memory', ...(opts.native ? ['native'] : [])], 'card', warnings)
 
   checkIdentity(raw, errors, !!opts.native)
   if (opts.native) {
@@ -481,6 +495,8 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   }
 
   if (raw.priority !== undefined && !(typeof raw.priority === 'number' && Number.isFinite(raw.priority))) errors.push('priority: must be a number')
+
+  if (raw.chatPath !== undefined && !(isStr(raw.chatPath) && /^\/(?!\/)[^\s?#\\]*$/.test(raw.chatPath))) errors.push('chatPath: must be a path on the engine\'s server, such as "/"')
 
   let architectures: string[] | undefined
   if (isObj(raw.engine) && raw.engine.architectures !== undefined) {
@@ -522,7 +538,15 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
     else errors.push('launch: required')
   } else {
     const l = raw.launch
-    unknownKeys(l, ['file', 'argv', 'env', 'ready', 'stop', 'metrics', 'probe'], 'launch', warnings)
+    unknownKeys(l, ['file', 'argv', 'env', 'ready', 'stop', 'metrics', 'probe', 'configFile'], 'launch', warnings)
+    if (l.configFile !== undefined) {
+      const c = l.configFile
+      const ok = isObj(c) && c.format === 'yaml' && isStr(c.flag) && c.flag.startsWith('-') &&
+        (c.serverKeys === undefined || (Array.isArray(c.serverKeys) && c.serverKeys.every(isStr))) &&
+        (c.defaults === undefined || (isObj(c.defaults) && Object.values(c.defaults).every(v => typeof v === 'string')))
+      if (!ok) errors.push('launch.configFile: needs "format": "yaml" and "flag"; "serverKeys" is a list of names and "defaults" maps names to strings')
+      else unknownKeys(c as Record<string, unknown>, ['format', 'flag', 'serverKeys', 'defaults'], 'launch.configFile', warnings)
+    }
     const files: string[] = []
     const addFile = (v: unknown, where: string): void => {
       const list = Array.isArray(v) ? v : [v]
@@ -587,6 +611,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
   const source = checkSource(raw.source, 'source', errors, warnings, true)
   const install = checkInstall(raw.install, errors, warnings)
   const release = checkRelease(raw.release, !!source, errors, warnings)
+  if (release && source && repoHost(source.repo) !== 'github.com') errors.push('release: releases are read from GitHub only; leave it out for a repository elsewhere')
   if (platforms && launch) {
     const probe = { launch } as EngineCard
     for (const os of platforms) {
@@ -614,6 +639,7 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
       label: (raw.label as string).trim(),
       description: typeof raw.description === 'string' ? raw.description : undefined,
       ...(typeof raw.priority === 'number' ? { priority: raw.priority } : {}),
+      ...(isStr(raw.chatPath) ? { chatPath: raw.chatPath } : {}),
       engine: { folder, ...(platforms ? { platforms } : {}), ...(modelExtensions ? { modelExtensions } : {}), ...(architectures ? { architectures } : {}), ...(sdk ? { sdk } : {}), ...(sdkMin ? { sdkMin } : {}), detect: detect! },
       ...(opts.native && isStr(raw.native) ? { native: raw.native } : {}),
       ...(source ? { source } : {}),
@@ -646,7 +672,8 @@ export function cardToEngineDef(card: EngineCard): EngineDef {
   return {
     id: card.id,
     label: card.label,
-    kind: card.engine.modelExtensions ? 'model-specific' : 'generic',
+    // An engine that also lists .gguf is one choice among others for a GGUF, not the preferred one.
+    kind: card.engine.modelExtensions && !card.engine.modelExtensions.includes('.gguf') ? 'model-specific' : 'generic',
     ...(card.engine.modelExtensions ? { modelExtensions: card.engine.modelExtensions } : {}),
     install: card.source ? 'git' : 'local',
     ...(card.priority !== undefined ? { priority: card.priority } : {}),

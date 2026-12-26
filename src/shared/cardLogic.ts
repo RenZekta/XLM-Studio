@@ -3,6 +3,7 @@
 // estimator and how the engine is installed. Types and checks only; the
 // resolver that applies them is cardRules.ts.
 
+import { REPO_SLUG_RE } from './repoSlug'
 import type { CommandParam, NativeLayout, NativeSectionDef } from './types'
 import { parseExpr, parseTemplate, exprRefs, templateRefs, type Ast } from './cardExpr'
 
@@ -885,8 +886,8 @@ export function checkCardLogic(input: LogicInput): CardLogic {
 // engine.source and engine.install: where an engine comes from and how it is made ready.
 export function checkSource(raw: unknown, where: string, errors: string[], warnings: string[], allowPerOs = false): CardSource | undefined {
   if (raw === undefined) return undefined
-  if (!isObj(raw) || !isStr(raw.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo.trim())) {
-    errors.push(`${where}.repo: required, the GitHub repository as "owner/repo"`)
+  if (!isObj(raw) || !isStr(raw.repo) || !REPO_SLUG_RE.test(raw.repo.trim())) {
+    errors.push(`${where}.repo: required, the GitHub repository as "owner/repo" (or "codeberg.org/owner/repo")`)
     return undefined
   }
   for (const k of Object.keys(raw)) if (!['repo', 'branch', ...(allowPerOs ? ['perOs'] : [])].includes(k)) warnings.push(`${where}: unknown key "${k}" is ignored`)

@@ -59,6 +59,9 @@ export interface EngineDef {
 
 export const DEFAULT_ENGINE: EngineId = 'llama.cpp'
 
+// Template arg: Open Chat shows the engine's own web page instead of llama.cpp's UI.
+export const ENGINE_CHAT_UI_KEY = '__engineChatUi'
+
 export const ENGINES: Record<EngineId, EngineDef> = {
   'llama.cpp': {
     id: 'llama.cpp',
@@ -182,11 +185,14 @@ export function gpuFit(def: EngineDef): number {
 // The engines chosen ahead of the generic ones for a model, best first. `built` holds what each
 // installed engine answered when asked for its architectures.
 export function preferredEnginesFor(meta: Parameters<typeof engineAcceptsModel>[1], modelPath?: string, built: Partial<Record<EngineId, string[] | null>> = {}): EngineDef[] {
+  // A format of an engine's own (Radiance's .rad) makes it the choice for those files, even one that also runs GGUF.
+  const ownFormat = (def: EngineDef) => !!def.modelExtensions?.some(e => e !== '.gguf' && modelPath?.toLowerCase().endsWith(e))
   const runs = (def: EngineDef): boolean => {
+    if (ownFormat(def)) return true
     if (def.kind === 'model-specific') return engineAcceptsModel(def.id, meta, modelPath)
     const list = built[def.id] ?? def.architectures
     return !!meta?.architecture && !!list?.includes(meta.architecture) && !modelPath?.toLowerCase().endsWith('.basalt')
   }
-  return ENGINE_IDS.map(id => ENGINES[id]).filter(e => isPreferredEngine(e) && runs(e))
+  return ENGINE_IDS.map(id => ENGINES[id]).filter(e => (isPreferredEngine(e) || ownFormat(e)) && runs(e))
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || gpuFit(b) - gpuFit(a))
 }

@@ -616,6 +616,12 @@ export function rocmToolchain(root: string, platform: string): RocmToolchain {
   const env: Record<string, string> = {
     HIP_PATH: root,
     ROCM_PATH: root,
+    // Card installs run their steps with this env only, not the cmakeArgs. A
+    // find hint read from an env var is searched verbatim (CMake appends no
+    // lib to it), while CMAKE_PREFIX_PATH is searched as a prefix, so engines
+    // that look for the SDK through ROCM_PATH alone still find it in a build
+    // folder under this root.
+    CMAKE_PREFIX_PATH: root,
     [pathKey]: dirs.filter(Boolean).join(delimiter)
   }
   const cmakeArgs = [`-DCMAKE_PREFIX_PATH=${root}`]

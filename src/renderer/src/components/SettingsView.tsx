@@ -8,6 +8,7 @@ import {
 import CommandsEditor from './CommandsEditor'
 import ExternalFolderList from './ExternalFolderList'
 import McpSettingsSection from './McpSettingsSection'
+import WebUiSettings from './WebUiSettings'
 import EngineCardsSection from './EngineCardsSection'
 import CollapsibleGroup from './CollapsibleGroup'
 import EngineAdoptionNotes from './EngineAdoptionNotes'
@@ -856,6 +857,8 @@ export default function SettingsView() {
               )}
             </div>
           </div>
+
+          <WebUiSettings />
 
           {/* GitHub access token */}
           <div className="settings-section">
