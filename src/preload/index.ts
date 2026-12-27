@@ -140,7 +140,7 @@ const api = {
   refreshEngineCards: () => ipcRenderer.invoke('refresh-engine-cards') as Promise<void>,
   openEngineCardsFolder: () => ipcRenderer.invoke('open-engine-cards-folder') as Promise<string>,
   openEngineFolder: (cardId: string) => ipcRenderer.invoke('open-engine-folder', cardId) as Promise<string>,
-  getSkillState: () => ipcRenderer.invoke('get-skill-state') as Promise<{ installed: boolean; dir: string }>,
+  getSkillState: () => ipcRenderer.invoke('get-skill-state') as Promise<{ installed: boolean; dir: string; script: string }>,
   checkForkCard: (cardId: string) => ipcRenderer.invoke('check-fork-card', cardId) as Promise<{ checked: number; missing: string[]; build?: string; error?: string }>,
   onEngineCardsChanged: (cb: () => void) => {
     ipcRenderer.removeAllListeners('engine-cards-changed')
@@ -216,6 +216,10 @@ const api = {
     ipcRenderer.removeAllListeners('perf-data-point')
     ipcRenderer.on('perf-data-point', (_e, data) => cb(data))
   },
+  onPerfRequest: (cb: (data: { templateId: string; sessionId: string; request: import('../shared/requestMeter').PerfRequest }) => void) => {
+    ipcRenderer.removeAllListeners('perf-request')
+    ipcRenderer.on('perf-request', (_e, data) => cb(data))
+  },
   onPerfSessionStarted: (cb: (data: { templateId: string; sessionId: string; startedAt: number }) => void) => {
     ipcRenderer.removeAllListeners('perf-session-started')
     ipcRenderer.on('perf-session-started', (_e, data) => cb(data))
@@ -246,6 +250,15 @@ const api = {
   // ----- Base URL Override -----
   getBaseUrlOverride: () => ipcRenderer.invoke('get-base-url-override') as Promise<any>,
   setBaseUrlOverride: (opts: any) => ipcRenderer.invoke('set-base-url-override', opts) as Promise<{ success: boolean }>,
+  // ----- Reverse proxy -----
+  getReverseProxy: () => ipcRenderer.invoke('get-reverse-proxy') as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  setReverseProxy: (enabled: boolean) => ipcRenderer.invoke('set-reverse-proxy', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  setSoleRun: (enabled: boolean) => ipcRenderer.invoke('set-sole-run', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  releaseQueueWait: () => ipcRenderer.invoke('release-queue-wait') as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  onProxyNotice: (cb: (data: { message: string }) => void) => {
+    ipcRenderer.removeAllListeners('proxy-notice')
+    ipcRenderer.on('proxy-notice', (_e, data) => cb(data))
+  },
   getLaunchSettings: () => ipcRenderer.invoke('get-launch-settings') as Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean; keepOpen: boolean }>,
   setLaunchOnStartup: (enabled: boolean) => ipcRenderer.invoke('set-launch-on-startup', enabled) as Promise<{ success: boolean }>,
   setAutostartMainTemplates: (enabled: boolean) => ipcRenderer.invoke('set-autostart-main-templates', enabled) as Promise<{ success: boolean }>,

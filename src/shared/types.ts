@@ -345,6 +345,8 @@ export interface BenchmarkRunResult {
 // the skill generator all enumerate the exact same set.
 export const MCP_TOOL_IDS = [
   'template-action',
+  'wait',
+  'sole-run',
   'info-templates',
   'info-models',
   'info-engines',

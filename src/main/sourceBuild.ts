@@ -260,6 +260,7 @@ export interface BuildToolchain {
   // HIP's CMake package and a compiler), and where it is.
   hip: boolean
   hipRoot: string | null
+  ffmpeg: boolean
 }
 
 // What a Linux machine lacks to build the Vulkan backend. Besides the shader
@@ -332,14 +333,15 @@ export function detectToolchain(): Promise<BuildToolchain> {
 
 async function probeToolchain(): Promise<BuildToolchain> {
   await ensureToolEnv()
-  const [gitOk, cmake, compiler, ninja, python, nvcc, glslc] = await Promise.all([
+  const [gitOk, cmake, compiler, ninja, python, nvcc, glslc, ffmpeg] = await Promise.all([
     git(['--version'], undefined, { timeoutMs: 8000 }).then(r => r.ok),
     probe('cmake', ['--version']),
     detectCompiler(),
     probe('ninja', ['--version']),
     findPython(),
     probe('nvcc', ['--version']),
-    probe('glslc', ['--version'])
+    probe('glslc', ['--version']),
+    probe('pkg-config', ['--exists', 'libavformat', 'libavcodec', 'libavutil', 'libswscale', 'libswresample'])
   ])
   const hipRoot = systemHipRoot()
   const vulkanGaps = process.platform === 'linux' ? linuxVulkanGaps(!!glslc) : []
@@ -353,7 +355,8 @@ async function probeToolchain(): Promise<BuildToolchain> {
     vulkan: process.platform === 'linux' ? vulkanGaps.length === 0 : !!glslc || !!process.env.VULKAN_SDK,
     vulkanGaps,
     hip: !!hipRoot,
-    hipRoot
+    hipRoot,
+    ffmpeg: !!ffmpeg
   }
 }
 

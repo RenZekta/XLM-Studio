@@ -16,6 +16,8 @@ import CreateModal from './components/CreateModal'
 import UpdateBanner from './components/UpdateBanner'
 import ChatWindow from './components/ChatWindow'
 import MetadataExtractionToast from './components/MetadataExtractionToast'
+import ProxyNotice from './components/ProxyNotice'
+import QueueBanner from './components/QueueBanner'
 import { phrases } from './utils/phrases'
 import { useTheme } from './hooks/useTheme'
 import type { Template } from '../../shared/types'
@@ -431,6 +433,8 @@ export default function App() {
       </div>
       {showCreateModal && <CreateModal />}
       <MetadataExtractionToast />
+      <ProxyNotice />
+      <QueueBanner />
     </div>
   )
 }

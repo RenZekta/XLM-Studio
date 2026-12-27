@@ -14,6 +14,7 @@ import CollapsibleGroup from './CollapsibleGroup'
 import EngineAdoptionNotes from './EngineAdoptionNotes'
 import AppUpdateSection from './AppUpdateSection'
 import LaunchSettingsSection from './LaunchSettingsSection'
+import ReverseProxySettings from './ReverseProxySettings'
 import DataSyncSection from './DataSyncSection'
 import { useDragReorder } from '../hooks/useDragReorder'
 import { GripVertical } from 'lucide-react'
@@ -857,6 +858,8 @@ export default function SettingsView() {
               )}
             </div>
           </div>
+
+          <ReverseProxySettings />
 
           <WebUiSettings />
 

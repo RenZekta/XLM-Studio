@@ -60,9 +60,22 @@ export interface ControlDeps {
   // that). Used by info-models so listing models stays cheap.
   getCachedMetadata: (modelPath: string) => any | null
   getCommands: (backendKey: string) => Promise<any>
-  runModel: (opts: { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown> }) => Promise<{ success: boolean; pid?: number; error?: string; port?: number }>
+  runModel: (opts: { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown>; byQueue?: boolean }) => Promise<{ success: boolean; pid?: number; error?: string; port?: number }>
   stopModel: (id: string, opts?: { skipCheckpoint?: boolean }) => Promise<{ success: boolean; error?: string }>
-  isRunning: (templateId: string) => { running: boolean; port?: number }
+  isRunning: (templateId: string) => { running: boolean; port?: number; enginePort?: number }
+  // Stalls the reverse proxy's loading until the returned function is called.
+  pauseQueue: () => () => void
+  // Stops the models the queue loaded, once they have answered.
+  clearQueueModels: () => Promise<void>
+  queue: {
+    enabled: () => Promise<boolean>
+    status: () => Promise<Record<string, unknown>>
+    wait: (o: { minutes?: number; template?: string; soleRun?: boolean }) => void
+    release: (o: { restore?: boolean }) => boolean
+    soleRun: (enabled: boolean, keep?: string) => Promise<void>
+  }
+  // An agent stopped or started a Template, which the reverse proxy takes into account.
+  agentAction: (templateId: string, action: 'start' | 'stop') => Promise<void>
   getOverridePort: () => Promise<number | null>
   // The material for writing an engine card (see cardSkill.ts readCardGuide).
   readCardGuide: (example?: string) => Promise<Record<string, unknown>>
@@ -115,6 +128,11 @@ function findTemplate(name: string): Template {
 
 function findTemplates(names: string[]): Template[] {
   return names.map(findTemplate)
+}
+
+// The port a Template serves on, given the Base URL Override's port when that is on.
+function portOf(t: Template, overridePort: number | null): number {
+  return overridePort !== null && (t.args || {})['__ignoreBaseUrlOverride'] !== true ? overridePort : (t.serverPort || 8080)
 }
 
 function isMcpMade(t: Template): boolean {
@@ -355,11 +373,12 @@ function newId(): string {
 // Large models can legitimately take minutes to load, hence the generous
 // default timeout; this only prolongs the tool call, it never blocks the
 // rest of the app.
-async function waitForServerReady(port: number, timeoutMs = 10 * 60 * 1000, pollMs = 500, signal?: AbortSignal): Promise<{ ready: boolean; waitedMs: number }> {
+async function waitForServerReady(port: number, templateId: string, timeoutMs = 10 * 60 * 1000, pollMs = 500, signal?: AbortSignal): Promise<{ ready: boolean; waitedMs: number }> {
   const http = await import('http')
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    if (signal?.aborted) return { ready: false, waitedMs: Date.now() - started }
+    // The reverse proxy answers /health on a port whose engine has exited.
+    if (signal?.aborted || !D().isRunning(templateId).running) return { ready: false, waitedMs: Date.now() - started }
     const ok = await new Promise<boolean>(resolve => {
       const req = http.get({ hostname: '127.0.0.1', port, path: '/health', timeout: 2000 }, res => {
         res.resume()
@@ -398,8 +417,10 @@ async function buildQuickBaseline(meta: any, isMoe: boolean, gpuLayersMax: numbe
 // Tools
 // ---------------------------------------------------------------------------
 
-export async function toolTemplateAction(args: { template: string; action: 'start' | 'stop' }) {
+// `internal` marks a start XLM Studio makes itself; `wait` false leaves readiness to the caller.
+export async function toolTemplateAction(args: { template: string; action: 'start' | 'stop' }, opts: { internal?: boolean; wait?: boolean; byQueue?: boolean } = {}) {
   const t = findTemplate(args.template)
+  if (!opts.internal) await D().agentAction(t.id, args.action)
   if (args.action === 'stop') {
     const res = await D().stopModel(t.id)
     return { template: t.name, action: 'stop', ...res }
@@ -419,15 +440,17 @@ export async function toolTemplateAction(args: { template: string; action: 'star
     args: launchArgs,
     openBrowser: false,  // MCP/skill-triggered starts are headless — the human can still open the chat window manually from the UI.
     port: t.serverPort || 8080,
-    ignoreBaseUrlOverride: (t.args || {})['__ignoreBaseUrlOverride'] === true
+    ignoreBaseUrlOverride: (t.args || {})['__ignoreBaseUrlOverride'] === true,
+    checkpointMode: (t.args || {})['__checkpointMode'] as CheckpointMode | undefined,
+    byQueue: opts.byQueue
   })
-  if (!res.success || !res.port) return { template: t.name, action: 'start', ctxAutoFitApplied, ...res }
+  if (!res.success || !res.port || opts.wait === false) return { template: t.name, action: 'start', ctxAutoFitApplied, ...res }
   // Don't return until the model can actually serve a request — otherwise
   // a caller that immediately sends a prompt right after this tool call
   // returns can hit llama-server's 503 "Loading model" while it's still
   // reading weights in.
   // Strata may spend a long time preparing a model on its first launch.
-  const readiness = await waitForServerReady(res.port, engineOf(t) === 'strata' ? 60 * 60 * 1000 : undefined)
+  const readiness = await waitForServerReady(res.port, t.id, engineOf(t) === 'strata' ? 60 * 60 * 1000 : undefined)
   return { template: t.name, action: 'start', ctxAutoFitApplied, ...res, ready: readiness.ready, loadWaitMs: readiness.waitedMs }
 }
 
@@ -1479,7 +1502,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
   // caller's identity) and treat that as the thing to stop and restore.
   const overridePort = await D().getOverridePort()
   const targetIgnoresOverride = (target.args || {})['__ignoreBaseUrlOverride'] === true
-  const targetEffectivePort = (overridePort !== null && !targetIgnoresOverride) ? overridePort : (target.serverPort || 8080)
+  const targetEffectivePort = portOf(target, overridePort)
   const allTemplates = D().listTemplates()
   let blocker: Template | null = (callerTemplate && callerTemplate.id !== target.id) ? callerTemplate : null
   if (!targetWasRunning) {
@@ -1494,6 +1517,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
   let error: string | null = null
   let cancelled = false
   let runOn: BenchmarkRecord['runOn']
+  const resume = D().pauseQueue()
 
   try {
     // Stop whatever's occupying the target's port (frees it — needed
@@ -1502,6 +1526,8 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     // running some other way, then start the target fresh.
     if (blocker && blockerWasRunning?.running) await D().stopModel(blocker.id, { skipCheckpoint: true })
     if (targetWasRunning) await D().stopModel(target.id, { skipCheckpoint: true })
+    // Models loaded beside it would take from what is being measured.
+    await D().clearQueueModels()
     const backend = await resolveBackend(target)
     runOn = describeRun(engineOf(target), backend.path)
     const { args: launchArgs } = await buildLaunchArgs(target)
@@ -1515,14 +1541,16 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
     // Wait for the target to actually finish loading before the first
     // prompt — a fixed delay isn't enough for larger models, and sending a
     // prompt too early just hits llama-server's 503 "Loading model".
-    const readiness = await waitForServerReady(started.port, undefined, undefined, args.signal)
+    const readiness = await waitForServerReady(started.port, target.id, undefined, undefined, args.signal)
     if (args.signal?.aborted) throw new Error(CANCELLED)
     if (!readiness.ready) throw new Error(`Target did not become ready within the timeout (waited ${Math.round(readiness.waitedMs / 1000)}s)`)
+    // Straight to the engine, so a request through the reverse proxy cannot redirect a prompt to another model.
+    const enginePort = D().isRunning(target.id).enginePort ?? started.port
     for (let i = 0; i < prompts.length; i++) {
       if (args.signal?.aborted) throw new Error(CANCELLED)
       // A generated prompt is built now, against the running server; its history entry names its size.
-      const text = promptTokens ? await generatedPrompt(started.port, promptTokens, i) : prompts[i]
-      const r = await postChatPrompt(started.port, text, promptTokens ? 30 * 60 * 1000 : 120000, promptTokens ? 128 : undefined, args.signal)
+      const text = promptTokens ? await generatedPrompt(enginePort, promptTokens, i) : prompts[i]
+      const r = await postChatPrompt(enginePort, text, promptTokens ? 30 * 60 * 1000 : 120000, promptTokens ? 128 : undefined, args.signal)
       results.push({ prompt: prompts[i], kind: i === 0 ? 'cold' : 'warm', ...r })
     }
   } catch (err: any) {
@@ -1547,7 +1575,7 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
           args: launchArgs, openBrowser: false, port: target.serverPort || 8080,
           ignoreBaseUrlOverride: targetIgnoresOverride, skipCheckpoint: true
         })
-        if (res.success && res.port) await waitForServerReady(res.port)
+        if (res.success && res.port) await waitForServerReady(res.port, target.id)
       } catch {}
     } else if (blocker && blockerWasRunning?.running) {
       try {
@@ -1560,9 +1588,10 @@ export async function toolBenchmark(args: { template: string; prompts?: string[]
           args: launchArgs, openBrowser: false, port: blocker.serverPort || 8080,
           ignoreBaseUrlOverride: blockerIgnoresOverride, skipCheckpoint: true
         })
-        if (res.success && res.port) await waitForServerReady(res.port)
+        if (res.success && res.port) await waitForServerReady(res.port, blocker.id)
       } catch {}
     }
+    resume()
   }
 
   // Save this run into the Template's benchmark history (newest first,
@@ -1757,35 +1786,42 @@ export async function toolSwitchTemplate(args: { steps: { action: 'start' | 'sto
   // before executing the first step.
   const resolved = args.steps.map(s => ({ action: s.action, template: findTemplate(s.template) }))
   const results: { template: string; action: string; success: boolean; port?: number; error?: string; ready?: boolean; loadWaitMs?: number }[] = []
-  for (const step of resolved) {
-    if (step.action === 'stop') {
-      const res = await D().stopModel(step.template.id)
-      results.push({ template: step.template.name, action: 'stop', success: res.success, error: res.error })
-    } else {
-      const running = D().isRunning(step.template.id)
-      if (running.running) {
-        results.push({ template: step.template.name, action: 'start', success: false, error: 'Already running', port: running.port })
-        continue
-      }
-      const backend = await resolveBackend(step.template)
-      const { args: launchArgs } = await buildLaunchArgs(step.template)
-      const res = await D().runModel({
-    engine: engineOf(step.template), modelPath: step.template.modelPath,
-        id: step.template.id, name: step.template.name, backendPath: backend.path, exe: backend.exe,
-        args: launchArgs, openBrowser: false, port: step.template.serverPort || 8080,
-        ignoreBaseUrlOverride: (step.template.args || {})['__ignoreBaseUrlOverride'] === true
-      })
-      if (res.success && res.port) {
-        // Same reasoning as template-action: block this step (and therefore
-        // the whole tool call) until the model is actually ready, so a
-        // caller chaining "start" then immediately sending a prompt doesn't
-        // race llama-server's own load time.
-        const readiness = await waitForServerReady(res.port)
-        results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error, ready: readiness.ready, loadWaitMs: readiness.waitedMs })
+  // No request through the reverse proxy may start a model in the gap between two steps.
+  const resume = D().pauseQueue()
+  try {
+    for (const step of resolved) {
+      await D().agentAction(step.template.id, step.action)
+      if (step.action === 'stop') {
+        const res = await D().stopModel(step.template.id)
+        results.push({ template: step.template.name, action: 'stop', success: res.success, error: res.error })
       } else {
-        results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error })
+        const running = D().isRunning(step.template.id)
+        if (running.running) {
+          results.push({ template: step.template.name, action: 'start', success: false, error: 'Already running', port: running.port })
+          continue
+        }
+        const backend = await resolveBackend(step.template)
+        const { args: launchArgs } = await buildLaunchArgs(step.template)
+        const res = await D().runModel({
+      engine: engineOf(step.template), modelPath: step.template.modelPath,
+          id: step.template.id, name: step.template.name, backendPath: backend.path, exe: backend.exe,
+          args: launchArgs, openBrowser: false, port: step.template.serverPort || 8080,
+          ignoreBaseUrlOverride: (step.template.args || {})['__ignoreBaseUrlOverride'] === true
+        })
+        if (res.success && res.port) {
+          // Same reasoning as template-action: block this step (and therefore
+          // the whole tool call) until the model is actually ready, so a
+          // caller chaining "start" then immediately sending a prompt doesn't
+          // race llama-server's own load time.
+          const readiness = await waitForServerReady(res.port, step.template.id)
+          results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error, ready: readiness.ready, loadWaitMs: readiness.waitedMs })
+        } else {
+          results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error })
+        }
       }
     }
+  } finally {
+    resume()
   }
   return { results }
 }
@@ -1794,6 +1830,38 @@ export async function toolSwitchTemplate(args: { steps: { action: 'start' | 'sto
 // Tool table — descriptions doubled-up for both the MCP schema and the
 // generated SKILL.md, so the two are always in sync.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// wait, sole-run: the reverse proxy's queue
+// ---------------------------------------------------------------------------
+async function queueReady(): Promise<void> {
+  if (!(await D().queue.enabled())) throw new ToolError('The reverse proxy is off (Settings > General), so there is no queue.')
+}
+
+const flag = (v: unknown): boolean => v === true || v === 'true'
+
+export async function toolWait(args: { action: string; minutes?: number | string; template?: string; soleRun?: boolean | string; restore?: boolean | string }) {
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!['start', 'release', 'status'].includes(action)) throw new ToolError('"action" must be one of: start, release, status.')
+  if (action !== 'status') await queueReady()
+  if (action === 'start') {
+    const minutes = args.minutes === undefined || args.minutes === '' ? undefined : Number(args.minutes)
+    if (minutes !== undefined && !(minutes >= 1)) throw new ToolError('"minutes" must be 1 or more.')
+    D().queue.wait({ minutes, template: args.template ? findTemplate(args.template).id : undefined, soleRun: flag(args.soleRun) })
+  }
+  const released = action === 'release' ? D().queue.release({ restore: args.restore === undefined ? undefined : flag(args.restore) }) : undefined
+  return { ok: true, ...(released === undefined ? {} : { released }), ...await D().queue.status() }
+}
+
+export async function toolSoleRun(args: { action: string; template?: string }) {
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!['on', 'off', 'status'].includes(action)) throw new ToolError('"action" must be one of: on, off, status.')
+  if (action !== 'status') {
+    await queueReady()
+    await D().queue.soleRun(action === 'on', args.template ? findTemplate(args.template).id : undefined)
+  }
+  return { ok: true, ...await D().queue.status() }
+}
 
 export async function cardMaterialForSkill() {
   return D().cardMaterial()
@@ -1915,6 +1983,25 @@ export const TOOL_DEFS: ToolDef[] = [
     params: [
       { name: 'template', type: 'string', required: true, description: 'Template name' },
       { name: 'action', type: '"start" | "stop"', required: true, description: 'What to do' }
+    ]
+  },
+  {
+    name: 'wait', handler: toolWait,
+    description: 'Stall the reverse proxy\'s queue: until released, no request loads or switches a model, so a job that needs the machine to itself (an engine benchmark or test) is not disturbed, and scheduled wake-ups stay queued. Requests naming a model that is already loaded are still answered, and template-action / switch-template still start and stop models. Call it before you stop your own model, then end your turn. On release the Template that was in use before the wait is loaded back and goes first, ahead of everything queued. A wait ends by itself after "minutes" (default 180).',
+    params: [
+      { name: 'action', type: '"start" | "release" | "status"', required: true, description: 'What to do' },
+      { name: 'minutes', type: 'number', required: false, description: 'start: how long the wait may last before it releases itself' },
+      { name: 'template', type: 'string', required: false, description: 'start: the Template to load back and serve first afterwards (name your own). Left out: the one that answered last.' },
+      { name: 'soleRun', type: 'boolean', required: false, description: 'start: also stop every other loaded model for the length of the wait' },
+      { name: 'restore', type: 'boolean', required: false, description: 'release: false leaves the Template unloaded until a request asks for it' }
+    ]
+  },
+  {
+    name: 'sole-run', handler: toolSoleRun,
+    description: 'Switch the reverse proxy between loading models side by side when they fit in memory (off) and one model at a time (on). Switching it on also stops the other loaded models once they have answered. It stays on until switched off.',
+    params: [
+      { name: 'action', type: '"on" | "off" | "status"', required: true, description: 'What to do' },
+      { name: 'template', type: 'string', required: false, description: 'on: the loaded Template to keep. Left out: the one that answered last.' }
     ]
   },
   {
@@ -2050,7 +2137,7 @@ export const TOOL_DEFS: ToolDef[] = [
       { name: 'type', type: 'string', required: false, description: 'install only: the backend type (e.g. "cuda", "cuda-12.4", "vulkan", "rocm", "cpu"). Left out, the one that suits this machine\'s GPU is chosen.' },
       { name: 'state', type: '"tracked" | "manual"', required: false, description: 'track only: the state to put the installed engine in.' },
       { name: 'folder', type: 'string', required: false, description: 'install only: the absolute path of the folder to install or build the engine into, anywhere on the machine (created if missing). It is added to the engines folders so the engine is found, without becoming the main one. Left out, the main engines folder is used.' },
-      { name: 'withTools', type: 'boolean', required: false, description: 'install only: install what the install needs first when it is missing: the build tools for a build from source, git for an engine installed by cloning. Off by default; it installs software on the machine. Has no effect on a release download.' }
+      { name: 'withTools', type: 'boolean', required: false, description: 'install only: install missing build tools, git, or dependencies declared by an engine card. Off by default; it installs software on the machine. Has no effect on a release download.' }
     ]
   },
   {

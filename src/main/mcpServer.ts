@@ -14,7 +14,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { McpSettings } from '../shared/types'
 import { MCP_TOOL_IDS } from '../shared/types'
 import { initControlLayer, cardMaterialForSkill, TOOL_DEFS, type ControlDeps } from './mcpControl'
-import { writeSkillFiles, removeSkillFiles, skillDir, skillInstalled } from './skillGenerator'
+import { writeSkillFiles, removeSkillFiles, skillDir, skillInstalled, writeControlScript, controlScriptPath } from './skillGenerator'
 
 let httpServer: http.Server | null = null
 let currentSettings: McpSettings | null = null
@@ -194,6 +194,7 @@ export async function applyMcpSettings(mcp: McpSettings | undefined) {
     return
   }
   await startServer(mcp)
+  writeControlScript(mcp)
   // The skill is added and removed by the user. When it is there, or skill mode is on, it is
   // rewritten whenever the enabled tool set, the restrict-edit switch, the port or the token
   // changes, so the generated SKILL.md never drifts from what is actually served.
@@ -224,7 +225,7 @@ export function registerMcpHandlers() {
     const r = writeSkillFiles(s.mcp, await cardMaterialForSkill())
     return r.success ? { success: true } : { success: false, error: r.error }
   })
-  ipcMain.handle('get-skill-state', () => ({ installed: skillInstalled(), dir: skillDir() }))
+  ipcMain.handle('get-skill-state', () => ({ installed: skillInstalled(), dir: skillDir(), script: controlScriptPath() }))
   ipcMain.handle('remove-skill-files', async () => {
     removeSkillFiles()
     return { success: true }

@@ -23,7 +23,10 @@ import { MCP_TOOL_IDS, MCP_TOOLS_OFF_BY_DEFAULT, type SpecMethod, type StrataCom
 import { extractBackendTypeFromAssetName } from '../shared/backendType'
 import { compareBackendVersions, isComparableBackendVersion, selectLatestRelease } from '../shared/backendVersion'
 import { BEELLAMA_BACKEND_KEY, TURBOQUANT_BACKEND_KEY } from '../shared/backendForks'
-import { initPerfMonitor, registerPerfHandlers, startTracking, stopTracking, stopAllTracking, recordStrataLog } from './perfMonitor'
+import { initPerfMonitor, registerPerfHandlers, startTracking, stopTracking, stopAllTracking, recordStrataLog, trackRequest } from './perfMonitor'
+import { createReverseProxy, type ProxyTemplate, type ReverseProxy, type TrackRequest } from './reverseProxy'
+import { freePort, gatewayPortFor } from './chatGateway'
+import { createModelMemory, type MemoryModel } from './modelMemory'
 import { initMcpLayer, registerMcpHandlers } from './mcpServer'
 import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
 import { randomBytes } from 'crypto'
@@ -44,7 +47,8 @@ import type { CardCheckpoints, CardHttpSpec } from '../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
 import { overrideArgsFor } from '../shared/cardRules'
 import { defaultContextFor, globalOverrideValues } from '../shared/cardGlobals'
-import { migrateHarnessSettings, type HarnessSettings } from '../shared/harnesses'
+import { migrateHarnessSettings, templateModelId, type HarnessSettings } from '../shared/harnesses'
+import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from '../shared/customArgs'
 import { initHarnessManager } from './harnesses'
 import { assetMatchesHost } from '../shared/assetPlatform'
 import { explainExitCode } from '../shared/exitCodes'
@@ -93,7 +97,8 @@ import {
   probeRepoEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
   gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom
 } from './strataEngine'
-import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsStatus, invalidateBuildToolsCaches, type ToolsPlanStatus, type ToolsContext } from './buildTools'
+import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsStatus, invalidateBuildToolsCaches, toolPresent, type ToolsPlanStatus, type ToolsContext } from './buildTools'
+import { TOOL_LABELS } from '../shared/buildTools'
 import { findInstalledRocm, rocmSdkDir, type RocmChannel } from './rocmSdk'
 import { syncManagedPath } from './toolEnv'
 import { ROCM_GPUS, gfxForGpuName, rocmGpu, type RocmSdkSource } from '../shared/rocm'
@@ -339,6 +344,10 @@ interface AppSettings {
   autostartMainTemplates?: boolean
   // Reopen the app, and a crashed Main Template, when it dies without being closed.
   keepOpen?: boolean
+  // Hold the Templates' ports and start or switch models by the name a request asks for.
+  reverseProxy?: boolean
+  // One model at a time through the reverse proxy, even when more would fit in memory.
+  soleRun?: boolean
   dataSync?: DataSyncConfig
   // Card order of the Harness Manager.
   harnessOrder?: string[]
@@ -455,6 +464,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   launchOnStartup: false,
   autostartMainTemplates: false,
+  reverseProxy: true,
   kvCacheCheckpoints: { ...DEFAULT_KV_CACHE_CHECKPOINTS },
   engineOverrides: {},
   harnesses: migrateHarnessSettings(null)
@@ -659,6 +669,8 @@ function mergedSettings(data: any): AppSettings {
     launchOnStartup: !!data.launchOnStartup,
     autostartMainTemplates: !!data.autostartMainTemplates,
     keepOpen: !!data.keepOpen,
+    reverseProxy: data.reverseProxy !== false,
+    soleRun: !!data.soleRun,
     ...(data.dataSync ? { dataSync: data.dataSync } : {}),
     ...(Array.isArray(data.harnessOrder) ? { harnessOrder: data.harnessOrder.filter((x: unknown): x is string => typeof x === 'string') } : {}),
     kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
@@ -732,6 +744,17 @@ async function loadOwnSettings(): Promise<AppSettings> {
 // Set once the harness manager exists; Settings changes (the Base URL
 // Override, AutoFit) can change what it writes, so every save nudges it.
 let harnessSync: (() => void) | null = null
+let reverseProxy: ReverseProxy | null = null
+let modelMemory: ReturnType<typeof createModelMemory> | null = null
+// Set once models can be started, so a request is never taken before it can be served.
+let proxyStarted = false
+let proxySyncTimer: ReturnType<typeof setTimeout> | null = null
+// The ports the reverse proxy holds follow the Templates, the settings and what is running.
+function syncProxy(): void {
+  if (!proxyStarted) return
+  if (proxySyncTimer) clearTimeout(proxySyncTimer)
+  proxySyncTimer = setTimeout(() => void reverseProxy?.sync(), 200)
+}
 async function saveSettings(s: AppSettings): Promise<void> {
   setLlamaFamily(s.trackedBackends)
   // With a data folder on, the local file keeps the shared keys it had before, so turning the
@@ -753,6 +776,7 @@ async function saveSettings(s: AppSettings): Promise<void> {
   // cleanly instead of the defaults; failing to update it is not worth failing a save.
   try { await writeJsonAtomic(lastGoodSettingsPath(SETTINGS_PATH), text) } catch {}
   harnessSync?.()
+  syncProxy()
 }
 
 // Electron's login-item registration is OS-level (registry key / plist /
@@ -825,7 +849,8 @@ async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean
   return [...roots.filter(r => resolve(r.dir) === main), ...roots.filter(r => resolve(r.dir) !== main)]
 }
 
-const runningProcesses = new Map<string, { proc: ChildProcess; port: number; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
+// `port` is the Template's; `enginePort` is where the engine listens, another one behind the reverse proxy.
+const runningProcesses = new Map<string, { proc: ChildProcess; port: number; enginePort: number; proxied: boolean; byQueue: boolean; restore?: Promise<void>; measured?: Promise<void>; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
 let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
@@ -2324,22 +2349,21 @@ function probeHealth(port: number): Promise<boolean> {
 // forever.
 function restoreCheckpointWhenReady(opts: {
   templateId: string; port: number; modelPath: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints
-}): void {
+}): Promise<void> {
   const startedAt = Date.now()
   const timeoutMs = 10 * 60 * 1000
   const proc = runningProcesses.get(opts.templateId)?.proc
   const stillCurrent = () => !!proc && runningProcesses.get(opts.templateId)?.proc === proc
-  const poll = async () => {
-    if (!stillCurrent() || Date.now() - startedAt > timeoutMs) return
-    // A card engine is ready when the launch's own readiness check says so.
-    if (opts.spec ? serverReadyFlags.get(opts.templateId) === true : await probeHealth(opts.port)) {
-      if (!stillCurrent()) return
-      await restoreSlotCheckpoint(opts)
-      return
+  return (async () => {
+    while (stillCurrent() && Date.now() - startedAt <= timeoutMs) {
+      // A card engine is ready when the launch's own readiness check says so.
+      if (opts.spec ? serverReadyFlags.get(opts.templateId) === true : await probeHealth(opts.port)) {
+        if (stillCurrent()) await restoreSlotCheckpoint(opts)
+        return
+      }
+      await new Promise(r => setTimeout(r, 500))
     }
-    setTimeout(poll, 500)
-  }
-  poll()
+  })()
 }
 
 // Delete every index entry (any mode) whose model file is no longer on
@@ -2845,6 +2869,8 @@ function noteRunningEngines(): void {
 }
 
 export async function cleanupAllProcesses(): Promise<void> {
+  proxyStarted = false
+  reverseProxy?.close()
   if (runningProcesses.size === 0) return
   const entries = Array.from(runningProcesses.entries())
   runningProcesses.clear()
@@ -2894,7 +2920,7 @@ function broadcastEngineCards(): void {
 }
 
 // Set by registerIpcHandlers: the chat of a running engine for the web UI (see webui/index.ts).
-export let openRemoteChat: ((port: number, access: Pick<ChatUiRequest, 'authorize' | 'tls'>) => Promise<{ port: number; path: string } | null>) | null = null
+export let openRemoteChat: ((port: number, access: Pick<ChatUiRequest, 'authorize' | 'tls'>, name?: string) => Promise<{ port: number; path: string } | null>) | null = null
 
 export function registerIpcHandlers(): void {
   initEngineCards(
@@ -3900,6 +3926,7 @@ export function registerIpcHandlers(): void {
       }
     }
     writeFileSyncAtomic(fp, JSON.stringify(fromThisMachine(finalTemplate, oldRaw), null, 2))
+    syncProxy()
     // Broadcast so any window whose Template list didn't originate this
     // write (in particular: MCP/skill-triggered template-create/-duplicate/
     // -edit, which write straight to disk with no renderer round-trip)
@@ -3946,6 +3973,7 @@ export function registerIpcHandlers(): void {
     if (existsSync(fp)) {
       try { gone = JSON.parse(readFileSync(fp, 'utf-8')) } catch { gone = null }
       unlinkSync(fp)
+      syncProxy()
     }
     if (gone && (gone.engine === 'strata' || gone.engineValues?.strata)) void removeStrataScriptsOf(gone)
     void sweepAfterPinChange()
@@ -3998,6 +4026,7 @@ export function registerIpcHandlers(): void {
       data.args = migrateCtxSizeDftArgs(migrateLoadModeArgs(data.args).args).args
     }
     writeFileSyncAtomic(join(TEMPLATES_DIR, `${id}.json`), JSON.stringify(data, null, 2))
+    syncProxy()
     return data
   })
   ipcMain.handle('export-template', async (_e, template: Record<string, unknown>) => {
@@ -4116,7 +4145,24 @@ export function registerIpcHandlers(): void {
     return { ctx, overrideArgs: overrideArgsFor(card, fieldValues, globals, ctx) }
   }
 
-  async function runModelImpl(opts: { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown> }) {
+  type RunOptions = { id: string; name: string; backendPath: string; exe: string; args: string[]; openBrowser: boolean; port: number; ignoreBaseUrlOverride?: boolean; skipCheckpoint?: boolean; checkpointMode?: CheckpointMode; engine?: EngineId; modelPath?: string; cardArgs?: Record<string, unknown>; byQueue?: boolean }
+
+  // One start at a time per port: two could both find it free.
+  const portStarts = new Map<number, Promise<void>>()
+  async function runModelImpl(opts: RunOptions) {
+    const port = (opts.ignoreBaseUrlOverride ? null : await getOverridePort()) ?? (opts.port || 8080)
+    while (portStarts.has(port)) await portStarts.get(port)
+    let finished!: () => void
+    portStarts.set(port, new Promise<void>(r => { finished = r }))
+    try { return await launchModel(opts) }
+    finally {
+      portStarts.delete(port)
+      finished()
+      syncProxy()
+    }
+  }
+
+  async function launchModel(opts: RunOptions) {
     const engineId = engineOf(opts.engine)
     const isStrata = engineId === 'strata'
     const isLlama = engineId === 'llama.cpp'
@@ -4135,9 +4181,31 @@ export function registerIpcHandlers(): void {
     if (overridePort !== null) {
       port = overridePort
     }
-    let available = await isPortAvailable(port)
-    let finalPort = port
+    const finalPort = port
     let finalArgs = [...opts.args]
+    const inUse = { success: false, error: `Port ${port} is already in use. Stop the other model or change the port.` }
+    // An engine serving TLS listens on the port itself.
+    const tls = [...opts.args, ...customArgsLaunchTokens(opts.cardArgs?.[CUSTOM_ARGS_KEY])].some(a => a.startsWith('--ssl-')) || !!opts.cardArgs?.['--ssl-cert-file']
+    const proxied = !tls && !!reverseProxy && (await loadSettings()).reverseProxy !== false
+    // Behind the proxy each engine has a port of its own, so the queue may load several on one. A start by
+    // hand keeps one model to a port: the queue's make way for it, another started by hand does not.
+    if (!opts.byQueue) {
+      if ([...runningProcesses.values()].some(r => r.port === port && !r.byQueue)) return inUse
+      await reverseProxy?.queue.vacate(port)
+    }
+    if (!proxied && runningOnPort(port)) return inUse
+    let enginePort = port
+    if (proxied) {
+      const hosts = (await proxyTemplates()).filter(t => t.port === port).map(t => t.host)
+      if (await reverseProxy!.claim(port, hosts.find(h => h !== '127.0.0.1') ?? '127.0.0.1')) return inUse
+      let preferred = gatewayPortFor(port, 10000)
+      while ([...runningProcesses.values()].some(r => r.enginePort === preferred)) preferred++
+      enginePort = await freePort(preferred, '127.0.0.1')
+    } else {
+      await reverseProxy?.release(port)
+      // A busy port means another process holds it; it is not moved to another one.
+      if (!(await isPortAvailable(port))) return inUse
+    }
     // ALWAYS update the --port argument in finalArgs to match the resolved
     // port (which may be the override port), regardless of whether that
     // port needed conflict resolution below — otherwise the server can
@@ -4145,26 +4213,16 @@ export function registerIpcHandlers(): void {
     if (!card) {
       const portIdx = finalArgs.indexOf('--port')
       if (portIdx !== -1 && portIdx + 1 < finalArgs.length) {
-        finalArgs[portIdx + 1] = String(finalPort)
+        finalArgs[portIdx + 1] = String(enginePort)
       } else {
         const shortPortIdx = finalArgs.indexOf('-p')
         if (shortPortIdx !== -1 && shortPortIdx + 1 < finalArgs.length) {
-          finalArgs[shortPortIdx + 1] = String(finalPort)
+          finalArgs[shortPortIdx + 1] = String(enginePort)
         } else {
-          finalArgs.push('--port', String(finalPort))
+          finalArgs.push('--port', String(enginePort))
         }
       }
     }
-    if (!available) {
-      // No more "run on a different port?" dialog or temp-port
-      // reassignment — that "parallel processes" behavior was confusing. Just
-      // return a clean error so the renderer alerts the user. The Stop button
-      // already disables Start while the previous server is closing, so a busy
-      // port here means another process (or another running model) genuinely
-      // holds it.
-      return { success: false, error: `Port ${port} is already in use. Stop the other model or change the port.` }
-    }
-
     // Ensure --ctx-size is passed so the server uses the model's
     // real context (not the 4096 default). The renderer (ModelCard) is now the
     // source of truth for the EFFECTIVE context — it computes it from the
@@ -4221,12 +4279,13 @@ export function registerIpcHandlers(): void {
       if (!cardArgs) {
         try { cardArgs = forThisMachine(JSON.parse(readFileSync(join(TEMPLATES_DIR, `${opts.id}.json`), 'utf-8'))).args } catch { /* no saved Template */ }
       }
-      const host = ovr?.enabled && ovr.serveOnLocalNetwork ? '0.0.0.0' : undefined
+      // Behind the reverse proxy only the proxy is reached from outside.
+      const host = proxied ? '127.0.0.1' : ovr?.enabled && ovr.serveOnLocalNetwork ? '0.0.0.0' : undefined
       const apiKey = ovr?.enabled && ovr.apiKeyEnabled && ovr.apiKey ? ovr.apiKey : undefined
-      const launchCtx = await buildLaunchCardContext(card, { modelPath: opts.modelPath ?? '', name: opts.name, port: finalPort, args: cardArgs ?? {}, host, apiKey, settings: cs })
+      const launchCtx = await buildLaunchCardContext(card, { modelPath: opts.modelPath ?? '', name: opts.name, port: enginePort, args: cardArgs ?? {}, host, apiKey, settings: cs })
       const input = {
         modelPath: opts.modelPath ?? '',
-        port: finalPort,
+        port: enginePort,
         host,
         apiKey,
         engineDir: opts.backendPath,
@@ -4254,7 +4313,7 @@ export function registerIpcHandlers(): void {
     if (!opts.ignoreBaseUrlOverride && !card) {
       const s2 = await loadSettings()
       const ovr = s2.baseUrlOverride
-      if (ovr?.enabled && ovr.serveOnLocalNetwork) {
+      if (ovr?.enabled && ovr.serveOnLocalNetwork && !proxied) {
         const hostIdx = finalArgs.indexOf('--host')
         if (hostIdx !== -1 && hostIdx + 1 < finalArgs.length) {
           finalArgs[hostIdx + 1] = '0.0.0.0'
@@ -4277,6 +4336,12 @@ export function registerIpcHandlers(): void {
       }
     }
 
+    if (proxied && !card) {
+      const at = finalArgs.indexOf('--host')
+      if (at !== -1 && at + 1 < finalArgs.length) finalArgs[at + 1] = '127.0.0.1'
+      else finalArgs.push('--host', '127.0.0.1')
+    }
+
     const exePath = join(opts.backendPath, opts.exe)
     // Safety: exe must live inside BACKEND_DIR or an external backend folder.
     const s = await loadSettings()
@@ -4288,8 +4353,9 @@ export function registerIpcHandlers(): void {
       // the user can see exactly what is being passed to llama.cpp.
       serverReadyFlags.delete(opts.id)
       modelLoadingFlags.delete(opts.id)
+      const behind = proxied ? ` (reverse proxy, engine on ${enginePort})` : ''
       if (!isLlama) {
-        emitAppLog(opts.id, opts.name, `Launching "${opts.name}" - engine=${engineDef(engineId).label} - port=${finalPort}${overridePort !== null ? ' (override)' : ''}`)
+        emitAppLog(opts.id, opts.name, `Launching "${opts.name}" - engine=${engineDef(engineId).label} - port=${finalPort}${overridePort !== null ? ' (override)' : ''}${behind}`)
       } else {
         const ctxArgIdx = finalArgs.indexOf('--ctx-size')
         const ctxArgShortIdx = finalArgs.indexOf('-c')
@@ -4307,7 +4373,7 @@ export function registerIpcHandlers(): void {
         const parts = [
           `Launching "${opts.name}"`,
           `backend=${opts.exe}`,
-          `port=${finalPort}${overrideActive ? ' (override)' : ''}`,
+          `port=${finalPort}${overrideActive ? ' (override)' : ''}${behind}`,
           `ctx-size=${ctxValStr}`,
           `gpu-layers=${nglVal}`
         ]
@@ -4500,7 +4566,7 @@ export function registerIpcHandlers(): void {
       runningProcesses.set(opts.id, {
         contextSize: Number(extractArgValue(finalArgs, isStrata ? '--context' : card?.params?.blocks?.find(b => b.kind === 'context')?.arg ?? '--ctx-size')) || 0,
         vision: metadataCache[opts.modelPath ?? '']?.hasVision === true || finalArgs.includes('--mmproj'),
-        proc, port: finalPort,
+        proc, port: finalPort, enginePort, proxied, byQueue: !!opts.byQueue,
         modelPath: (!isLlama ? opts.modelPath : extractArgValue(finalArgs, '--model', '-m')) || undefined,
         templateName: opts.name,
         checkpointsActive: kvCheckpointsEnabled,
@@ -4513,7 +4579,19 @@ export function registerIpcHandlers(): void {
       noteRunningEngines()
       const startedRunning = Date.now()
       // Begin polling this instance's /metrics endpoint.
-      startTracking(opts.id, finalPort, opts.name, engineId, serverApiKey, describeRun(engineId, opts.backendPath))
+      // What the load takes of the memory, for the queue to fit others beside it.
+      if (proxied && modelMemory) {
+        const measure = await modelMemory.loading(opts.id)
+        const run = runningProcesses.get(opts.id)
+        // Part of becoming ready, so the next load cannot start before the reading is taken.
+        if (run) run.measured = (async () => {
+          while (runningProcesses.get(opts.id)?.proc === proc) {
+            if (serverReadyFlags.get(opts.id)) return measure()
+            await new Promise(r => setTimeout(r, 250))
+          }
+        })().catch(() => {})
+      }
+      startTracking(opts.id, enginePort, opts.name, engineId, serverApiKey, describeRun(engineId, opts.backendPath), proxied)
       const readyHttp = card ? card.launch.ready?.http ?? (card.launch.ready?.log ? null : DEFAULT_READY.http) : isLlama ? '/health' : null
       if (readyHttp) {
         // Any answer below 500 means the server is listening; engines that
@@ -4521,7 +4599,7 @@ export function registerIpcHandlers(): void {
         const startedAt = Date.now()
         const probe = setInterval(() => {
           if (runningProcesses.get(opts.id)?.proc !== proc || serverReadyFlags.get(opts.id) || Date.now() - startedAt > 60 * 60 * 1000) { clearInterval(probe); return }
-          const req = http.get({ host: '127.0.0.1', port: finalPort, path: readyHttp, timeout: 2000 }, res => {
+          const req = http.get({ host: '127.0.0.1', port: enginePort, path: readyHttp, timeout: 2000 }, res => {
             res.resume()
             const status = res.statusCode ?? 500
             if ((isLlama ? status === 200 : status < 500) && !serverReadyFlags.get(opts.id)) {
@@ -4541,8 +4619,8 @@ export function registerIpcHandlers(): void {
         const ctxRaw = card ? null : extractArgValue(finalArgs, '--ctx-size', '-c')
         const ctxSize = ctxRaw !== null ? (parseInt(ctxRaw, 10) || 0) : 0
         if (modelPathForCheckpoint) {
-          restoreCheckpointWhenReady({
-            templateId: opts.id, port: finalPort, modelPath: modelPathForCheckpoint,
+          runningProcesses.get(opts.id)!.restore = restoreCheckpointWhenReady({
+            templateId: opts.id, port: enginePort, modelPath: modelPathForCheckpoint,
             templateName: opts.name, ctxSize, enabled: kvCheckpointsEnabled,
             apiKey: extractArgValue(finalArgs, '--api-key') || undefined,
             spec: card?.checkpoints
@@ -4564,9 +4642,12 @@ export function registerIpcHandlers(): void {
         const current = runningProcesses.get(opts.id)
         if (current && current.proc !== proc) return
         runningProcesses.delete(opts.id)
-        closeGateways({ enginePort: current?.port ?? finalPort })
+        closeModelGateways(current?.port ?? finalPort, enginePort, runningOnPort(finalPort) === undefined)
         noteRunningEngines()
         stopTracking(opts.id)
+        modelMemory?.stopped(opts.id)
+        reverseProxy?.queue.changed()
+        syncProxy()
         const wasReady = serverReadyFlags.get(opts.id)
         // Stop removes the entry before the process ends, so one still here ended on its own. A
         // server that never loaded is retried only when it was killed, as a bad setting never loads.
@@ -4652,13 +4733,13 @@ export function registerIpcHandlers(): void {
     return null
   }
 
-  async function resolveChatUrl(port: number): Promise<string> {
+  async function resolveChatUrl(port: number, name?: string): Promise<string> {
     // A detached tab passes back the port it already shows.
     if (isGatewayPort(port)) return `http://127.0.0.1:${port}`
     // If override is enabled, ALWAYS use the override port, ignoring
     // the card's original port completely.
     const enginePort = (await getOverridePort()) ?? port
-    return chatUrlFor(enginePort)
+    return chatUrlFor(enginePort, name)
   }
 
   const runningOnPort = (port: number) => [...runningProcesses.entries()].find(([, r]) => r.port === port)
@@ -4674,17 +4755,34 @@ export function registerIpcHandlers(): void {
   // Which page shows a running engine's chat: llama.cpp serves its own UI. Another engine is shown through
   // llama.cpp's UI, unless the Template asks for the engine's own page (its card's chatPath) or no llama.cpp build
   // can provide the UI. Null when nothing XLM Studio started listens on the port.
-  async function chatPlan(port: number) {
-    const found = runningOnPort(port)
-    const engine = found?.[1].engine
-    if (!found || !engine) return null
+  // The chat windows onto one engine's port, and onto the Template's port when nothing is left to answer there.
+  function closeModelGateways(port: number, enginePort: number, answeredPort: boolean): void {
+    closeGateways({ enginePort })
+    if (answeredPort || !runningOnPort(port)) closeGateways({ enginePort: port })
+  }
+
+  async function chatPlan(port: number, name?: string) {
+    const first = runningOnPort(port)
+    const found = [...runningProcesses.entries()].find(([, r]) => r.port === port && r.templateName === name) ?? first
+    if (!found) return null
     const [id, run] = found
+    // A llama.cpp entry records no engine.
+    const engine = run.engine ?? 'llama.cpp'
     const own = engine === 'llama.cpp' ? '/' : (engineCardOf(engine) ?? nativeCardOf(engine))?.chatPath
     const ownPath = !own || own === '/' ? '' : own
     const template = listTemplatesImpl().find(t => t.id === id)
     const info = () => ({ alias: template?.name ?? '', contextSize: run.contextSize ?? 0, vision: !!run.vision })
     const useOwn = engine === 'llama.cpp' || (!!own && template?.args?.[ENGINE_CHAT_UI_KEY] === true)
-    return { id, name: template?.name ?? id, own, ownPath, info, useOwn }
+    // Chat requests count as the port's work, so a switch waits for them like for any other.
+    const track: TrackRequest = request => {
+      const release = reverseProxy!.queue.hold(id)
+      const tracked = trackRequest(id)(request)
+      return { progress: tracked.progress, done: result => { release(); tracked.done(result) } }
+    }
+    const behind = run.proxied ? { targetPort: run.enginePort, track } : {}
+    // Not the model the Template's port answers with, so its chat goes to its engine's port.
+    const beside = found[0] !== first![0]
+    return { id, name: template?.name ?? id, own, ownPath, info, useOwn, behind, beside, gatewayId: beside ? run.enginePort : port }
   }
 
   // llama.cpp builds that may serve the UI, newest choice first.
@@ -4698,13 +4796,17 @@ export function registerIpcHandlers(): void {
       : 'This engine has no web page. Install a llama.cpp build to chat with it in its UI.')
   }
 
-  async function chatUrlFor(port: number): Promise<string> {
+  async function chatUrlFor(port: number, name?: string): Promise<string> {
     const direct = `http://127.0.0.1:${port}`
-    const plan = await chatPlan(port)
+    const plan = await chatPlan(port, name)
     if (!plan) return direct
+    if (plan.useOwn && plan.beside) {
+      const own = await openGateway({ scope: 'local', enginePort: plan.gatewayId, ...plan.behind, host: '127.0.0.1', llama: null, info: plan.info })
+      return `http://127.0.0.1:${own}${plan.ownPath}`
+    }
     if (plan.useOwn) return direct + plan.ownPath
     for (const llama of await uiBuilds()) {
-      const gatewayPort = await openGateway({ scope: 'local', enginePort: port, host: '127.0.0.1', llama, info: plan.info }).catch(() => null)
+      const gatewayPort = await openGateway({ scope: 'local', enginePort: plan.gatewayId, ...plan.behind, host: '127.0.0.1', llama, info: plan.info }).catch(() => null)
       if (gatewayPort !== null) return `http://127.0.0.1:${gatewayPort}`
     }
     noUiNotice(plan.id, plan.name, plan.own)
@@ -4712,12 +4814,11 @@ export function registerIpcHandlers(): void {
   }
 
   // The same choice for a device signed in to the web UI, which cannot reach the engine itself.
-  openRemoteChat = async (port, access) => {
-    const enginePort = (await getOverridePort()) ?? port
-    const plan = await chatPlan(enginePort)
+  openRemoteChat = async (port, access, name) => {
+    const plan = await chatPlan((await getOverridePort()) ?? port, name)
     if (!plan) return null
     const open = (llama: ChatUiRequest['llama']) =>
-      openGateway({ scope: 'remote', enginePort, host: '0.0.0.0', llama, info: plan.info, ...access }).catch(() => null)
+      openGateway({ scope: 'remote', enginePort: plan.gatewayId, ...plan.behind, host: '0.0.0.0', llama, info: plan.info, ...access }).catch(() => null)
     if (!plan.useOwn) {
       for (const llama of await uiBuilds()) {
         const gatewayPort = await open(llama)
@@ -4732,7 +4833,7 @@ export function registerIpcHandlers(): void {
   function openChatWindow(port: number, name?: string, ctxSize?: number) {
     const templateName = name || `Port ${port}`
     const ctxParam = ctxSize ? `&ctx=${ctxSize}` : ''
-    resolveChatUrl(port).then(chatUrl => {
+    resolveChatUrl(port, name).then(chatUrl => {
     if (sharedChatWindow && !sharedChatWindow.isDestroyed()) {
       if (sharedChatWindow.isMinimized()) sharedChatWindow.restore()
       sharedChatWindow.show()
@@ -4877,7 +4978,9 @@ export function registerIpcHandlers(): void {
   async function wantsRestart(id: string): Promise<Record<string, any> | null> {
     const s = await loadSettings()
     if (!s.keepOpen || !s.autostartMainTemplates || runningProcesses.has(id)) return null
-    return listTemplatesImpl().find(t => t.id === id && t.mainForPort === true) ?? null
+    const t = listTemplatesImpl().find(t => t.id === id && t.mainForPort === true)
+    // Another Template may have been switched in on its port since.
+    return t && !reverseProxy?.queue.waiting && !runningOnPort(effectiveTemplatePort(t, s.baseUrlOverride)) ? t : null
   }
   async function scheduleRestart(id: string): Promise<void> {
     const t = await wantsRestart(id)
@@ -4890,7 +4993,7 @@ export function registerIpcHandlers(): void {
       const now = await wantsRestart(id)
       if (!now) return
       try {
-        const res = await toolTemplateAction({ template: now.id, action: 'start' }) as { success?: boolean; error?: string }
+        const res = await toolTemplateAction({ template: now.id, action: 'start' }, { internal: true }) as { success?: boolean; error?: string }
         if (res.success === false) emitAppLog(id, now.name, `Keep open: the start failed: ${res.error}`)
       }
       catch (err) { emitAppLog(id, now.name, `Keep open: the start failed: ${(err as Error).message}`) }
@@ -4903,9 +5006,11 @@ export function registerIpcHandlers(): void {
     cancelRestart(id)
     const entry = runningProcesses.get(id)
     if (!entry) return { success: true, alreadyStopped: true }
-    const { proc, port } = entry
+    const { proc, port, enginePort } = entry
+    const answeredPort = runningOnPort(port)?.[0] === id
+    modelMemory?.stopped(id)
     runningProcesses.delete(id)  // remove immediately so a concurrent Start doesn't see "Already running"
-    closeGateways({ enginePort: port })
+    closeModelGateways(port, enginePort, answeredPort)
     noteRunningEngines()
     serverReadyFlags.delete(id)
     modelLoadingFlags.delete(id)
@@ -4920,7 +5025,7 @@ export function registerIpcHandlers(): void {
     // (benchmark's internal stop/restart cycle, see toolBenchmark).
     if (!opts?.skipCheckpoint && entry.modelPath) {
       await saveSlotCheckpoint({
-        port, modelPath: entry.modelPath, templateId: id, templateName: entry.templateName || id,
+        port: enginePort, modelPath: entry.modelPath, templateId: id, templateName: entry.templateName || id,
         enabled: !!entry.checkpointsActive, apiKey: entry.apiKey, spec: entry.checkpoints
       })
     }
@@ -4930,15 +5035,169 @@ export function registerIpcHandlers(): void {
     await killProcessTree(proc, stopGrace(entry.engine, 20000))
     // Now poll the port until the OS releases the listening socket. This is the
     // critical step: without it, a rapid restart reports "port already in use".
-    await waitForPortFree(port, 8000, 100)
+    await waitForPortFree(enginePort, 8000, 100)
+    reverseProxy?.queue.changed()
+    syncProxy()
     return { success: true }
   }
-  ipcMain.handle('stop-model', async (_e, id: string, opts?: { skipCheckpoint?: boolean }) => stopModelImpl(id, opts))
+  ipcMain.handle('stop-model', async (_e, id: string, opts?: { skipCheckpoint?: boolean }) => {
+    reverseProxy?.forget(id)
+    return stopModelImpl(id, opts)
+  })
   // A snapshot of the live processes, for a window that missed the model-started
   // broadcasts: autostart at launch, like an MCP-triggered start, can fire while
   // the renderer is still loading or before its window exists at all.
   ipcMain.handle('get-running-templates', () =>
     Array.from(runningProcesses.entries()).map(([id, r]) => ({ id, pid: r.proc.pid, port: r.port, ready: serverReadyFlags.get(id) === true })))
+
+  // ----- Reverse proxy -----
+  // The Templates it can start. One serving TLS is left out, as its engine listens on the port itself.
+  async function proxyTemplates(): Promise<ProxyTemplate[]> {
+    const override = (await loadSettings()).baseUrlOverride
+    return listTemplatesImpl().flatMap(t => {
+      const args: Record<string, unknown> = t.args || {}
+      const custom = customArgsLaunchTokens(args[CUSTOM_ARGS_KEY])
+      if (!t.modelPath || args['--ssl-cert-file'] || custom.some(a => a.startsWith('--ssl-'))) return []
+      const value = (flag: string): string => {
+        const at = custom.indexOf(flag)
+        return String((at >= 0 ? custom[at + 1] : args[flag]) ?? '')
+      }
+      const follows = !!override?.enabled && args['__ignoreBaseUrlOverride'] !== true
+      const own = value('--host')
+      const host = follows && override!.serveOnLocalNetwork ? '0.0.0.0'
+        : own && !/^(localhost|::1|127\.)/.test(own) ? own : '127.0.0.1'
+      let keys = follows && override!.apiKeyEnabled && override!.apiKey ? override!.apiKey : value('--api-key')
+      try { if (!keys && value('--api-key-file')) keys = readFileSync(value('--api-key-file'), 'utf-8').replace(/\r?\n/g, ',') } catch { /* the engine reports it */ }
+      return [{
+        id: t.id, name: t.name, modelId: templateModelId(t as any) || t.name, modelPath: t.modelPath, main: t.mainForPort === true,
+        port: effectiveTemplatePort(t, override), lan: host !== '127.0.0.1', host, keys: keys.split(',').map(k => k.trim()).filter(Boolean)
+      }]
+    })
+  }
+
+  async function engineReady(id: string): Promise<void> {
+    const proc = runningProcesses.get(id)?.proc
+    const deadline = Date.now() + 60 * 60 * 1000
+    for (;;) {
+      const run = runningProcesses.get(id)
+      if (!run || run.proc !== proc) throw new Error('The model stopped before it was ready. The Logs tab has the reason.')
+      // The saved KV cache goes back in before the first request.
+      if (serverReadyFlags.get(id)) {
+        await run.measured
+        return run.restore
+      }
+      if (Date.now() > deadline) throw new Error('The model did not become ready in time')
+      await new Promise(r => setTimeout(r, 250))
+    }
+  }
+
+  // What a Template's model takes to load, as far as its files say.
+  async function memoryModel(id: string): Promise<MemoryModel | null> {
+    const t = listTemplatesImpl().find(t => t.id === id)
+    if (!t?.modelPath) return null
+    const args: Record<string, unknown> = t.args || {}
+    const files = [t.modelPath, args['--mmproj'], args['--spec-draft-model'], args['--model-draft']].filter((f): f is string => typeof f === 'string' && !!f)
+    let weightsBytes = 0
+    for (const f of files) weightsBytes += (await ggufSetSize(f)).bytes
+    const metadata = /\.gguf$/i.test(t.modelPath) ? await getGgufMetadataImpl(t.modelPath).catch(() => null) : null
+    const layers = args['--gpu-layers'] ?? args['--n-gpu-layers']
+    const unrelated = ['--port', '--host', '--api-key', '__checkpointMode']
+    return {
+      signature: JSON.stringify([t.modelPath, t.backendKey, t.backendVersion, t.backendType, Object.entries(args).filter(([k]) => !unrelated.includes(k)).sort()]),
+      weightsBytes,
+      contextSize: Number(args['--ctx-size']) || Math.min(metadata?.contextLength ?? 8192, 65536),
+      cpuOnly: (layers !== undefined && String(layers) === '0') || args['--device'] === 'none' || t.backendType === 'cpu',
+      estimable: engineOf(t) !== 'strata',
+      metadata
+    }
+  }
+
+  modelMemory = createModelMemory({
+    storePath: join(DATA_ROOT, 'memory-use.json'),
+    describe: memoryModel,
+    machine: async () => {
+      const [gpu, ram] = await Promise.all([getVramInfoImpl(), getSystemRamImpl()])
+      const separate = gpu.totalVRAMMB > 0 && gpu.gpuType !== 'integrated'
+      return {
+        vram: separate ? { freeMB: gpu.freeVRAMMB, totalMB: gpu.totalVRAMMB } : null,
+        ram: { freeMB: ram.freeRAMMB, totalMB: ram.totalRAMMB }
+      }
+    }
+  })
+
+  reverseProxy = createReverseProxy({
+    enabled: async () => (await loadSettings()).reverseProxy !== false,
+    templates: proxyTemplates,
+    running: () => [...runningProcesses.entries()].map(([id, r]) => ({
+      id, name: r.templateName ?? id, port: r.port, enginePort: r.enginePort, proxied: r.proxied, byQueue: r.byQueue, ready: serverReadyFlags.get(id) === true
+    })),
+    starting: port => portStarts.get(port),
+    start: async id => {
+      const res = await toolTemplateAction({ template: id, action: 'start' }, { internal: true, wait: false, byQueue: true }) as { success?: boolean; error?: string }
+      return { success: res.success !== false, error: res.error }
+    },
+    stop: id => stopModelImpl(id),
+    ready: engineReady,
+    fits: id => modelMemory!.fits(id),
+    uses: (id, tier) => modelMemory!.uses(id, tier),
+    soleRun: async () => !!(await loadSettings()).soleRun,
+    describe: id => {
+      const t = listTemplatesImpl().find(t => t.id === id)
+      if (!t) return null
+      let override: BaseUrlOverride | undefined
+      try { override = JSON.parse(readFileSync(SETTINGS_PATH, 'utf-8')).baseUrlOverride } catch { override = DEFAULT_SETTINGS.baseUrlOverride }
+      return { name: t.name, port: runningProcesses.get(id)?.port ?? effectiveTemplatePort(t, override) }
+    },
+    track: trackRequest,
+    log: (templateId, message, warn) => {
+      emitAppLog(templateId ?? 'reverse-proxy', (templateId && getLiveTemplateName(templateId)) || 'Reverse proxy', message)
+      if (warn) BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.webContents.send('proxy-notice', { message }) })
+    }
+  })
+  const reverseProxyStatus = async () => {
+    const s = await loadSettings()
+    return { enabled: s.reverseProxy !== false, soleRun: !!s.soleRun, ...reverseProxy!.status(), queue: reverseProxy!.queue.status() }
+  }
+  async function setSoleRun(enabled: boolean, keep?: string | null): Promise<void> {
+    const s = await loadSettings()
+    s.soleRun = enabled
+    await saveSettings(s)
+    if (enabled) void reverseProxy!.queue.trim(keep)
+    else reverseProxy!.queue.changed()
+  }
+  ipcMain.handle('get-reverse-proxy', () => reverseProxyStatus())
+  ipcMain.handle('set-reverse-proxy', async (_e, enabled: boolean) => {
+    const s = await loadSettings()
+    s.reverseProxy = !!enabled
+    if (!enabled) reverseProxy!.queue.releaseWait({ restore: false })
+    await saveSettings(s)
+    await reverseProxy!.sync()
+    return reverseProxyStatus()
+  })
+  ipcMain.handle('set-sole-run', async (_e, enabled: boolean) => {
+    await setSoleRun(!!enabled)
+    return reverseProxyStatus()
+  })
+  ipcMain.handle('release-queue-wait', async () => {
+    reverseProxy!.queue.releaseWait()
+    return reverseProxyStatus()
+  })
+  // The models an agent has stopped on each port and not yet replaced.
+  const agentStopped = new Map<number, Set<string>>()
+  async function agentAction(id: string, action: 'start' | 'stop'): Promise<void> {
+    const t = listTemplatesImpl().find(t => t.id === id)
+    // During a wait the job starts and stops models for itself; no name should follow them.
+    if (!t || reverseProxy?.queue.waiting) return
+    const port = effectiveTemplatePort(t, (await loadSettings()).baseUrlOverride)
+    const stopped = agentStopped.get(port) ?? new Set<string>()
+    if (action === 'stop') {
+      if (runningProcesses.has(id)) agentStopped.set(port, stopped.add(id))
+    } else if (stopped.size > 0) {
+      agentStopped.delete(port)
+      stopped.delete(id)
+      if (stopped.size > 0) reverseProxy?.handover(port, [...stopped], id)
+    }
+  }
 
   // ----- Backends: tracker (global check for updates across all tracked repos) -----
   let cancelBackendDl: (() => void) | null = null
@@ -5294,7 +5553,7 @@ export function registerIpcHandlers(): void {
   const sendAll = (channel: string, payload: unknown) => BrowserWindow.getAllWindows().forEach(w => { if (!w.isDestroyed()) w.webContents.send(channel, payload) })
   async function runCardInstall(
     key: string, name: string, card: EngineCard,
-    where: { folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string }; rootDir?: string } = {}
+    where: { folder?: string; source?: { repo: string; branch?: string }; pull?: boolean; instance?: { dest: string; copyFrom?: string }; rootDir?: string; installTools?: boolean } = {}
   ): Promise<{ success: boolean; path?: string; error?: string }> {
     if (cardInstalls.has(key)) return { success: false, error: 'Already running' }
     if (!cardSupportsPlatform(card, process.platform)) return { success: false, error: cardUnsupportedMessage(card) }
@@ -5305,10 +5564,28 @@ export function registerIpcHandlers(): void {
     const log = (line: string, app?: boolean) => sendServerLog({ id: buildLogId(key, 'install'), name: `Install: ${name}`, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     try {
       const enginesFolder = where.rootDir ?? await resolveMainBackendFolder()
+      const { installTools = false, ...installWhere } = where
+      const ctx = await toolsContext()
+      const toolchain = await detectToolchain()
+      const missingTools = (card.install?.tools ?? []).filter(t => !toolPresent(toolchain, t, ctx))
+      if (missingTools.length > 0) {
+        const labels = missingTools.map(t => TOOL_LABELS[t]).join(', ')
+        if (!installTools) {
+          const error = `${card.label} needs ${labels}. Install the missing build dependencies and try again.`
+          log(error, true)
+          return { success: false, error }
+        }
+        log(`Installing missing build dependencies: ${labels}`, true)
+        const res = await installBuildTools(missingTools, 'install', { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, ctx)
+        if (!res.ok) {
+          const error = res.error ?? 'Installing the build dependencies failed.'
+          log(error, true)
+          return { success: false, error }
+        }
+      }
       // An engine built with an SDK is built with it on the PATH, whether or not the PATH of the app has it.
       let sdk: ReturnType<typeof cardSdk> | null = null
       if (card.engine.sdk) {
-        const ctx = await toolsContext()
         const prepared = await prepareCardSdk(card.engine.sdk, card.engine.sdkMin, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, {
           rocmGpuTarget: async () => (await detectedAmdGpus()).find(g => g.gfx)?.gfx ?? null,
           rocmChannel: ctx.rocmChannel,
@@ -5325,7 +5602,7 @@ export function registerIpcHandlers(): void {
         // next tool install or app start.
         if (sdk.root) void syncBuildToolsPath()
       }
-      const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...where, env: sdk?.buildEnv })
+      const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...installWhere, env: sdk?.buildEnv })
       if (!r.ok) log(r.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${r.error}`, true)
       if (r.ok) {
         // This build is the engine's newest clone; older clones it leaves behind in
@@ -5346,15 +5623,15 @@ export function registerIpcHandlers(): void {
     for (const r of runningProcesses.values()) if (r.engine === engine) return true
     return false
   }
-  async function runCardEntryInstall(t: TrackedBackend, pull = true, rootDir?: string): Promise<{ success: boolean; path?: string; error?: string }> {
+  async function runCardEntryInstall(t: TrackedBackend, pull = true, rootDir?: string, installTools = false): Promise<{ success: boolean; path?: string; error?: string }> {
     const card = engineCardOf(engineOf(t))
     if (!card) return { success: false, error: `The engine card "${engineOf(t)}" is not loaded.` }
-    return runCardInstall(t.id, t.name, card, { folder: t.folderName, source: { repo: t.repo, branch: t.branch }, pull, instance: await cardInstallInstance(t, card, rootDir), rootDir })
+    return runCardInstall(t.id, t.name, card, { folder: t.folderName, source: { repo: t.repo, branch: t.branch }, pull, instance: await cardInstallInstance(t, card, rootDir), rootDir, installTools })
   }
   ipcMain.handle('install-card-engine', async (_e, cardId: string) => {
     const card = engineCardOf(cardId)
     if (!card) return { success: false, error: `The engine card \"${cardId}\" is not loaded.` }
-    return runCardInstall(`card:${card.id}`, card.label, card)
+    return runCardInstall(`card:${card.id}`, card.label, card, { installTools: true })
   })
   ipcMain.handle('cancel-card-install', (_e, key: string) => { cardInstalls.get(key)?.abort(); return { success: true } })
 
@@ -6037,7 +6314,7 @@ export function registerIpcHandlers(): void {
         if (!res.ok || !(await gitAvailable())) return fail(res.error ?? 'git was installed but is not visible yet. Restart XLM Studio and try again.')
       }
       if (isCardGit(t)) {
-        const done = await runCardEntryInstall(t, true, rootDir)
+        const done = await runCardEntryInstall(t, true, rootDir, !!opts.withTools)
         changed()
         return done.success ? { success: true, message: [...notes, `${t.name} installed${done.path ? ` at ${done.path}` : ''}.`].join(' ') } : fail(done.error ?? 'Install failed.')
       }
@@ -6158,7 +6435,7 @@ export function registerIpcHandlers(): void {
     const s = await loadSettings()
     const t = s.trackedBackends.find(x => x.id === trackedId)
     if (!t || t.kind !== 'git') return { success: false, error: 'Not a git-installed engine' }
-    if (isCardGit(t)) return runCardEntryInstall(t)
+    if (isCardGit(t)) return runCardEntryInstall(t, true, undefined, true)
     const r = await createGitEngineInstance(t)
     BrowserWindow.getAllWindows().forEach(win => {
       if (!win.isDestroyed()) win.webContents.send('backends-changed', { deleted: [] })
@@ -8301,7 +8578,20 @@ export function registerIpcHandlers(): void {
     stopModel: stopModelImpl,
     isRunning: (templateId: string) => {
       const entry = runningProcesses.get(templateId)
-      return entry ? { running: true, port: entry.port } : { running: false }
+      return entry ? { running: true, port: entry.port, enginePort: entry.enginePort } : { running: false }
+    },
+    agentAction,
+    pauseQueue: () => reverseProxy?.queue.pause() ?? (() => {}),
+    clearQueueModels: async () => { await reverseProxy?.queue.vacate(null) },
+    queue: {
+      enabled: async () => (await loadSettings()).reverseProxy !== false,
+      status: async () => {
+        const s = await reverseProxyStatus()
+        return { ...s.queue, soleRun: s.soleRun, running: [...runningProcesses.values()].map(r => r.templateName) }
+      },
+      wait: (o: { minutes?: number; template?: string; soleRun?: boolean }) => reverseProxy!.queue.startWait(o),
+      release: (o: { restore?: boolean }) => reverseProxy!.queue.releaseWait(o),
+      soleRun: setSoleRun
     },
     getOverridePort,
     readCardGuide: async (example?: string) => readCardGuide(cardSkillSources(), await cardSkillMachine(), example),
@@ -8323,11 +8613,13 @@ export function registerIpcHandlers(): void {
       const s = await loadSettings()
       // Engines a killed app left behind still hold the memory and the ports.
       if (s.keepOpen) killLeftoverEngines()
+      proxyStarted = true
+      await reverseProxy!.sync()
       if (!s.autostartMainTemplates) return
       const mains = listTemplatesImpl().filter(t => t.mainForPort === true)
       for (const t of mains) {
         try {
-          await toolTemplateAction({ template: t.id, action: 'start' })
+          await toolTemplateAction({ template: t.id, action: 'start' }, { internal: true })
         } catch (err) {
           console.error(`[startup] Failed to autostart Main Template "${t.name}":`, err)
         }

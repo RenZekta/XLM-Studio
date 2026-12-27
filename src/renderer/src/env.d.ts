@@ -120,7 +120,7 @@ interface LlamaCppApi {
   refreshEngineCards: () => Promise<void>
   openEngineCardsFolder: () => Promise<string>
   openEngineFolder: (cardId: string) => Promise<string>
-  getSkillState: () => Promise<{ installed: boolean; dir: string }>
+  getSkillState: () => Promise<{ installed: boolean; dir: string; script: string }>
   checkForkCard: (cardId: string) => Promise<{ checked: number; missing: string[]; build?: string; error?: string }>
   onEngineCardsChanged: (cb: () => void) => void
 
@@ -179,6 +179,7 @@ interface LlamaCppApi {
   perfExportAllActive: () => Promise<{ success: boolean; path?: string; error?: string; canceled?: boolean }>
   perfImportSession: () => Promise<{ success: boolean; imported?: number; error?: string; canceled?: boolean }>
   onPerfDataPoint: (cb: (data: { templateId: string; type: 'gen' | 'prefill'; point: any }) => void) => void
+  onPerfRequest: (cb: (data: { templateId: string; sessionId: string; request: import('../../shared/requestMeter').PerfRequest }) => void) => void
   onPerfSessionStarted: (cb: (data: { templateId: string; sessionId: string; startedAt: number }) => void) => void
   onPerfSessionEnded: (cb: (data: { templateId: string; sessionId: string }) => void) => void
   onMetadataExtracting: (cb: (data: { modelPath: string; name: string; status: 'extracting' | 'done' | 'error' }) => void) => void
@@ -195,6 +196,11 @@ interface LlamaCppApi {
   // Base URL override
   getBaseUrlOverride: () => Promise<any>
   setBaseUrlOverride: (opts: any) => Promise<{ success: boolean }>
+  getReverseProxy: () => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  setReverseProxy: (enabled: boolean) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  setSoleRun: (enabled: boolean) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  releaseQueueWait: () => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  onProxyNotice: (cb: (data: { message: string }) => void) => void
   getLaunchSettings: () => Promise<{ launchOnStartup: boolean; autostartMainTemplates: boolean; keepOpen: boolean }>
   setKeepOpen: (enabled: boolean) => Promise<{ success: boolean }>
   getDataSync: () => Promise<import('../../shared/dataSync').DataSyncStatus>

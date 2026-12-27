@@ -26,6 +26,8 @@ const TOOL_LABELS: Record<McpToolId, string> = {
   'benchmark': 'benchmark — 3-prompt speed test and its history',
   'logs': 'logs — list and read the Logs view',
   'switch-template': 'switch-template — lifecycle-only start/stop chain',
+  'wait': 'wait - stall the reverse proxy queue',
+  'sole-run': 'sole-run - one model at a time',
   'engine': 'engine - install, remove or set the install mode of an engine (installs software, deletes files)',
   'folder': 'folder - add, remove or star the models and engines folders'
 }
@@ -33,7 +35,7 @@ const TOOL_LABELS: Record<McpToolId, string> = {
 export default function McpSettingsSection() {
   const [mcp, setMcp] = useState<McpSettings | null>(null)
   const [saving, setSaving] = useState(false)
-  const [skill, setSkill] = useState<{ installed: boolean; dir: string } | null>(null)
+  const [skill, setSkill] = useState<{ installed: boolean; dir: string; script: string } | null>(null)
   const [skillBusy, setSkillBusy] = useState(false)
   const [skillMsg, setSkillMsg] = useState<string | null>(null)
   useEffect(() => { window.api.getSkillState().then(setSkill).catch(() => setSkill(null)) }, [])
@@ -198,6 +200,9 @@ export default function McpSettingsSection() {
         <button className="btn btn-secondary btn-sm" disabled={skillBusy || !skill?.installed} onClick={() => skillAction(false)}>Remove SKILL</button>
         {skillMsg && <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>{skillMsg}</span>}
       </div>
+      <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6, marginTop: 12 }}>
+        For other programs, the control script is also kept at <code style={{ overflowWrap: 'anywhere' }}>{skill?.script ?? '~/.xlm-studio/xlm-studio-control.cjs'}</code>, whether or not the skill is added.
+      </p>
     </div>
     </>
   )

@@ -546,6 +546,19 @@ function buildModelContext(modelPath, meta) {
   };
 }
 
+// src/shared/buildTools.ts
+var TOOL_LABELS = {
+  git: "git",
+  cmake: "CMake",
+  compiler: "a C++ compiler",
+  ninja: "Ninja",
+  python: "Python 3.11 to 3.14",
+  cuda: "the CUDA Toolkit",
+  vulkan: "the Vulkan SDK",
+  hip: "the ROCm/HIP SDK",
+  ffmpeg: "FFmpeg development libraries"
+};
+
 // src/shared/cardLogic.ts
 var CARD_TONES = ["info", "success", "warning", "danger", "muted"];
 var SAMPLING_KEYS = ["temperature", "topK", "topP", "minP", "repeatPenalty", "presencePenalty"];
@@ -1281,7 +1294,13 @@ function checkInstall(raw, errors, warnings) {
     errors.push("install.steps: must be a list of steps");
     return void 0;
   }
-  for (const k of Object.keys(raw)) if (k !== "steps") warnings.push(`install: unknown key "${k}" is ignored`);
+  for (const k of Object.keys(raw)) if (!["steps", "tools"].includes(k)) warnings.push(`install: unknown key "${k}" is ignored`);
+  let tools;
+  if (raw.tools !== void 0) {
+    if (!Array.isArray(raw.tools) || raw.tools.some((t) => typeof t !== "string" || !Object.prototype.hasOwnProperty.call(TOOL_LABELS, t))) {
+      errors.push("install.tools: must be a list of known build tools");
+    } else tools = raw.tools;
+  }
   const steps = [];
   raw.steps.forEach((s, i) => {
     const where = `install.steps[${i}]`;
@@ -1294,7 +1313,7 @@ function checkInstall(raw, errors, warnings) {
     for (const t of s.run) for (const m of t.matchAll(/\{([A-Za-z]+)\}/g)) if (m[1] !== "engineDir") errors.push(`${where}.run: unknown placeholder {${m[1]}} (use {engineDir})`);
     steps.push(s);
   });
-  return { steps };
+  return { steps, ...tools ? { tools } : {} };
 }
 
 // src/shared/cardRules.ts

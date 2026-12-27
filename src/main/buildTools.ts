@@ -141,6 +141,7 @@ export function toolPresent(tc: BuildToolchain, tool: ToolId, ctx?: ToolsContext
       const family = ctx?.gpuTarget ? rocmGpu(ctx.gpuTarget)?.family : undefined
       return tc.hip || (!!ctx && !!findInstalledRocm(ctx.rootDir, family, ctx.rocmSource))
     }
+    case 'ffmpeg': return tc.ffmpeg
   }
 }
 

@@ -12,6 +12,9 @@
 // A Strata session whose /metrics cannot be read is recorded from Strata's own
 // log lines instead (recordStrataLog), and the reason is reported to the Logs.
 //
+// A model behind the reverse proxy is also measured request by request (trackRequest).
+// Figures the engine puts in a response replace the polled ones for that request.
+//
 // Caveat (documented honestly, not hidden): llama-server's /metrics doesn't
 // directly expose whether a given prompt-processing burst hit the KV cache
 // (warm) or not (cold). We classify bursts as "cached (warm)" when their
@@ -27,12 +30,14 @@ import * as http from 'http'
 import { BrowserWindow, ipcMain, dialog } from 'electron'
 import { engineDef, type EngineId } from '../shared/engines'
 import type { RunOn } from '../shared/runOn'
+import type { PerfRequest } from '../shared/requestMeter'
+import type { TrackRequest } from './reverseProxy'
 import { parseStrataMetrics, parseStrataLogLine } from './strataMetrics'
 import { syncAresMetrics, type AresSyncState } from '../shared/aresMetrics'
 import { basaltToLlamaMetrics } from '../shared/basaltMetrics'
 
 export interface PerfGenPoint { ts: number; contextTokens: number; genTps: number }
-export interface PerfPrefillPoint { ts: number; promptSize: number; promptTps: number; cached: boolean }
+export interface PerfPrefillPoint { ts: number; promptSize: number; promptTps: number; cached: boolean; cachedTokens?: number }
 export interface PerfSessionMeta {
   id: string
   templateId: string
@@ -44,7 +49,13 @@ export interface PerfSessionMeta {
 export interface PerfSessionData extends PerfSessionMeta {
   genPoints: PerfGenPoint[]
   prefillPoints: PerfPrefillPoint[]
+  // Requests seen by the reverse proxy.
+  requests?: PerfRequest[]
 }
+
+const MAX_REQUESTS = 1000
+// Fewer reused tokens than this are the fixed start of a prompt, not a resumed conversation.
+const WARM_TOKENS = 16
 
 const POLL_INTERVAL_MS = 2000
 // A loaded server can take a while to answer while it reads a long prompt.
@@ -78,8 +89,17 @@ const active = new Map<string, {
   // session, used as the baseline for the cached-vs-cold heuristic above.
   coldThroughputSamples: number[]
   polling: boolean
-  // Points /metrics has recorded. A Strata session that has none is recorded from its log.
+  // Points /metrics or the proxy has recorded. A Strata session that has none is recorded from its log.
   httpPoints: number
+  // False for an engine with no /metrics, which only the proxy measures.
+  metrics: boolean
+  proxied: boolean
+  // Proxied requests in the engine. Polling waits for them, so that none is counted twice.
+  inFlight: number
+  // The next poll takes the counters as they are: the proxy has recorded what they grew by.
+  absorb: boolean
+  // Moves on when a request ends, voiding a poll that was already on its way.
+  generation: number
   problem: string | null
   // The prompt read of the Strata request in flight, from its log lines.
   logPrompt: { first: { pos: number; elapsed: number } | null; last: { pos: number; elapsed: number } | null; total: number } | null
@@ -170,12 +190,14 @@ function emitPoint(templateId: string, entry: { session: PerfSessionData }, type
 
 function poll(templateId: string) {
   const entry = active.get(templateId)
-  if (!entry || entry.polling) return
+  if (!entry || entry.polling || !entry.metrics || entry.inFlight > 0) return
   entry.polling = true
+  const generation = entry.generation
   fetchMetrics(entry.port, entry.engine, entry.apiKey).then(({ metrics: m, problem }) => {
     entry.polling = false
     const stillActive = active.get(templateId)
     if (!stillActive) return  // stopped mid-flight
+    if (stillActive.inFlight > 0 || stillActive.generation !== generation) return
     if (!m) {
       // Engines answer 503 on their routes while they load (llama.cpp from bind
       // time to model loaded, Strata's front end while its engine downloads), so
@@ -204,6 +226,11 @@ function poll(templateId: string) {
     const predTokens = counters['llamacpp:tokens_predicted_total'] ?? stillActive.lastPredTokens
     const predSeconds = counters['llamacpp:tokens_predicted_seconds_total'] ?? stillActive.lastPredSeconds
     const now = Date.now()
+    if (stillActive.absorb) {
+      stillActive.absorb = false
+      Object.assign(stillActive, { lastPromptTokens: promptTokens, lastPromptSeconds: promptSeconds, lastPredTokens: predTokens, lastPredSeconds: predSeconds })
+      return
+    }
 
     // Generation-speed data point: fires whenever new tokens were predicted
     // since the last poll.
@@ -291,10 +318,11 @@ export function initPerfMonitor(appRoot: string, opts: {
   if (!existsSync(SESSIONS_DIR)) { try { mkdirSync(SESSIONS_DIR, { recursive: true }) } catch {} }
 }
 
-export function startTracking(templateId: string, port: number, templateName: string, engine: EngineId = 'llama.cpp', apiKey?: string, runOn?: RunOn) {
+export function startTracking(templateId: string, port: number, templateName: string, engine: EngineId = 'llama.cpp', apiKey?: string, runOn?: RunOn, proxied = false) {
   // A card engine is polled only when its card says it serves metrics.
-  const cardMetrics = engineDef(engine).card?.launch.metrics
-  if (engineDef(engine).card && cardMetrics?.format !== 'prometheus' && cardMetrics?.format !== 'ares' && cardMetrics?.format !== 'basalt') return
+  const format = engineDef(engine).card?.launch.metrics?.format
+  const metrics = !engineDef(engine).card || format === 'prometheus' || format === 'ares' || format === 'basalt'
+  if (!metrics && !proxied) return
   if (active.has(templateId)) stopTracking(templateId)  // shouldn't happen, but stay safe
   const session: PerfSessionData = {
     id: randomUUID(),
@@ -310,7 +338,8 @@ export function startTracking(templateId: string, port: number, templateName: st
   active.set(templateId, {
     session, port, engine, apiKey, timer, ares: null,
     lastPromptTokens: 0, lastPromptSeconds: 0, lastPredTokens: 0, lastPredSeconds: 0,
-    coldThroughputSamples: [], polling: false, httpPoints: 0, problem: null, logPrompt: null
+    coldThroughputSamples: [], polling: false, httpPoints: 0, problem: null, logPrompt: null,
+    metrics, proxied, inFlight: 0, absorb: false, generation: 0
   })
   broadcast('perf-session-started', { templateId, sessionId: session.id, startedAt: session.startedAt })
 }
@@ -348,12 +377,79 @@ export function recordStrataLog(templateId: string, line: string) {
   }, LOG_GRACE_MS)
 }
 
+// Puts the request into its session and tells the window.
+function storeRequest(templateId: string, session: PerfSessionData, request: PerfRequest) {
+  const list = (session.requests ??= [])
+  const at = list.findIndex(r => r.id === request.id)
+  if (at >= 0) list[at] = request
+  else list.push(request)
+  if (list.length > MAX_REQUESTS) list.splice(0, list.length - MAX_REQUESTS)
+  broadcast('perf-request', { templateId, sessionId: session.id, request })
+}
+
+export function trackRequest(templateId: string): TrackRequest {
+  return info => {
+    const entry = active.get(templateId)
+    if (!entry) return { progress: () => {}, done: () => {} }
+    const startedAt = Date.now()
+    let request: PerfRequest = {
+      id: randomUUID(), startedAt, ...info, done: false, durationMs: 0, exact: false,
+      promptTokens: null, cachedTokens: null, outputTokens: null, prefillTps: null, genTps: null, generationMs: null, ttftMs: null
+    }
+    entry.inFlight++
+    storeRequest(templateId, entry.session, request)
+    return {
+      progress(outputTokens, ttftMs) {
+        if (active.get(templateId) !== entry) return
+        request = { ...request, outputTokens, ttftMs, durationMs: Date.now() - startedAt }
+        storeRequest(templateId, entry.session, request)
+      },
+      done(result) {
+        request = { ...request, ...result, done: true }
+        entry.inFlight--
+        entry.generation++
+        storeRequest(templateId, entry.session, request)
+        // Stopped while the request ran: the archived session gets its outcome.
+        if (active.get(templateId) !== entry) {
+          if (existsSync(sessionFilePath(entry.session.id))) saveSessionToDisk(entry.session)
+          return
+        }
+        if (result.exact) entry.absorb = true
+        const failed = (result.status ?? 0) >= 400
+        // Speeds taken from the clock only fill in where the engine counts nothing itself.
+        if (!failed && (result.exact || !entry.metrics)) addRequestPoints(templateId, entry, request)
+        saveSessionToDisk(entry.session)
+      }
+    }
+  }
+}
+
+function addRequestPoints(templateId: string, entry: { session: PerfSessionData; httpPoints: number }, r: PerfRequest) {
+  const ts = Date.now()
+  const read = r.promptTokens === null ? 0 : r.promptTokens - (r.cachedTokens ?? 0)
+  if (r.genTps !== null) {
+    entry.httpPoints++
+    emitPoint(templateId, entry, 'gen', { ts, contextTokens: (r.promptTokens ?? 0) + (r.outputTokens ?? 0), genTps: r.genTps })
+  }
+  if (r.prefillTps !== null && read > 1) {
+    entry.httpPoints++
+    emitPoint(templateId, entry, 'prefill', { ts, promptSize: read, promptTps: r.prefillTps, cached: (r.cachedTokens ?? 0) >= WARM_TOKENS, cachedTokens: r.cachedTokens ?? 0 })
+  }
+}
+
 export function stopTracking(templateId: string) {
   const entry = active.get(templateId)
   if (!entry) return
   clearInterval(entry.timer)
   active.delete(templateId)
   entry.session.endedAt = Date.now()
+  // Switching models on request opens many sessions; one that saw nothing would push a real one out.
+  const { genPoints, prefillPoints, requests } = entry.session
+  if (entry.proxied && !genPoints.length && !prefillPoints.length && !requests?.length) {
+    try { unlinkSync(sessionFilePath(entry.session.id)) } catch {}
+    broadcast('perf-session-ended', { templateId, sessionId: entry.session.id })
+    return
+  }
   // Snapshot the CURRENT live name (not whatever it was at startTracking
   // time) when the session actually ends and gets archived, so a rename
   // mid-session is reflected in the persisted history entry.

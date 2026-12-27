@@ -140,7 +140,7 @@ async function remoteRpc(request: { channel: string; args: unknown[]; answer?: a
     const chat = await openRemoteChat?.(Number(args[0]), {
       tls: tls!,
       authorize: req => isPrivateAddress(req.socket.remoteAddress) && !!sessions?.valid(sessionToken(req))
-    })
+    }, typeof args[1] === 'string' ? args[1] : undefined)
     if (!chat) return { notice: 'The chat of this engine could not be opened. Check that it is running.' }
     return { result: { url: `https://${request.host.replace(/:\d+$/, '')}:${chat.port}${chat.path || '/'}` } }
   }

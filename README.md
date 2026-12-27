@@ -17,9 +17,15 @@ It is a fork of [Hexllama](https://github.com/andersondanieln/hexllama), extende
 
 **Template-Based Execution**
 
-Save configurations as reusable templates and run several models at once on different ports. Launch in "Chat UI" mode (opens the llama.cpp web interface) or "API Only" mode (serves silently in the background).
+Save configurations as reusable templates and run several models at once. Launch in "Chat UI" mode (opens the llama.cpp web interface) or "API Only" mode (serves silently in the background).
 
 <img width="1319" height="766" alt="image" src="https://github.com/user-attachments/assets/12dee642-d70f-4ab3-ab7f-0e054871ac44" />
+
+**Reverse Proxy**
+
+On by default (Settings > General). XLM Studio holds your Templates' ports, so a client only needs a Template name as its model: the request loads it, and switches models when needed. A name that fits one Template picks it; any other name goes to the running model, or starts the port's Main Template.
+
+Requests are taken in the order received. Models load side by side when they fit in memory, otherwise they wait their turn. **Sole run** keeps one model at a time. An agent can stall all loading with the `wait` tool, for example around an engine test, and its own Template goes first afterwards. Engines listen on a private port behind the proxy; Templates serving TLS are not proxied.
 
 **Integrated Model Hub**
 
@@ -101,7 +107,7 @@ A model's native Jinja chat template is detected and shown for reference or edit
 
 **Monitoring**
 
-Tracks decode and prefill speed for every running template by polling llama-server's `/metrics` endpoint (Chat UI opens in your browser, so this is the only way to see live performance without proxying requests). Plot speed against context size or against time, switch between live and saved sessions, compare several sessions on one chart, export/import sessions as JSON, and set how many past sessions to keep.
+Tracks decode and prefill speed for every running template. Through the reverse proxy each request is listed with its prompt, cached and output tokens, speeds and time to first token, as the engine reports them; without it, speeds come from polling `/metrics`. Plot speed against context size or against time, switch between live and saved sessions, compare several sessions on one chart, export/import sessions as JSON, and set how many past sessions to keep.
 
 
 <img width="2552" height="1184" alt="image" src="https://github.com/user-attachments/assets/34e69e37-6c2f-423c-bdc2-68984506ab82" />
@@ -197,7 +203,7 @@ Every engine is shown in llama.cpp's chat UI (an installed llama.cpp build provi
 
 **Web UI for other devices**
 
-Settings > General, off by default. A browser on the same network or tailnet opens XLM Studio at `https://<address>:8480` and signs in once with the password of the account XLM Studio runs as. The certificate is self-signed. Allow the port (and, for chat, the engine port plus 30000) in the firewall. XLM Studio has to be running.
+Settings > General, off by default. A browser on the same network or tailnet opens XLM Studio at `https://<address>:8480` and signs in once with the password of the account XLM Studio runs as. The certificate is self-signed. Allow the port (and, for chat, the engine port plus 30000, or plus 40000 for a model loaded beside another on that port) in the firewall. XLM Studio has to be running.
 
 **Logs**
 
@@ -212,6 +218,12 @@ Some desktop sessions cap the real-time CPU time (`RLIMIT_RTTIME`) of applicatio
 **MCP server and agentic control over XLM-Studio**
 
 Let your agents switch the model running behind them with a skill, choosing a faster or smarter model for the task. You can agentically benchmark, manage and create templates this way, and more. The `engine` (install, remove, switch install method, set tracked or manual) and `folder` tools are off until you enable them in Settings > MCP, where a **Safety preset** sets them together with the Template edit limit: Protected, Standard or Full Access. `engine` can install or build into a folder of your choice. The `logs` tool lets an agent list and read the Logs view (all of it, or only engines, harnesses or one source), and `benchmark` also shows a Template's past runs.
+
+Other programs can call the same tools through `~/.xlm-studio/xlm-studio-control.cjs`, written while the MCP server is on, with or without the skill:
+
+```
+node ~/.xlm-studio/xlm-studio-control.cjs info-templates
+```
 
 A Template's right-click menu has **Benchmark** and **Custom Benchmark**: your own prompts, or generated ones of a chosen size to see how reading speed holds up as the input grows.
 
@@ -252,7 +264,7 @@ cd (X:\your\chosen\destination\XLM-Studio) && npm install && npm run build && np
 
 **Planned**
 
-- [ ] **Built-in Chat Interface:** native chat client, which would also let Monitoring see real per-request data instead of polling `/metrics`. Optional; a separate chat window works fine.
+- [ ] **Built-in Chat Interface:** native chat client. Optional; a separate chat window works fine.
 - [ ] **Multi-Language Support:** i18n beyond English.
 - [ ] **Alternative engines:** MLX (Apple Silicon), vLLM, and [PicoLM](https://github.com/whoreson/picolm) as a llama.cpp alternative.
 

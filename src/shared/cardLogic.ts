@@ -4,6 +4,7 @@
 // resolver that applies them is cardRules.ts.
 
 import { REPO_SLUG_RE } from './repoSlug'
+import { TOOL_LABELS, type ToolId } from './buildTools'
 import type { CommandParam, NativeLayout, NativeSectionDef } from './types'
 import { parseExpr, parseTemplate, exprRefs, templateRefs, type Ast } from './cardExpr'
 
@@ -296,6 +297,7 @@ export interface CardInstallStep {
 
 export interface CardInstall {
   steps: CardInstallStep[]
+  tools?: ToolId[]
 }
 
 export interface CardSource {
@@ -923,7 +925,13 @@ export function checkRelease(raw: unknown, hasSource: boolean, errors: string[],
 export function checkInstall(raw: unknown, errors: string[], warnings: string[]): CardInstall | undefined {
   if (raw === undefined) return undefined
   if (!isObj(raw) || !Array.isArray(raw.steps) || raw.steps.length === 0) { errors.push('install.steps: must be a list of steps'); return undefined }
-  for (const k of Object.keys(raw)) if (k !== 'steps') warnings.push(`install: unknown key "${k}" is ignored`)
+  for (const k of Object.keys(raw)) if (!['steps', 'tools'].includes(k)) warnings.push(`install: unknown key "${k}" is ignored`)
+  let tools: ToolId[] | undefined
+  if (raw.tools !== undefined) {
+    if (!Array.isArray(raw.tools) || raw.tools.some(t => typeof t !== 'string' || !Object.prototype.hasOwnProperty.call(TOOL_LABELS, t))) {
+      errors.push('install.tools: must be a list of known build tools')
+    } else tools = raw.tools as ToolId[]
+  }
   const steps: CardInstallStep[] = []
   raw.steps.forEach((s, i) => {
     const where = `install.steps[${i}]`
@@ -933,5 +941,5 @@ export function checkInstall(raw: unknown, errors: string[], warnings: string[])
     for (const t of s.run as string[]) for (const m of t.matchAll(/\{([A-Za-z]+)\}/g)) if (m[1] !== 'engineDir') errors.push(`${where}.run: unknown placeholder {${m[1]}} (use {engineDir})`)
     steps.push(s as unknown as CardInstallStep)
   })
-  return { steps }
+  return { steps, ...(tools ? { tools } : {}) }
 }

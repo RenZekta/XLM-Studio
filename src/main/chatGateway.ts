@@ -3,6 +3,8 @@ import https from 'https'
 import net from 'net'
 import type { Duplex } from 'stream'
 import type { IncomingMessage, ServerResponse } from 'http'
+import { isInferencePath } from '../shared/requestMeter'
+import { forward, type TrackRequest } from './reverseProxy'
 
 // A local front for one running engine's chat. In 'llama-ui' mode the pages are llama.cpp's web UI, taken from a
 // llama-server started without a model, and the API calls go to the engine. In 'engine' mode everything goes to
@@ -24,6 +26,8 @@ export interface GatewayOptions {
   authorize?: (req: IncomingMessage) => boolean
   // Set for other devices, whose sign-in cookie must not cross the network in clear text.
   tls?: { key: string; cert: string }
+  // Set for an engine behind the reverse proxy, whose chat requests are measured too.
+  track?: TrackRequest
 }
 
 const ENGINE_PATHS = /^\/(v1|health|tokenize|detokenize|apply-template|slots|metrics)(\/|$)/
@@ -58,7 +62,12 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-export function proxy(req: IncomingMessage, res: ServerResponse, port: number, path = req.url ?? '/'): void {
+export function proxy(req: IncomingMessage, res: ServerResponse, port: number, path = req.url ?? '/', track?: TrackRequest): void {
+  const bare = path.split('?')[0]
+  if (track && req.method === 'POST' && isInferencePath(bare)) {
+    const tracked = track({ endpoint: bare, model: null, via: 'chat', waitMs: 0 })
+    return forward(req, res, port, { headers: upstreamHeaders(req, port), track: tracked })
+  }
   const upstream = http.request({ host: '127.0.0.1', port, method: req.method, path, headers: upstreamHeaders(req, port) }, up => {
     const headers = { ...up.headers }
     delete headers['x-frame-options']
@@ -111,10 +120,10 @@ export function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, 
   const allowed = o.authorize ? o.authorize(req) : isLoopbackHost(req.headers.host)
   if (!allowed) return json(res, 401, { error: { code: 401, message: 'Sign in to XLM Studio first', type: 'error' } })
   if (!sameOrigin(req)) return json(res, 403, { error: { code: 403, message: 'Requests from other sites are refused', type: 'error' } })
-  if (o.uiPort === null) return proxy(req, res, o.enginePort)
+  if (o.uiPort === null) return proxy(req, res, o.enginePort, req.url, o.track)
   const path = (req.url ?? '/').split('?')[0]
   if (path === '/props' && req.method === 'GET') return props(req, res, o)
-  if (ENGINE_PATHS.test(path) || (req.method !== 'GET' && req.method !== 'HEAD')) return proxy(req, res, o.enginePort)
+  if (ENGINE_PATHS.test(path) || (req.method !== 'GET' && req.method !== 'HEAD')) return proxy(req, res, o.enginePort, req.url, o.track)
   proxy(req, res, o.uiPort)
 }
 

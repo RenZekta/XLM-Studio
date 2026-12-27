@@ -5,6 +5,8 @@ import { useOutsideClick } from '../hooks/useOutsideClick'
 import SegmentedToggle from './SegmentedToggle'
 import ChartHoverLayer, { HoverSeries, HoverLine } from './ChartHoverLayer'
 import ChartViewControl, { ChartView } from './ChartViewControl'
+import RequestsTable from './RequestsTable'
+import type { PerfRequest } from '../../../shared/requestMeter'
 import { logTicks, niceTicks, TIME_STEPS } from '../utils/chartHover'
 import {
   Activity, ChevronDown, ChevronUp, Download, Upload, Maximize2, X, GitCompare
@@ -16,12 +18,12 @@ import {
 // Monitoring tab. Tracks generation speed and prefill (prompt-
 // processing) speed for every running template by polling llama-server's
 // own /metrics endpoint from the main process (see src/main/perfMonitor.ts
-// for the full rationale — Chat UI opens in an external browser, so the app
-// has no other way to see individual requests). This component is the
-// live/historical viewer + export/import/comparison UI on top of that data.
+// for the full rationale). Behind the reverse proxy each request is measured
+// as well and listed. This component is the live/historical viewer +
+// export/import/comparison UI on top of that data.
 
 interface GenPoint { ts: number; contextTokens: number; genTps: number }
-interface PrefillPoint { ts: number; promptSize: number; promptTps: number; cached: boolean }
+interface PrefillPoint { ts: number; promptSize: number; promptTps: number; cached: boolean; cachedTokens?: number }
 interface SessionData {
   id: string
   templateId: string
@@ -30,6 +32,7 @@ interface SessionData {
   endedAt: number | null
   genPoints: GenPoint[]
   prefillPoints: PrefillPoint[]
+  requests?: PerfRequest[]
 }
 interface ActiveSessionSummary { sessionId: string; templateId: string; templateName: string; startedAt: number }
 interface HistorySessionSummary { id: string; templateId: string; templateNameSnapshot: string; startedAt: number; endedAt: number | null; runOn?: RunOn }
@@ -155,6 +158,19 @@ export default function MonitoringView() {
         if (type === 'gen') updated.genPoints = [...existing.genPoints, point]
         else updated.prefillPoints = [...existing.prefillPoints, point]
         return { ...prev, [id]: updated }
+      })
+    })
+    window.api?.onPerfRequest?.(({ templateId, sessionId, request }) => {
+      setDataCache(prev => {
+        // Found by session: it may be open from the history list after its model stopped.
+        const id = Object.keys(prev).find(k => prev[k].id === sessionId) ?? keyId({ kind: 'active', templateId })
+        const existing = prev[id]
+        if (!existing || existing.id !== sessionId) return prev
+        const requests = [...(existing.requests ?? [])]
+        const at = requests.findIndex(r => r.id === request.id)
+        if (at >= 0) requests[at] = request
+        else requests.push(request)
+        return { ...prev, [id]: { ...existing, requests } }
       })
     })
     window.api?.onPerfSessionStarted?.(async ({ templateId }) => {
@@ -389,6 +405,10 @@ export default function MonitoringView() {
         <>
           <TsChart sessions={selectedSessions} xMode={xMode} onFullscreen={() => setFullscreenChart('ts')} />
           <PrefillChart sessions={selectedSessions} xMode={xMode} onFullscreen={() => setFullscreenChart('prefill')} />
+          <RequestsTable
+            sessions={selectedSessions.map(s => ({ id: s.data.id, label: s.data.templateNameSnapshot, requests: s.data.requests ?? [] }))}
+            liveIds={new Set(activeSessions.map(s => s.sessionId))}
+          />
         </>
       )}
 
@@ -588,6 +608,7 @@ function PrefillChart({ sessions, xMode, onFullscreen, fullscreen, heightPx }: C
       lines.push({ text: `Prompt size: ${smp.x.toLocaleString()} tok` })
     }
     lines.push({ text: `${smp.approx ? 'Prefill (approx.)' : 'Prefill'}: ${fmtTps(smp.y)} t/s` })
+    if (smp.point?.data.cachedTokens !== undefined) lines.push({ text: `Reused from cache: ${smp.point.data.cachedTokens.toLocaleString()} tok` })
     lines.push({ text: ser.cached ? 'Cached (warm)' : 'Cold', bold: true, color: ser.cached ? '#10b981' : '#f59e0b' })
     return lines
   }
@@ -599,7 +620,7 @@ function PrefillChart({ sessions, xMode, onFullscreen, fullscreen, heightPx }: C
         <ChartTitleActions fullscreen={fullscreen} onFullscreen={onFullscreen} view={view} onReset={() => setView(null)} />
       </div>
       <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
-        "Cached (warm)" is a heuristic - llama-server doesn't report cache hits directly, so bursts far faster than this session's own typical cold-prefill speed are inferred as cache hits.
+        Requests through the reverse proxy report "Cached (warm)" exactly. Otherwise it is inferred from bursts far faster than this session's typical cold prefill.
         {' '}Solid line = cold, dashed line = cached (warm). Hover the chart to read values; "(approx.)" marks a value interpolated between recorded points.
       </div>
       <HoverChartFrame heightPx={heightPx}>

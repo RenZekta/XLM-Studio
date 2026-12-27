@@ -2,7 +2,7 @@
 // platform and package manager. Pure: it only decides which commands to run;
 // src/main/buildTools.ts runs them.
 
-export type ToolId = 'git' | 'cmake' | 'compiler' | 'ninja' | 'python' | 'cuda' | 'vulkan' | 'hip'
+export type ToolId = 'git' | 'cmake' | 'compiler' | 'ninja' | 'python' | 'cuda' | 'vulkan' | 'hip' | 'ffmpeg'
 export type PackageManager = 'winget' | 'brew' | 'apt' | 'dnf' | 'pacman' | 'zypper'
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -13,7 +13,8 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   python: 'Python 3.11 to 3.14',
   cuda: 'the CUDA Toolkit',
   vulkan: 'the Vulkan SDK',
-  hip: 'the ROCm/HIP SDK'
+  hip: 'the ROCm/HIP SDK',
+  ffmpeg: 'FFmpeg development libraries'
 }
 
 // Tools a build of this type (see SOURCE_BUILD_TYPES) cannot do without.
@@ -52,10 +53,10 @@ const WINGET: Partial<Record<ToolId, WingetPackage>> = {
 
 // Package names for the managers that install by name.
 const PACKAGES: Record<Exclude<PackageManager, 'winget'>, Partial<Record<ToolId, string[]>>> = {
-  brew: { git: ['git'], cmake: ['cmake'], ninja: ['ninja'], python: ['python@3.12'] },
-  apt: { git: ['git'], cmake: ['cmake'], ninja: ['ninja-build'], python: ['python3', 'python3-venv'], compiler: ['build-essential'], vulkan: ['libvulkan-dev', 'glslc', 'spirv-headers'], cuda: ['nvidia-cuda-toolkit'] },
-  dnf: { git: ['git'], cmake: ['cmake'], ninja: ['ninja-build'], python: ['python3'], compiler: ['gcc-c++', 'make'], vulkan: ['vulkan-loader-devel', 'glslc', 'spirv-headers-devel'] },
-  pacman: { git: ['git'], cmake: ['cmake'], ninja: ['ninja'], python: ['python'], compiler: ['base-devel'], vulkan: ['vulkan-headers', 'vulkan-icd-loader', 'shaderc', 'spirv-headers'], cuda: ['cuda'] },
+  brew: { git: ['git'], cmake: ['cmake'], ninja: ['ninja'], python: ['python@3.12'], ffmpeg: ['ffmpeg'] },
+  apt: { git: ['git'], cmake: ['cmake'], ninja: ['ninja-build'], python: ['python3', 'python3-venv'], compiler: ['build-essential'], vulkan: ['libvulkan-dev', 'glslc', 'spirv-headers'], cuda: ['nvidia-cuda-toolkit'], ffmpeg: ['libavformat-dev', 'libavcodec-dev', 'libavutil-dev', 'libswscale-dev', 'libswresample-dev'] },
+  dnf: { git: ['git'], cmake: ['cmake'], ninja: ['ninja-build'], python: ['python3'], compiler: ['gcc-c++', 'make'], vulkan: ['vulkan-loader-devel', 'glslc', 'spirv-headers-devel'], ffmpeg: ['ffmpeg-free-devel'] },
+  pacman: { git: ['git'], cmake: ['cmake'], ninja: ['ninja'], python: ['python'], compiler: ['base-devel'], vulkan: ['vulkan-headers', 'vulkan-icd-loader', 'shaderc', 'spirv-headers'], cuda: ['cuda'], ffmpeg: ['ffmpeg'] },
   zypper: { git: ['git'], cmake: ['cmake'], ninja: ['ninja'], python: ['python3'], compiler: ['gcc-c++', 'make'], vulkan: ['vulkan-devel', 'shaderc', 'spirv-headers'] }
 }
 

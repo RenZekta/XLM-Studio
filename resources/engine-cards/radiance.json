@@ -32,6 +32,9 @@
     "branch": "main"
   },
   "install": {
+    "tools": [
+      "ffmpeg"
+    ],
     "steps": [
       {
         "run": [
@@ -43,7 +46,8 @@
           "-G",
           "Ninja",
           "-DCMAKE_BUILD_TYPE=Release",
-          "-DRAD_BUILD_TESTS=OFF"
+          "-DRAD_BUILD_TESTS=OFF",
+          "-DRAD_WITH_FFMPEG=ON"
         ],
         "platform": [
           "linux"
