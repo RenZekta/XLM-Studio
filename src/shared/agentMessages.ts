@@ -16,6 +16,8 @@ export interface AgentEntry {
   harness?: string
   session?: string
   cwd?: string
+  // Made while one-address-per-session was off: never merged into another.
+  separate?: boolean
   // The Template its requests run on.
   template?: string
   watch?: string
@@ -42,6 +44,8 @@ export interface PeerNode { node: string; endpoint: string; address?: string }
 
 export interface AgentMessagingSettings {
   enabled: boolean
+  // Registering again from a session returns its address. Off only for testing.
+  oneAddressPerSession: boolean
   // This machine's name in key@node addresses.
   node: string
   ownerAddress: string

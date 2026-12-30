@@ -67,6 +67,21 @@ export default function AgentMessagingSettings() {
         </div>
       </div>
 
+      <div className="settings-row" style={{ borderBottom: 'none' }}>
+        <div>
+          <div className="settings-row-label">One address per session</div>
+          <div className="settings-row-sub">
+            Registering again returns the same address. Turn off to give one session several, for testing.
+          </div>
+        </div>
+        <div className="toggle-wrap">
+          <label className="toggle">
+            <input type="checkbox" checked={status.settings.oneAddressPerSession} onChange={e => save({ ...status.settings, oneAddressPerSession: e.target.checked })} aria-label="One address per session" />
+            <span className="toggle-track"></span><span className="toggle-thumb"></span>
+          </label>
+        </div>
+      </div>
+
       {status.agents.length === 0 && <div style={muted}>No agent has registered yet.</div>}
       {status.agents.map(a => (
         <div key={a.key} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '6px 0', borderTop: '1px solid var(--border)' }}>

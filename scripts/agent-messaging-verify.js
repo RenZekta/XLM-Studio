@@ -79,7 +79,7 @@ async function main() {
   const box = hub('box')
   const a = box.register({ label: 'reviews', wake: 'mailbox' })
   const b = box.register({ label: 'builds', wake: 'mailbox', template: 't2' })
-  check('an address is minted, on the model that answered last', /^a-[0-9a-f]{6}$/.test(a.key) && a.template === 't1' && b.template === 't2', a)
+  check('an address is minted, on the model that answered last', /^a-[0-9a-f]{12}$/.test(a.key) && a.template === 't1' && b.template === 't2', a)
   check('registering the same session again keeps its address', box.register({ label: 'x', session: 'sess-123456' }).key === box.register({ label: 'y', session: 'sess-123456' }).key)
   await box.send({ me: a.key, to: b.key, body: 'hello <b> & "you"', subject: 'hi' })
   const got = box.drain(b.key)
@@ -258,14 +258,14 @@ async function main() {
     sessionController: { resolveAgent: async id => (id === 'session-one' ? { agent: { steer: m => steered.push(m) } } : { error: 'gone' }) }
   }
   const d0 = dh.register({ label: 's', wake: 'mailbox' })
-  const d1 = dh.register({ label: 'dsh agent', template: 't1' })
+  const d1 = dh.register({ label: 'dsh agent', template: 't1', session: 'session-one', harness: 'dsh' })
   const dshCall = (name, args, agent, marker) => handlers['tools/post-execute']({ name, arguments: args, agent: { id: agent } }, { content: [{ type: 'text', text: JSON.stringify({ registration: marker }) }] }, async () => 'next')
   bridge.apply(ctx, { agentsDir: root, intervalMs: 20 })
   const passed = await dshCall('bash', { command: 'cat agents.json' }, 'session-thief', d1.marker)
   check('dsh: output that only shows a marker binds nothing', passed === 'next' && !fs.existsSync(path.join(root, 'dsh', d1.key + '.json')))
   await dshCall('mcp__xlm-studio__ac-register', {}, 'session-one', d1.marker)
   check('dsh: the ac-register result binds the calling session', JSON.parse(fs.readFileSync(path.join(root, 'dsh', d1.key + '.json'))).session === 'session-one')
-  const d2 = dh.register({ label: 'shell', wake: 'mailbox' })
+  const d2 = dh.register({ label: 'shell', wake: 'mailbox', session: 'session-two' })
   await dshCall('bash', { command: `node "/x/xlm-studio-control.cjs" ac-register '{"label":"a"}'` }, 'session-two', d2.marker)
   check('dsh: so does the control script', fs.existsSync(path.join(root, 'dsh', d2.key + '.json')))
   await dh.send({ me: d0.key, to: d1.key, body: 'for dsh' })
@@ -305,6 +305,46 @@ async function main() {
   const call = { name: 'mcp__xlm-studio__ac-register', arguments: { label: 'a' }, agent: { id: 'session-two' } }
   await handlers['tools/execute'](call, async () => 'ran')
   check('dsh: registering carries the session id', call.arguments.session === 'session-two' && call.arguments.label === 'a', call.arguments)
+
+  // ---- The gate refuses when in doubt
+  await dshCall('bash', { command: `node x/xlm-studio-control.cjs ac-register '{"session":"session-two"}'` }, 'session-thief', d2.marker)
+  check('dsh: naming another session in ac-register does not take its address', JSON.parse(fs.readFileSync(path.join(root, 'dsh', d2.key + '.json'))).session === 'session-two')
+  const unbound = dh.register({ label: 'no session', wake: 'mailbox' })
+  check('dsh: an address nobody owns is refused', (await forkCall('mcp__xlm-studio__ac-inbox', { me: unbound.key }, 'session-two')).kind === 'deny')
+  check('dsh: so are an unknown one and a missing one', (await forkCall('mcp__xlm-studio__ac-inbox', { me: 'a-nothing' }, 'session-two')).kind === 'deny' && (await forkCall('mcp__xlm-studio__ac-send', {}, 'session-two')).kind === 'deny')
+  check('dsh: and a command whose address cannot be read', (await forkCall('bash', { command: 'node x/xlm-studio-control.cjs ac-inbox "$(cat args)"' }, 'session-two')).kind === 'deny')
+  check('dsh: a second address smuggled into one command', (await forkCall('bash', { command: `node x/xlm-studio-control.cjs ac-inbox '{"me":"${d2.key}"}' && node x/xlm-studio-control.cjs ac-inbox '{"me":"${unbound.key}"}'` }, 'session-two')).kind === 'deny')
+  check('dsh: escaped quotes are still read', (await forkCall('bash', { command: `node x/xlm-studio-control.cjs ac-inbox "{\\"me\\":\\"${d2.key}\\"}"` }, 'session-two')).kind === 'allow')
+  check('dsh: other commands are left alone', (await forkCall('bash', { command: 'ls' }, 'session-fork')).kind === 'allow')
+
+  // ---- A note to itself reaches a DSH session
+  let release
+  const nt = hub('note', { turn: async () => () => {}, timing: { busyMs: 200, holdMs: 50, home, bridgeMs: 5000 } })
+  const n1 = nt.register({ label: 'n', session: 'session-note', template: 't1' })
+  const ntDir = path.join(tmp, 'note', 'dsh')
+  fs.mkdirSync(ntDir, { recursive: true })
+  fs.writeFileSync(path.join(ntDir, n1.key + '.json'), JSON.stringify({ session: 'session-note' }))
+  fs.writeFileSync(path.join(ntDir, 'alive'), '')
+  await nt.send({ me: n1.key, to: n1.key, body: 'note to self' })
+  await until(() => fs.existsSync(path.join(ntDir, n1.key)) && fs.readdirSync(path.join(ntDir, n1.key)).length === 1)
+  check('dsh: a note to itself is released without waiting for other mail', fs.existsSync(path.join(ntDir, n1.key)) && fs.readdirSync(path.join(ntDir, n1.key)).length === 1, nt.state(n1.key))
+
+  // ---- One address per session, switched off
+  const off = hub('off')
+  off.setSettings({ ...off.settings, oneAddressPerSession: false })
+  const p1 = off.register({ label: 'one', session: 'ses_shared123456' })
+  const p2 = off.register({ label: 'two', session: 'ses_shared123456' })
+  check('switched off, a session gets another address each time', p1.key !== p2.key && off.agents().length === 2)
+  off.observe({ 'x-session-id': 'ses_shared123456' }, p1.marker + p2.marker, 't9')
+  check('and both stay', off.agents().length === 2)
+  off.setSettings({ ...off.settings, oneAddressPerSession: true })
+  off.observe({ 'x-session-id': 'ses_shared123456' }, p1.marker + p2.marker, 't8')
+  check('switching it on again merges none of them away', off.agents().length === 2 && off.register({ label: 'three', session: 'ses_shared123456' }).key === p1.key)
+
+  // ---- Bindings do not outlive their address
+  fs.writeFileSync(path.join(ntDir, 'a-gone.json'), '{}')
+  hub('note')
+  check('a binding left without its address is removed at start', !fs.existsSync(path.join(ntDir, 'a-gone.json')) && fs.existsSync(path.join(ntDir, n1.key + '.json')))
 
   // ---- Board
   const rows = dh.board()

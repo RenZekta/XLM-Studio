@@ -52,6 +52,7 @@ export function messageId(subject: string, body: string, from: string): string {
 export function defaultSettings(): AgentMessagingSettings {
   return {
     enabled: true,
+    oneAddressPerSession: true,
     node: hostname().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 32) || 'xlm',
     ownerAddress: '',
     routerAgent: '',
@@ -115,6 +116,7 @@ export function createAgentHub(deps: HubDeps) {
   const aliases = new Map(Object.entries(read<Record<string, string>>('aliases.json', {})))
   const real = (key: string): string => aliases.get(key) ?? key
   const fold = (a: AgentEntry): AgentEntry => {
+    if (!settings.oneAddressPerSession || a.separate) return a
     const first = a.session ? [...agents.values()].find(x => x.session === a.session) : undefined
     if (!first || first === a) return a
     first.label = a.label
@@ -124,6 +126,12 @@ export function createAgentHub(deps: HubDeps) {
     const mail = unread(a.key)
     if (mail.length) mkdirSync(box(first.key), { recursive: true })
     for (const m of mail) renameSync(join(box(a.key), m.name), join(box(first.key), m.name))
+    // The DSH binding and released mail move too: a binding left behind would outlive the address.
+    const released = mailIn(outbox(a.key))
+    if (released.length) mkdirSync(outbox(first.key), { recursive: true })
+    for (const m of released) renameSync(join(outbox(a.key), m.name), join(outbox(first.key), m.name))
+    if (existsSync(binding(a.key)) && !existsSync(binding(first.key))) renameSync(binding(a.key), binding(first.key))
+    unbind(a.key)
     agents.delete(a.key)
     for (const [from, to] of [...aliases]) if (to === a.key) aliases.set(from, first.key)
     aliases.set(a.key, first.key)
@@ -146,6 +154,11 @@ export function createAgentHub(deps: HubDeps) {
   // ----- Mailboxes -----
   const box = (key: string) => join(deps.dir, 'mail', key)
   const outbox = (key: string) => join(deps.dir, 'dsh', key)
+  const binding = (key: string) => outbox(key) + '.json'
+  const unbind = (key: string) => {
+    rmSync(outbox(key), { recursive: true, force: true })
+    rmSync(binding(key), { force: true })
+  }
   const mailIn = (dir: string): { name: string; text: string }[] => {
     let names: string[] = []
     try { names = readdirSync(dir).filter(n => n.endsWith('.md')).sort() } catch { /* no mail yet */ }
@@ -359,8 +372,9 @@ export function createAgentHub(deps: HubDeps) {
       record(r)
       first ??= r
       put(key, id, dispatchText({ ...common, to: key, detail, body: m.body }))
-      // A message from the agent itself never wakes it.
-      if (m.from !== key && m.from !== `${key}@${settings.node}`) void wake(key)
+      // A message from the agent itself never wakes it, except in DSH: mail only reaches a session
+      // there by being released, so a note to itself would sit until someone else wrote.
+      if ((m.from !== key && m.from !== `${key}@${settings.node}`) || existsSync(binding(key))) void wake(key)
     }
     return first ?? { ...common, to: verdict.key, detail }
   }
@@ -368,7 +382,8 @@ export function createAgentHub(deps: HubDeps) {
   // ----- Agents -----
   function register(o: { label: string; template?: string; session?: string; cwd?: string; harness?: string; wake?: string }): AgentEntry {
     const session = o.session && validSession(o.session) ? o.session : undefined
-    let a = session ? [...agents.values()].find(x => x.session === session) : undefined
+    const same = session ? [...agents.values()].find(x => x.session === session) : undefined
+    let a = settings.oneAddressPerSession ? same : undefined
     let template = a?.template
     if (o.template) {
       const id = deps.findTemplate(o.template)
@@ -377,8 +392,10 @@ export function createAgentHub(deps: HubDeps) {
     }
     if (!a) {
       let key: string
-      do { key = 'a-' + randomBytes(3).toString('hex') } while (agents.has(key))
+      // Long enough that a forgotten address is not handed out again to someone else.
+      do { key = 'a-' + randomBytes(6).toString('hex') } while (agents.has(key) || aliases.has(key))
       a = { key, label: '', created: Date.now(), marker: 'xlm-ac-' + randomBytes(8).toString('hex'), wake: 'auto' }
+      if (!settings.oneAddressPerSession) a.separate = true
       agents.set(key, a)
     }
     a.label = o.label.slice(0, 200)
@@ -435,8 +452,7 @@ export function createAgentHub(deps: HubDeps) {
     if (!agents.delete(key)) return false
     for (const [thread, k] of Object.entries(threads)) if (k === key) delete threads[thread]
     rmSync(box(key), { recursive: true, force: true })
-    rmSync(outbox(key), { recursive: true, force: true })
-    rmSync(outbox(key) + '.json', { force: true })
+    unbind(key)
     for (const [from, to] of [...aliases]) if (to === key) aliases.delete(from)
     write('aliases.json', Object.fromEntries(aliases))
     write('threads.json', threads)
@@ -485,6 +501,11 @@ export function createAgentHub(deps: HubDeps) {
     throw new AgentError(`Unknown address "${to}". Use ac-roster to see who can be reached.`)
   }
 
+  // Bindings whose address is gone, left by earlier builds.
+  try {
+    for (const name of readdirSync(file('dsh'))) if (name.endsWith('.json') && !agents.has(name.slice(0, -5))) unbind(name.slice(0, -5))
+  } catch { /* no DSH agent yet */ }
+
   return {
     get settings(): AgentMessagingSettings { return settings },
     setSettings(next: AgentMessagingSettings): void {
@@ -503,7 +524,7 @@ export function createAgentHub(deps: HubDeps) {
       const a = agents.get(key)
       if (!a) return ''
       return waking.get(key) ?? failed.get(key) ?? (a.wake === 'mailbox' ? 'reads its mailbox'
-        : existsSync(outbox(key) + '.json') ? 'woken in dsh'
+        : existsSync(binding(key)) ? 'woken in dsh'
           : a.session && a.harness && reachable(a.harness) ? `woken in ${a.harness}` : 'session not seen yet')
     },
     register,
