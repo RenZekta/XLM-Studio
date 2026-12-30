@@ -282,6 +282,10 @@ async function main() {
   check('dsh: with DSH closed no model is loaded and the mail stays readable', !grant && /DSH/.test(dh.state(d1.key)) && dh.unreadCount(d1.key) === 1, dh.state(d1.key))
   check('dsh: and ac-inbox reads it', /dsh is closed/.test(dh.drain(d1.key)))
 
+  // ---- ac-forget
+  check('an agent can give up its own address', dh.leave(d1.key) === d1.key && !dh.agents().some(a => a.key === d1.key) && !fs.existsSync(path.join(root, 'dsh', d1.key + '.json')))
+  check('but not an unknown one', (() => { try { dh.leave(d1.key); return false } catch (e) { return /Unknown address/.test(e.message) } })())
+
   // ---- One address per session, and a fork gets none of its parent's
   const single = hub('one')
   const o0 = single.register({ label: 's', wake: 'mailbox' })

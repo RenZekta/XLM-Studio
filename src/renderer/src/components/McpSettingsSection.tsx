@@ -30,6 +30,7 @@ const TOOL_LABELS: Record<McpToolId, string> = {
   'sole-run': 'sole-run - one model at a time',
   'ac-register': 'ac-register - give an agent an address',
   'ac-inbox': 'ac-inbox - read messages',
+  'ac-forget': 'ac-forget - give up an address',
   'ac-send': 'ac-send - message agents, machines, email',
   'ac-roster': 'ac-roster - list who can be messaged',
   'ac-watch': 'ac-watch - choose what is routed to an agent',

@@ -516,6 +516,12 @@ export function createAgentHub(deps: HubDeps) {
       const mail = [...released, ...waitingMail]
       return mail.length ? mail.map(m => m.text).join('\n\n---\n\n') : 'inbox empty'
     },
+    // ac-forget: an agent drops its own address.
+    leave(me: string): string {
+      const { key } = own(me)
+      forget(key)
+      return key
+    },
     update(me: string, o: { label?: string; watch?: string; subscribe?: AgentSubscription[]; shareWith?: string[]; members?: string[] }): AgentEntry {
       const a = own(me)
       if (o.label !== undefined) a.label = o.label.slice(0, 200)

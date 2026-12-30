@@ -349,6 +349,7 @@ export const MCP_TOOL_IDS = [
   'sole-run',
   'ac-register',
   'ac-inbox',
+  'ac-forget',
   'ac-send',
   'ac-roster',
   'ac-watch',
