@@ -243,6 +243,65 @@ async function main() {
   await until(() => ran().length === 1)
   check('strands: a session listed nowhere is found in the agent folder', ran()[0]?.argv.join(' ') === '-p --session-id strands-def456', ran())
 
+  // ---- DSH: released mail goes to the bridge, which binds during the one ac-register call
+  let grant
+  const dh = hub('dsh', { turn: () => new Promise(res => { grant = () => res(() => {}) }), timing: { busyMs: 200, holdMs: 100, home, bridgeMs: 300 } })
+  const root = path.join(tmp, 'dsh')
+  const bridge = await import(require('url').pathToFileURL(path.join(__dirname, '..', 'src', 'main', 'agents', 'dshBridge.raw.mjs')).href)
+  const steered = []
+  const handlers = {}, stops = []
+  const ctx = {
+    on: (event, fn) => { handlers[event] = fn },
+    effect: fn => stops.push(fn()),
+    inject: (_, fn) => fn(ctx),
+    workspaceRegistry: { archivedSessionIds: [] },
+    sessionController: { resolveAgent: async id => (id === 'session-one' ? { agent: { steer: m => steered.push(m) } } : { error: 'gone' }) }
+  }
+  const d0 = dh.register({ label: 's', wake: 'mailbox' })
+  const d1 = dh.register({ label: 'dsh agent', template: 't1' })
+  const dshCall = (name, args, agent, marker) => handlers['tools/post-execute']({ name, arguments: args, agent: { id: agent } }, { content: [{ type: 'text', text: JSON.stringify({ registration: marker }) }] }, async () => 'next')
+  bridge.apply(ctx, { agentsDir: root, intervalMs: 20 })
+  const passed = await dshCall('bash', { command: 'cat agents.json' }, 'session-thief', d1.marker)
+  check('dsh: output that only shows a marker binds nothing', passed === 'next' && !fs.existsSync(path.join(root, 'dsh', d1.key + '.json')))
+  await dshCall('mcp__xlm-studio__ac-register', {}, 'session-one', d1.marker)
+  check('dsh: the ac-register result binds the calling session', JSON.parse(fs.readFileSync(path.join(root, 'dsh', d1.key + '.json'))).session === 'session-one')
+  const d2 = dh.register({ label: 'shell', wake: 'mailbox' })
+  await dshCall('bash', { command: `node "/x/xlm-studio-control.cjs" ac-register '{"label":"a"}'` }, 'session-two', d2.marker)
+  check('dsh: so does the control script', fs.existsSync(path.join(root, 'dsh', d2.key + '.json')))
+  await dh.send({ me: d0.key, to: d1.key, body: 'for dsh' })
+  await sleep(80)
+  check('dsh: nothing is released before the model turn', steered.length === 0 && /model/.test(dh.state(d1.key)), dh.state(d1.key))
+  grant()
+  await until(() => steered.length === 1)
+  check('dsh: then the bridge steers it into the session', /for dsh/.test(steered[0]?.content[0].text) && steered[0].source.producer === 'xlm-bridge' && Object.isFrozen(steered[0]) && dh.unreadCount(d1.key) === 0, steered)
+  stops.forEach(stop => stop())
+  await sleep(400)
+  grant = undefined
+  await dh.send({ me: d0.key, to: d1.key, body: 'dsh is closed' })
+  await sleep(80)
+  check('dsh: with DSH closed no model is loaded and the mail stays readable', !grant && /DSH/.test(dh.state(d1.key)) && dh.unreadCount(d1.key) === 1, dh.state(d1.key))
+  check('dsh: and ac-inbox reads it', /dsh is closed/.test(dh.drain(d1.key)))
+
+  // ---- One address per session, and a fork gets none of its parent's
+  const single = hub('one')
+  const o0 = single.register({ label: 's', wake: 'mailbox' })
+  const first = single.register({ label: 'first', wake: 'mailbox' })
+  single.observe({ 'x-session-id': 'ses_one123456' }, first.marker, 't1')
+  const again = single.register({ label: 'again', wake: 'mailbox' })
+  await single.send({ me: o0.key, to: again.key, body: 'sent to the second' })
+  single.observe({ 'x-session-id': 'ses_one123456' }, first.marker + again.marker, 't1')
+  check('a second registration of a session is folded into the first', single.agents().length === 2 && !single.agents().some(a => a.key === again.key), single.agents())
+  await single.send({ me: o0.key, to: again.key, body: 'sent to the second, later' })
+  check('and the extra address still reaches the same mailbox', /sent to the second[\s\S]*later/.test(single.drain(first.key)))
+
+  const forkCall = (name, args, agent) => handlers['tools/pre-execute']({ name, arguments: args, agent: { id: agent } }, async () => ({ kind: 'allow' }))
+  check('dsh: the owner of an address may use it', (await forkCall('mcp__xlm-studio__ac-inbox', { me: d2.key }, 'session-two')).kind === 'allow')
+  check('dsh: a fork may not', (await forkCall('mcp__xlm-studio__ac-forget', { me: d2.key }, 'session-fork')).kind === 'deny')
+  check('dsh: nor through the control script', (await forkCall('bash', { command: `node x/xlm-studio-control.cjs ac-inbox '{"me":"${d2.key}"}'` }, 'session-fork')).kind === 'deny')
+  const call = { name: 'mcp__xlm-studio__ac-register', arguments: { label: 'a' }, agent: { id: 'session-two' } }
+  await handlers['tools/execute'](call, async () => 'ran')
+  check('dsh: registering carries the session id', call.arguments.session === 'session-two' && call.arguments.label === 'a', call.arguments)
+
   // ---- Tailnet
   const port = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }) })
   const srv = hub('server')

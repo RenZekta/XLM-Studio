@@ -29,6 +29,8 @@ import { freePort, gatewayPortFor } from './chatGateway'
 import { createModelMemory, type MemoryModel } from './modelMemory'
 import { createAgentHub, type AgentHub } from './agents/hub'
 import { createCarriers, type Carriers } from './agents/carriers'
+import dshBridgeSource from './agents/dshBridge.raw.mjs?raw'
+import { pathToFileURL } from 'url'
 import type { AgentMessagingSettings, AgentMessagingStatus } from '../shared/agentMessages'
 import { initMcpLayer, registerMcpHandlers } from './mcpServer'
 import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
@@ -8607,6 +8609,17 @@ export function registerIpcHandlers(): void {
       return { context: n > 0 ? n : null, chatTemplate: typeof meta?.chatTemplate === 'string' ? meta.chatTemplate : null }
     },
     templatesDir: TEMPLATES_DIR,
+    dshBridge: () => {
+      const agentsDir = join(APP_ROOT, 'agents')
+      const file = join(agentsDir, 'dsh-bridge.mjs')
+      let had = ''
+      try { had = readFileSync(file, 'utf-8') } catch { /* first time */ }
+      if (had !== dshBridgeSource) {
+        mkdirSync(agentsDir, { recursive: true })
+        writeFileSync(file, dshBridgeSource)
+      }
+      return { module: pathToFileURL(file).href, agentsDir }
+    },
     log: ({ id, name, line, app }) => {
       sendServerLog({ id, name, stream: app ? 'app' : 'stdout', line, ts: Date.now() })
     }

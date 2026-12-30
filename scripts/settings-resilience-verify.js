@@ -61,6 +61,8 @@ esbuild.buildSync({
   alias: { electron: stubPath },
   // jsonc-parser ships a UMD build whose internal requires esbuild cannot inline
   external: ['jsonc-parser'],
+  // ipc.ts imports the DSH plugin's source as text (Vite's ?raw).
+  loader: { '.raw.mjs': 'text' },
   logLevel: 'error'
 })
 

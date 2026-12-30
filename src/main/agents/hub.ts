@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'fs'
 import { hostname, homedir } from 'os'
 import { join } from 'path'
 import type { AgentEntry, AgentMessagingSettings, AgentRecord, AgentSubscription } from '../../shared/agentMessages'
@@ -29,7 +29,7 @@ export interface HubDeps {
   log: (message: string) => void
   // The OS keystore, for the API key and shared secret at rest.
   secrets?: { seal: (value: string) => string; open: (value: string) => string }
-  timing?: { busyMs: number; holdMs: number; home?: string }
+  timing?: { busyMs: number; holdMs: number; home?: string; bridgeMs?: number }
 }
 
 export interface Inbound { from: string; subject?: string; body?: string; thread?: string | null; to?: string }
@@ -76,8 +76,13 @@ export function dispatchText(r: { to: string; detail: string; id: string; thread
 
 export function createAgentHub(deps: HubDeps) {
   const timing = deps.timing ?? { busyMs: 15_000, holdMs: 60_000 }
-  const inject = (a: AgentEntry, mail: { text: string }[]) =>
-    steer({ harness: a.harness!, session: a.session!, message: mail.map(m => m.text).join('\n\n---\n\n'), home })
+  // DSH has no door from outside: released mail is moved to an outbox that the bridge inside DSH drains.
+  const inject = async (a: AgentEntry, mail: { name: string; text: string }[]) => {
+    if (a.harness !== 'dsh') return steer({ harness: a.harness!, session: a.session!, message: mail.map(m => m.text).join('\n\n---\n\n'), home })
+    mkdirSync(outbox(a.key), { recursive: true })
+    for (const m of mail) renameSync(join(box(a.key), m.name), join(outbox(a.key), m.name))
+    return true
+  }
   const home = timing.home ?? homedir()
   const file = (name: string) => join(deps.dir, name)
   mkdirSync(file('mail'), { recursive: true })
@@ -105,6 +110,28 @@ export function createAgentHub(deps: HubDeps) {
   try { processed = new Set(readFileSync(file('processed.txt'), 'utf8').split('\n').filter(Boolean)) } catch { processed = new Set() }
 
   const saveAgents = () => write('agents.json', Object.fromEntries(agents))
+  // One address per session. A repeat registration that could not name its session is folded into the
+  // first one once the session is known; the extra address keeps working as another name for it.
+  const aliases = new Map(Object.entries(read<Record<string, string>>('aliases.json', {})))
+  const real = (key: string): string => aliases.get(key) ?? key
+  const fold = (a: AgentEntry): AgentEntry => {
+    const first = a.session ? [...agents.values()].find(x => x.session === a.session) : undefined
+    if (!first || first === a) return a
+    first.label = a.label
+    first.harness ??= a.harness
+    first.cwd ??= a.cwd
+    first.template = a.template ?? first.template
+    const mail = unread(a.key)
+    if (mail.length) mkdirSync(box(first.key), { recursive: true })
+    for (const m of mail) renameSync(join(box(a.key), m.name), join(box(first.key), m.name))
+    agents.delete(a.key)
+    for (const [from, to] of [...aliases]) if (to === a.key) aliases.set(from, first.key)
+    aliases.set(a.key, first.key)
+    write('aliases.json', Object.fromEntries(aliases))
+    saveAgents()
+    if (mail.length) void wake(first.key)
+    return first
+  }
   const seen = new Map(Object.entries(read<Record<string, string[]>>('seen.json', {})).map(([key, refs]) => [key, new Set(refs)]))
   const knows = (key: string, text: string): boolean => {
     const url = eventUrl(text)
@@ -118,11 +145,15 @@ export function createAgentHub(deps: HubDeps) {
 
   // ----- Mailboxes -----
   const box = (key: string) => join(deps.dir, 'mail', key)
-  const unread = (key: string): { name: string; text: string }[] => {
+  const outbox = (key: string) => join(deps.dir, 'dsh', key)
+  const mailIn = (dir: string): { name: string; text: string }[] => {
     let names: string[] = []
-    try { names = readdirSync(box(key)).filter(n => n.endsWith('.md')).sort() } catch { /* no mail yet */ }
-    return names.map(name => ({ name, text: readFileSync(join(box(key), name), 'utf8') }))
+    try { names = readdirSync(dir).filter(n => n.endsWith('.md')).sort() } catch { /* no mail yet */ }
+    return names.flatMap(name => {
+      try { return [{ name, text: readFileSync(join(dir, name), 'utf8') }] } catch { return [] }   // the bridge took it
+    })
   }
+  const unread = (key: string) => mailIn(box(key))
   const put = (key: string, id: string, text: string) => {
     mkdirSync(box(key), { recursive: true })
     writeFileSync(join(box(key), `${Date.now()}-${id}.md`), text)
@@ -133,6 +164,10 @@ export function createAgentHub(deps: HubDeps) {
   const dropSeen = (key: string) => take(key, unread(key).filter(m => m.text.includes(`from: subscribe@`) && knows(key, m.text)).map(m => m.name))
 
   // ----- Waking -----
+  const reachable = (harness: string): boolean => harness === 'dsh' || !!DOORS[harness]
+  const bridgeAlive = (): boolean => {
+    try { return Date.now() - statSync(join(deps.dir, 'dsh', 'alive')).mtimeMs < (timing.bridgeMs ?? 30_000) } catch { return false }
+  }
   const waking = new Map<string, string>()   // key -> what it is waiting on
   const failed = new Map<string, string>()
   const wakes = new Map<string, number[]>()
@@ -142,6 +177,12 @@ export function createAgentHub(deps: HubDeps) {
   const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms).unref?.())
 
   function locate(a: AgentEntry): boolean {
+    // Written by the DSH bridge while the session's ac-register call returned.
+    const dsh = read<{ session?: string }>(join('dsh', a.key + '.json'), {}).session
+    if (dsh) {
+      if (a.harness !== 'dsh' || a.session !== dsh) { a.harness = 'dsh'; a.session = dsh; saveAgents() }
+      return fold(a) === a
+    }
     if (a.session && a.harness && !needsCwd(a.harness)) return true
     // The session file's folder is the one that counts, wherever the agent was when it registered.
     const found = findSession({ session: a.session, marker: a.marker, cwd: a.cwd }, home)
@@ -150,12 +191,12 @@ export function createAgentHub(deps: HubDeps) {
     a.harness = found.harness
     a.cwd = found.cwd ?? a.cwd
     saveAgents()
-    return true
+    return fold(a) === a
   }
 
   const isBusy = (a: AgentEntry): boolean => {
     if (a.session && (busyUntil.get(a.session) ?? 0) > Date.now()) return true
-    const found = a.session && findSession({ session: a.session }, home)
+    const found = a.session && a.harness !== 'dsh' && findSession({ session: a.session, cwd: a.cwd }, home)
     return !!found && Date.now() - found.modified < timing.busyMs
   }
 
@@ -168,13 +209,18 @@ export function createAgentHub(deps: HubDeps) {
         const a = agents.get(key)
         dropSeen(key)
         if (!a || !settings.enabled || a.wake === 'mailbox' || unread(key).length === 0) return
-        if (!locate(a) || !a.harness || !a.session || !DOORS[a.harness] || !validSession(a.session)) return
+        if (!locate(a) || !a.harness || !a.session || !reachable(a.harness) || !validSession(a.session)) return
         const recent = (wakes.get(key) ?? []).filter(t => t > Date.now() - 3600_000)
         if (recent.length >= WAKES_PER_HOUR) { failed.set(key, `woken ${WAKES_PER_HOUR} times within an hour; messages wait in the mailbox`); return }
+        if (a.harness === 'dsh' && !bridgeAlive()) {
+          waking.set(key, 'waiting for DSH to run')
+          await sleep(Math.max((timing.bridgeMs ?? 30_000) / 6, 20))
+          continue
+        }
         if (isBusy(a)) {
           // Its model is in use by this very turn, so a server can put the message straight into it.
           const mail = unread(key)
-          if (canSteer(a.harness) && !deps.paused?.() && await inject(a, mail)) {
+          if ((canSteer(a.harness) || a.harness === 'dsh') && !deps.paused?.() && await inject(a, mail)) {
             wakes.set(key, [...recent, Date.now()])
             take(key, mail.map(m => m.name))
             deps.log(`Sent into the running turn of ${key} (${a.harness})`)
@@ -204,9 +250,9 @@ export function createAgentHub(deps: HubDeps) {
         }
         waking.set(key, 'answering')
         wakes.set(key, [...recent, Date.now()])
-        if (canSteer(a.harness) && await inject(a, mail)) {
+        if ((canSteer(a.harness) || a.harness === 'dsh') && await inject(a, mail)) {
           take(key, mail.map(m => m.name))
-          deps.log(`Woke ${key} through the ${a.harness} server`)
+          deps.log(`Woke ${key} through ${a.harness === 'dsh' ? 'the DSH bridge' : `the ${a.harness} server`}`)
           continue
         }
         const door = DOORS[a.harness]
@@ -247,7 +293,7 @@ export function createAgentHub(deps: HubDeps) {
   }
 
   function classify(m: Required<Omit<Inbound, 'to' | 'thread'>> & { thread: string | null; to?: string }): { key: string; reason: string } | { reason: string } {
-    const to = m.to?.trim().toLowerCase()
+    const to = m.to && real(m.to.trim().toLowerCase())
     if (to) return agents.has(to) ? { key: to, reason: 'dm' } : { reason: 'unknown-dm-recipient' }
     if (m.thread && agents.has(threads[m.thread])) return { key: threads[m.thread], reason: 'bound-thread' }
     const owner = settings.ownerAddress.trim().toLowerCase()
@@ -302,6 +348,7 @@ export function createAgentHub(deps: HubDeps) {
         }
         key = name
       }
+      key = real(key)
       if (!agents.has(key) || (!force && processed.has(`${id}@${key}`))) continue
       mark(`${id}@${key}`)
       if (m.from.startsWith('subscribe@') && knows(key, m.body)) {
@@ -364,7 +411,9 @@ export function createAgentHub(deps: HubDeps) {
         changed = true
       }
     }
-    if (changed) saveAgents()
+    if (!changed) return
+    saveAgents()
+    for (const a of [...agents.values()]) if (session && a.session === session) fold(a)
   }
 
   function remember(key: string, refs: string[]): void {
@@ -377,7 +426,7 @@ export function createAgentHub(deps: HubDeps) {
   }
 
   const own = (key: unknown): AgentEntry => {
-    const a = agents.get(String(key ?? '').split('@')[0])
+    const a = agents.get(real(String(key ?? '').split('@')[0]))
     if (!a) throw new AgentError(`Unknown address "${key}". Register first with ac-register and pass the address it returns as "me".`)
     return a
   }
@@ -386,6 +435,10 @@ export function createAgentHub(deps: HubDeps) {
     if (!agents.delete(key)) return false
     for (const [thread, k] of Object.entries(threads)) if (k === key) delete threads[thread]
     rmSync(box(key), { recursive: true, force: true })
+    rmSync(outbox(key), { recursive: true, force: true })
+    rmSync(outbox(key) + '.json', { force: true })
+    for (const [from, to] of [...aliases]) if (to === key) aliases.delete(from)
+    write('aliases.json', Object.fromEntries(aliases))
     write('threads.json', threads)
     saveAgents()
     return true
@@ -418,7 +471,7 @@ export function createAgentHub(deps: HubDeps) {
       if (!sent.ok) throw new AgentError(`Not delivered: ${String(sent.receipt)}`)
       return { sent: to, thread, receipt: sent.receipt }
     }
-    const local = to.split('@')[0]
+    const local = real(to.split('@')[0])
     if (agents.has(local)) {
       // The message keeps its thread, so replies can carry it; identical texts sent twice still arrive.
       const r = await route({ from, to: local, subject, body: o.body, thread: o.thread ?? randomUUID() }, true)
@@ -445,7 +498,8 @@ export function createAgentHub(deps: HubDeps) {
       const a = agents.get(key)
       if (!a) return ''
       return waking.get(key) ?? failed.get(key) ?? (a.wake === 'mailbox' ? 'reads its mailbox'
-        : a.session && a.harness && DOORS[a.harness] ? `woken in ${a.harness}` : 'session not seen yet')
+        : existsSync(outbox(key) + '.json') ? 'woken in dsh'
+          : a.session && a.harness && reachable(a.harness) ? `woken in ${a.harness}` : 'session not seen yet')
     },
     register,
     observe,
@@ -454,8 +508,12 @@ export function createAgentHub(deps: HubDeps) {
     send,
     drain(me: string): string {
       const a = own(me)
-      const mail = unread(a.key)
-      take(a.key, mail.map(m => m.name))
+      // Released to the DSH bridge but not yet delivered counts too.
+      const released = mailIn(outbox(a.key))
+      const waitingMail = unread(a.key)
+      take(a.key, waitingMail.map(m => m.name))
+      released.forEach(m => rmSync(join(outbox(a.key), m.name), { force: true }))
+      const mail = [...released, ...waitingMail]
       return mail.length ? mail.map(m => m.text).join('\n\n---\n\n') : 'inbox empty'
     },
     update(me: string, o: { label?: string; watch?: string; subscribe?: AgentSubscription[]; shareWith?: string[]; members?: string[] }): AgentEntry {

@@ -13,7 +13,7 @@ import {
   type HarnessId, type HarnessMcp, type HarnessProvider, type HarnessSettings, type HarnessState, type HarnessStatus, type HarnessSyncInfo, type SkippedTemplate
 } from '../shared/harnesses'
 import {
-  STRANDS_MODULE, envHasValue, planGooseProviders, setEnvKey, strandsModelModule, strandsOwnsModel, syncCrushConfig, syncStrandsConfig, syncDshPatch, syncGooseConfig, syncKimiConfig, syncKimiMcp, syncOpencodeConfig, syncPiModels, syncQwenSettings,
+  STRANDS_MODULE, envHasValue, planGooseProviders, setEnvKey, strandsModelModule, strandsOwnsModel, syncCrushConfig, syncStrandsConfig, syncDshPatch, type DshBridge, syncGooseConfig, syncKimiConfig, syncKimiMcp, syncOpencodeConfig, syncPiModels, syncQwenSettings,
   type SyncResult
 } from '../shared/harnessConfig'
 import type { BaseUrlOverride, Template } from '../shared/types'
@@ -40,6 +40,8 @@ export interface HarnessDeps {
   templatesDir: string
   // One line for the Logs tab: id and name pick the entry in its source list.
   log: (entry: { id: string; name: string; line: string; app: boolean }) => void
+  // Writes XLM Studio's DSH plugin where DSH can load it, and says where that is.
+  dshBridge?: () => { module: string; agentsDir: string }
 }
 
 const DSH_WEB_PORT = 3080
@@ -877,7 +879,7 @@ async function syncGooseProviders(dir: string, providers: HarnessProvider[]): Pr
   return plan.write.length > 0 || plan.remove.length > 0
 }
 
-async function syncFile(file: ConfigFile, providers: HarnessProvider[], mcp: HarnessMcp | null, createMissing: boolean): Promise<boolean> {
+async function syncFile(file: ConfigFile, providers: HarnessProvider[], mcp: HarnessMcp | null, createMissing: boolean, bridge: DshBridge | null = null): Promise<boolean> {
   if (file.kind === 'goose-providers') return syncGooseProviders(file.path, providers)
   const models = providers.filter(p => p.models.length)
   // The module is wholly ours: no Template left to serve means no file.
@@ -892,10 +894,19 @@ async function syncFile(file: ConfigFile, providers: HarnessProvider[], mcp: Har
   if (text === null && !createMissing) return false
   const result = file.kind === 'strands-model' ? moduleResult(text, strandsModelModule(models))
     : file.kind === 'strands' ? syncStrandsConfig(text, models.length ? join(dirname(file.path), STRANDS_MODULE) : '')
+    : file.kind === 'dsh' ? syncDshPatch(text, providers, mcp, bridge && { ...bridge, legacy: await hasOldDshBridge(dirname(file.path)) })
     : WRITERS[file.kind](text, providers, mcp)
   if (!result.changed) return false
   await writeConfig(file.path, result.text, text !== null && file.kind !== 'strands-model')
   return true
+}
+
+// `dsh plugin add @local/xlm-bridge` records the package in the profile.
+async function hasOldDshBridge(profileDir: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await fsp.readFile(join(profileDir, 'package.json'), 'utf-8'))
+    return !!pkg?.dsh?.profile?.bundles?.includes('@local/xlm-bridge')
+  } catch { return false }
 }
 
 function moduleResult(had: string | null, text: string): SyncResult {
@@ -962,6 +973,13 @@ export function initHarnessManager(deps: HarnessDeps) {
     return { all, h: all.harnesses ?? migrateHarnessSettings(null) }
   }
 
+  // Agent messaging reaches DSH sessions through a plugin inside DSH. It serves the MCP tools and the
+  // control script alike, so it follows the server being on, not skill mode.
+  function bridgeFor(all: SettingsLike, h: HarnessSettings, id: HarnessId): DshBridge | null {
+    if (id !== 'dsh' || !all.mcp?.enabled || !deps.dshBridge) return null
+    try { return { ...deps.dshBridge(), dshHome: dshHome(h) } } catch { return null }
+  }
+
   async function providersNow(all: SettingsLike, h: HarnessSettings): Promise<{ providers: HarnessProvider[]; skipped: SkippedTemplate[] }> {
     const templates = deps.listTemplates() as unknown as Template[]
     // The builder is synchronous, so the trained contexts are looked up first.
@@ -1025,7 +1043,8 @@ export function initHarnessManager(deps: HarnessDeps) {
     pending = false
     for (const { id, files, api } of jobs) {
       const mcp = mcpFor(all, id)
-      const signature = JSON.stringify({ providers, mcp, files, api, pith: api ? [h.pithagorasUrl, h.pithagorasPassword] : null })
+      const bridge = bridgeFor(all, h, id)
+      const signature = JSON.stringify({ providers, mcp, bridge, files, api, pith: api ? [h.pithagorasUrl, h.pithagorasPassword] : null })
       if (!force && written.get(id) === signature) continue
       written.set(id, signature)
       let changed = false
@@ -1039,7 +1058,7 @@ export function initHarnessManager(deps: HarnessDeps) {
         }
       }
       for (const file of files) {
-        try { changed = (await syncFile(file, providers, mcp, true)) || changed } catch (err) {
+        try { changed = (await syncFile(file, providers, mcp, true, bridge)) || changed } catch (err) {
           error = `${file.path}: ${(err as Error).message}`
           written.delete(id)
         }

@@ -171,6 +171,15 @@ const prov = H.buildHarnessProviders([
   const off = H.syncDshPatch(r2.text, [])
   check('dsh: switching off removes only the owned routes', !off.text.includes('xlm-studio') && off.text.includes('MY_KEY'))
   check('dsh: nothing to remove leaves the file alone', H.syncDshPatch('- id: other\n  config: {}\n', []).changed === false)
+  const bridge = { module: 'file:///x/dsh-bridge.mjs', agentsDir: '/x/agents', dshHome: '/x/.dsh' }
+  const b1 = H.syncDshPatch(r.text, prov, null, bridge)
+  check('dsh: the messaging bridge is added once', /xlm-studio-bridge/.test(b1.text) && !/xlm-bridge\b.*disabled|disabled: true/.test(b1.text) && H.syncDshPatch(b1.text, prov, null, bridge).changed === false, b1.text)
+  const b2 = H.syncDshPatch(b1.text, prov, null, { ...bridge, legacy: true })
+  check('dsh: an installed @local/xlm-bridge is switched off', /- id: xlm-bridge\n\s+disabled: true/.test(b2.text) && H.syncDshPatch(b2.text, prov, null, { ...bridge, legacy: true }).changed === false, b2.text)
+  const byHand = H.syncDshPatch("- insert:\n    - id: xlm-bridge\n      name: '@local/xlm-bridge'\n", [], null, bridge)
+  check('dsh: so is one added by hand', /- id: xlm-bridge\n\s+disabled: true/.test(byHand.text), byHand.text)
+  const b3 = H.syncDshPatch(b2.text, [])
+  check('dsh: switching off takes the bridge rows out', !/xlm-studio-bridge|disabled: true/.test(b3.text), b3.text)
   check('dsh: a mapping at the top is refused', throws(() => H.syncDshPatch('plugins:\n  - a\n', prov)))
   check('dsh: invalid YAML is refused', throws(() => H.syncDshPatch('- id: [unclosed\n', prov)))
   const keyed = H.buildHarnessProviders([tpl('A')], input({ override: { enabled: true, port: 1234, serveOnLocalNetwork: false, apiKeyEnabled: true, apiKey: 'sk-1' } })).providers

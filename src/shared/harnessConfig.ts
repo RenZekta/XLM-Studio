@@ -219,7 +219,40 @@ function dropDshMcpHolder(items: unknown[], h: DshMcpHolder): void {
   if (list.items.length === 0 && wrapper.items.length === 1) items.splice(h.index, 1)
 }
 
-export function syncDshPatch(text: string | null, providers: HarnessProvider[], mcp: HarnessMcp | null = null): SyncResult {
+// XLM Studio's own DSH plugin (agent messaging): where the module is and what it is told.
+export interface DshBridge { module: string; agentsDir: string; dshHome: string; legacy?: boolean }
+const DSH_BRIDGE_ID = 'xlm-studio-bridge'
+const DSH_OLD_BRIDGE = { id: 'xlm-bridge', name: '@local/xlm-bridge' }
+
+// The bridge row, and the switch that turns off the package it replaces (that one delivers past the
+// model queue and adds a second register tool).
+function syncDshBridge(doc: Document, seq: YAMLSeq, bridge: DshBridge | null): boolean {
+  let touched = false
+  const isOurs = (row: unknown) => isMap(row) && row.get('id') === DSH_BRIDGE_ID
+  const at = seq.items.findIndex(item => isOurs(item) || !!insertSeq(item)?.items.some(isOurs))
+  const row = bridge && { id: DSH_BRIDGE_ID, name: bridge.module, config: { agentsDir: bridge.agentsDir, dshHome: bridge.dshHome } }
+  if (!row) {
+    if (at >= 0) { seq.items.splice(at, 1); touched = true }
+  } else if (at < 0) {
+    seq.items.push(doc.createNode({ insert: [row] })); touched = true
+  } else {
+    const had = insertSeq(seq.items[at])?.items.find(isOurs) as YAMLMap | undefined
+    if (!had || !sameJson(had.toJSON(), row)) { seq.items[at] = replaceNode(doc, seq.items[at], { insert: [row] }); touched = true }
+  }
+
+  const legacy = !!bridge && (!!bridge.legacy || seq.items.some(item => insertSeq(item)?.items.some(r => isMap(r) && r.get('name') === DSH_OLD_BRIDGE.name)))
+  const off = seq.items.findIndex(item => isMap(item) && item.get('id') === DSH_OLD_BRIDGE.id && item.get('disabled') === true)
+  if (legacy && off < 0) {
+    const node = doc.createNode({ id: DSH_OLD_BRIDGE.id, disabled: true }) as YAMLMap
+    node.commentBefore = ' XLM Studio: replaced by xlm-studio-bridge'
+    seq.items.push(node); touched = true
+  } else if (!legacy && off >= 0 && String((seq.items[off] as YAMLMap).commentBefore ?? '').includes('XLM Studio')) {
+    seq.items.splice(off, 1); touched = true
+  }
+  return touched
+}
+
+export function syncDshPatch(text: string | null, providers: HarnessProvider[], mcp: HarnessMcp | null = null, bridge: DshBridge | null = null): SyncResult {
   const original = text ?? ''
   const doc = original.trim() ? parseDocument(original) : new Document(new YAMLSeq())
   if (doc.errors.length) throw new HarnessConfigError('cordis.patch.yml is not valid YAML, so it was left unchanged')
@@ -293,6 +326,8 @@ export function syncDshPatch(text: string | null, providers: HarnessProvider[], 
       touched = true
     }
   }
+
+  if (syncDshBridge(doc, seq, bridge)) touched = true
 
   if (!touched) return { text: original, changed: false }
   const out = doc.toString({ lineWidth: 0 })
