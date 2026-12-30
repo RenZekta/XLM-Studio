@@ -5203,6 +5203,7 @@ export function registerIpcHandlers(): void {
     templateName: id => getLiveTemplateName(id) ?? null,
     findTemplate: name => listTemplatesImpl().find(t => t.id === name || t.name === name || templateModelId(t as any) === name)?.id ?? null,
     findCommand,
+    paused: () => !!reverseProxy?.queue.waiting,
     sendPeer: (node, payload) => carriers!.sendPeer(node, payload),
     sendEmail: (to, subject, body) => carriers!.sendEmail(to, subject, body),
     sendGit: (channel, message) => carriers!.sendGit(channel, message),

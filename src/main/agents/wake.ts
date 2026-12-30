@@ -26,6 +26,78 @@ export const DOORS: Record<string, Door> = {
   codex: { binary: 'codex', args: (s, p) => ['queue', '--thread', s, '--message', p], stdin: false }
 }
 
+// The env names of the agent-communication watcher, so a setup made for it carries over.
+export const setting = (name: string, env: NodeJS.ProcessEnv = process.env): string | undefined => env['AC_' + name] || undefined
+
+// The harness's own binary, unless AC_<HARNESS>_CMD names another.
+export const commandFor = (harness: string, env: NodeJS.ProcessEnv = process.env): string =>
+  setting(`${harness === 'opencode' ? 'OC' : harness.toUpperCase()}_CMD`, env) ?? DOORS[harness].binary
+
+interface Steer {
+  url: string
+  headers: Record<string, string>
+  body: unknown
+  // Whether the answer means the session has the message.
+  delivered: (text: string, status: number) => boolean
+}
+
+const json = (text: string): any => { try { return JSON.parse(text) } catch { return undefined } }
+
+// Harnesses with a server take a message into a live session, mid-turn included.
+const bearer = (token: string | undefined, scheme = 'Bearer'): Record<string, string> => (token ? { authorization: `${scheme} ${token}` } : {})
+
+const STEERS: Record<string, (session: string, text: string, env: NodeJS.ProcessEnv, home: string) => Steer | null> = {
+  opencode(session, text, env) {
+    const password = setting('OC_PASSWORD', env) ?? env.OPENCODE_SERVER_PASSWORD
+    return {
+      // Not /api/session/<id>/prompt: that one answers 200 once the message is filed, whether or not
+      // anything runs it. This one starts an idle session and joins a running turn.
+      url: `${setting('OC_BASE', env) ?? 'http://127.0.0.1:4096'}/session/${session}/prompt_async`,
+      headers: bearer(password && Buffer.from('opencode:' + password).toString('base64'), 'Basic'),
+      body: { parts: [{ type: 'text', text }] },
+      // A build without the route answers 200 with its web page.
+      delivered: (_, status) => status === 204
+    }
+  },
+  kimi(session, text, env, home) {
+    let token = setting('KIMI_TOKEN', env)
+    if (!token) {
+      try { token = readFileSync(join(env.KIMI_CODE_HOME || join(home, '.kimi-code'), 'server.token'), 'utf8').trim() } catch { return null }
+    }
+    return {
+      url: `${setting('KIMI_BASE', env) ?? 'http://127.0.0.1:58627'}/api/v1/sessions/${session}/steer`,
+      headers: bearer(token),
+      body: { content: [{ type: 'text', text }] },
+      // The server answers 200 and puts the verdict in `code`.
+      delivered: answer => json(answer)?.code === 0
+    }
+  },
+  qwen(session, text, env) {
+    return {
+      url: `${setting('QWEN_BASE', env) ?? 'http://127.0.0.1:4170'}/session/${session}/prompt`,
+      headers: bearer(env.QWEN_SERVER_TOKEN),
+      body: { prompt: [{ type: 'text', text }] },
+      delivered: answer => json(answer) !== undefined
+    }
+  }
+}
+
+export const canSteer = (harness: string): boolean => harness in STEERS
+
+// False when no server takes it: none running, a session it does not know, or a refusal.
+export async function steer(o: { harness: string; session: string; message: string; home?: string; env?: NodeJS.ProcessEnv }): Promise<boolean> {
+  if (!validSession(o.session)) return false
+  const request = STEERS[o.harness]?.(o.session, o.message, o.env ?? process.env, o.home ?? homedir())
+  if (!request) return false
+  try {
+    const res = await fetch(request.url, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...request.headers }, body: JSON.stringify(request.body),
+      signal: AbortSignal.timeout(15_000), redirect: 'error'
+    })
+    return res.ok && request.delivered(await res.text(), res.status)
+  } catch { return false }
+}
+
 export const validSession = (s: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_.-]{5,127}$/.test(s)
 // pi and qwen keep sessions per project and resume them only from that folder, as does kimi.
 export const needsCwd = (harness: string): boolean => harness === 'pi' || harness === 'qwen' || harness === 'kimi'

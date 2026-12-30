@@ -4,7 +4,7 @@ import { hostname, homedir } from 'os'
 import { join } from 'path'
 import type { AgentEntry, AgentMessagingSettings, AgentRecord, AgentSubscription } from '../../shared/agentMessages'
 import { eventUrl, githubRefs, hasSeen } from './seen'
-import { DOORS, findSession, harnessOfUserAgent, needsCwd, runDoor, validSession } from './wake'
+import { canSteer, commandFor, DOORS, findSession, harnessOfUserAgent, needsCwd, runDoor, setting, steer, validSession } from './wake'
 
 // Addresses, routing and mailboxes of the agents using XLM Studio. An address is minted here; an agent
 // never chooses one. A message that wakes an agent waits in the model queue until its model can load.
@@ -20,6 +20,8 @@ export interface HubDeps {
   templateName: (id: string) => string | null
   findTemplate: (nameOrId: string) => string | null
   findCommand: (name: string) => Promise<string | null>
+  // True while `wait` holds the queue, when no message is put into a running turn either.
+  paused?: () => boolean
   // Delivery to another machine, over the tailnet.
   sendPeer: (node: string, payload: Record<string, unknown>) => Promise<{ ok: boolean; receipt: unknown }>
   sendEmail: (to: string, subject: string, body: string) => Promise<string | null>
@@ -74,6 +76,8 @@ export function dispatchText(r: { to: string; detail: string; id: string; thread
 
 export function createAgentHub(deps: HubDeps) {
   const timing = deps.timing ?? { busyMs: 15_000, holdMs: 60_000 }
+  const inject = (a: AgentEntry, mail: { text: string }[]) =>
+    steer({ harness: a.harness!, session: a.session!, message: mail.map(m => m.text).join('\n\n---\n\n'), home })
   const home = timing.home ?? homedir()
   const file = (name: string) => join(deps.dir, name)
   mkdirSync(file('mail'), { recursive: true })
@@ -165,11 +169,21 @@ export function createAgentHub(deps: HubDeps) {
         dropSeen(key)
         if (!a || !settings.enabled || a.wake === 'mailbox' || unread(key).length === 0) return
         if (!locate(a) || !a.harness || !a.session || !DOORS[a.harness] || !validSession(a.session)) return
-        const bin = await deps.findCommand(DOORS[a.harness].binary)
-        if (!bin) { failed.set(key, `${DOORS[a.harness].binary} was not found`); return }
-        if (isBusy(a)) { waking.set(key, 'waiting for the agent to finish'); await sleep(Math.max(timing.busyMs / 3, 20)); continue }
         const recent = (wakes.get(key) ?? []).filter(t => t > Date.now() - 3600_000)
         if (recent.length >= WAKES_PER_HOUR) { failed.set(key, `woken ${WAKES_PER_HOUR} times within an hour; messages wait in the mailbox`); return }
+        if (isBusy(a)) {
+          // Its model is in use by this very turn, so a server can put the message straight into it.
+          const mail = unread(key)
+          if (canSteer(a.harness) && !deps.paused?.() && await inject(a, mail)) {
+            wakes.set(key, [...recent, Date.now()])
+            take(key, mail.map(m => m.name))
+            deps.log(`Sent into the running turn of ${key} (${a.harness})`)
+            continue
+          }
+          waking.set(key, 'waiting for the agent to finish')
+          await sleep(Math.max(timing.busyMs / 3, 20))
+          continue
+        }
 
         waking.set(key, 'waiting for its model')
         const release = a.template ? await deps.turn(a.template) : null
@@ -190,11 +204,20 @@ export function createAgentHub(deps: HubDeps) {
         }
         waking.set(key, 'answering')
         wakes.set(key, [...recent, Date.now()])
+        if (canSteer(a.harness) && await inject(a, mail)) {
+          take(key, mail.map(m => m.name))
+          deps.log(`Woke ${key} through the ${a.harness} server`)
+          continue
+        }
         const door = DOORS[a.harness]
+        const command = commandFor(a.harness)
+        const bin = command === door.binary ? await deps.findCommand(command) : command
+        if (!bin) { letGo(); failed.set(key, `${command} was not found`); return }
         const result = await runDoor({
           bin, harness: a.harness, session: a.session, cwd: a.cwd,
           prompt: door.stdin ? `New agent message for ${key} follows.` : `New agent message for ${key}. Read it with the ac-inbox tool, me=${key}.`,
-          message: mail.map(m => m.text).join('\n\n---\n\n')
+          message: mail.map(m => m.text).join('\n\n---\n\n'),
+          timeoutMs: Number(setting('DOOR_TIMEOUT')) * 1000 || undefined
         })
         letGo()
         if (!result.ok) {
