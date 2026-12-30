@@ -5123,7 +5123,7 @@ export function registerIpcHandlers(): void {
   }
 
   modelMemory = createModelMemory({
-    storePath: join(DATA_ROOT, 'memory-use.json'),
+    storePath: join(APP_ROOT, 'memory-use.json'),
     describe: memoryModel,
     machine: async () => {
       const [gpu, ram] = await Promise.all([getVramInfoImpl(), getSystemRamImpl()])
@@ -5181,7 +5181,8 @@ export function registerIpcHandlers(): void {
     if (!grant || !('release' in grant)) throw new Error(grant?.error ?? 'the model could not be loaded')
     return grant.release
   }
-  const messagingDir = join(DATA_ROOT, 'agents')
+  // Sessions, mailboxes and keys belong to this machine, so they stay out of a shared data folder.
+  const messagingDir = join(APP_ROOT, 'agents')
   const messagingLog = (message: string) => emitAppLog('agent-messaging', 'Agent messaging', message)
   agentHub = createAgentHub({
     dir: messagingDir,
