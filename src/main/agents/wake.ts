@@ -23,6 +23,8 @@ export const DOORS: Record<string, Door> = {
   kimi: { binary: 'kimi', args: (s, p) => ['-S', s, '-p', p], stdin: false },
   crush: { binary: 'crush', args: (s, p) => ['run', '-s', s, p], stdin: true },
   claude: { binary: 'claude', args: (s, p) => ['-p', '--resume', s, p], stdin: true },
+  // No prompt argument: strands reads stdin only when none is given.
+  strands: { binary: 'strands', args: s => ['-p', '--session-id', s], stdin: true },
   codex: { binary: 'codex', args: (s, p) => ['queue', '--thread', s, '--message', p], stdin: false }
 }
 
@@ -104,8 +106,8 @@ export async function steer(o: { harness: string; session: string; message: stri
 }
 
 export const validSession = (s: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_.-]{5,127}$/.test(s)
-// pi and qwen keep sessions per project and resume them only from that folder, as does kimi.
-export const needsCwd = (harness: string): boolean => harness === 'pi' || harness === 'qwen' || harness === 'kimi'
+// pi, qwen and strands keep sessions per project and resume them only from that folder, as does kimi.
+export const needsCwd = (harness: string): boolean => harness === 'pi' || harness === 'qwen' || harness === 'kimi' || harness === 'strands'
 
 export function harnessOfUserAgent(ua: string): string | undefined {
   return /^pi\//.test(ua) ? 'pi' : /^opencode\//i.test(ua) ? 'opencode' : /^QwenCode\//.test(ua) ? 'qwen' : /^kimi-code/.test(ua) ? 'kimi'
@@ -125,9 +127,39 @@ function firstLine(file: string): any {
   } catch { return null }
 }
 
+type SessionFile = { harness: string; session: string; file: string; cwd?: string; modified: number }
+
+// Strands keeps sessions in the project (.agent/sessions) and lists the projects of its interactive
+// runs under ~/.strands/sessions. A print-mode run is listed nowhere, so the agent's folder is looked
+// at too.
+function strandsFiles(home: string, cwd?: string): SessionFile[] {
+  const root = join(home, '.strands', 'sessions')
+  const dirs = new Map<string, string>()   // sessions folder -> project
+  if (cwd) dirs.set(join(cwd, '.agent', 'sessions'), cwd)
+  for (const name of list(root)) {
+    const entry = name.startsWith('external-') && name.endsWith('.json') ? join(root, name) : join(root, name, 'workspace.json')
+    try {
+      const doc = JSON.parse(readFileSync(entry, 'utf8'))
+      if (typeof doc.workspace === 'string') dirs.set(doc.directory ?? join(root, name), doc.workspace)
+    } catch { /* not a listing */ }
+  }
+  const out: SessionFile[] = []
+  for (const [dir, project] of dirs) {
+    for (const session of list(dir)) {
+      const agents = join(dir, session, 'scopes', 'agent')
+      for (const agent of list(agents)) {
+        const file = join(agents, agent, 'snapshots', 'snapshot_latest.json')
+        const modified = mtime(file)
+        if (modified) out.push({ harness: 'strands', session, file, cwd: project, modified })
+      }
+    }
+  }
+  return out
+}
+
 // Every session file of the harnesses that keep one, newest first.
-function sessionFiles(home: string): { harness: string; session: string; file: string; cwd?: string; modified: number }[] {
-  const out: { harness: string; session: string; file: string; cwd?: string; modified: number }[] = []
+function sessionFiles(home: string, cwd?: string): SessionFile[] {
+  const out: SessionFile[] = strandsFiles(home, cwd)
   const pi = join(home, '.pi', 'agent', 'sessions')
   for (const dir of list(pi)) {
     for (const name of list(join(pi, dir))) {
@@ -153,9 +185,9 @@ function sessionFiles(home: string): { harness: string; session: string; file: s
   return out.sort((a, b) => b.modified - a.modified)
 }
 
-export function findSession(want: { session?: string; marker?: string }, home = homedir()): Session | null {
+export function findSession(want: { session?: string; marker?: string; cwd?: string }, home = homedir()): Session | null {
   const since = Date.now() - 24 * 3600_000
-  for (const s of sessionFiles(home)) {
+  for (const s of sessionFiles(home, want.cwd)) {
     let hit = !!want.session && s.session === want.session
     if (!hit && !want.session && want.marker && s.modified >= since) {
       try { hit = statSync(s.file).size < 50 * 1024 * 1024 && readFileSync(s.file, 'utf8').includes(want.marker) } catch { /* unreadable */ }

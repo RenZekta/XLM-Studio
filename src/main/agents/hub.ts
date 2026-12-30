@@ -144,7 +144,7 @@ export function createAgentHub(deps: HubDeps) {
   function locate(a: AgentEntry): boolean {
     if (a.session && a.harness && !needsCwd(a.harness)) return true
     // The session file's folder is the one that counts, wherever the agent was when it registered.
-    const found = findSession({ session: a.session, marker: a.marker }, home)
+    const found = findSession({ session: a.session, marker: a.marker, cwd: a.cwd }, home)
     if (!found) return !!a.session && (!needsCwd(a.harness ?? '') || !!a.cwd)
     a.session = found.session
     a.harness = found.harness

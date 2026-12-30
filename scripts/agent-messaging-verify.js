@@ -214,6 +214,35 @@ async function main() {
   await until(() => ran().length === 1)
   check('and so is one whose server is down', ran()[0]?.argv.slice(0, 3).join(' ') === 'run -s ses_down12345678', ran())
 
+  // ---- Strands: found through its session list, resumed with the message on stdin alone
+  const project = path.join(tmp, 'strands-project')
+  const strandsSession = (id, marker) => {
+    const dir = path.join(project, '.agent', 'sessions', id, 'scopes', 'agent', 'agent', 'snapshots')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'snapshot_latest.json')
+    fs.writeFileSync(file, JSON.stringify({ data: { messages: [marker] } }))
+    const old = new Date(Date.now() - 60_000)
+    fs.utimesSync(file, old, old)
+  }
+  const sh = hub('strands')
+  const s1 = sh.register({ label: 's', wake: 'mailbox' })
+  const sa = sh.register({ label: 'strands' })
+  strandsSession('strands-abc123', sa.marker)
+  fs.mkdirSync(path.join(home, '.strands', 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.strands', 'sessions', 'external-1.json'), JSON.stringify({ version: 1, directory: path.join(project, '.agent', 'sessions'), workspace: project }))
+  fs.rmSync(runs, { force: true })
+  await sh.send({ me: s1.key, to: sa.key, body: 'for strands' })
+  await until(() => ran().length === 1 && sh.unreadCount(sa.key) === 0)
+  run = ran()[0]
+  check('strands: resumed in its project with the message as the only input', run?.argv.join(' ') === '-p --session-id strands-abc123' && run.stdin.includes('for strands') && fs.realpathSync(run.cwd) === fs.realpathSync(project), run)
+  fs.rmSync(path.join(home, '.strands'), { recursive: true })
+  const sb = sh.register({ label: 'print mode', session: 'strands-def456', harness: 'strands', cwd: project })
+  strandsSession('strands-def456', 'x')
+  fs.rmSync(runs, { force: true })
+  await sh.send({ me: s1.key, to: sb.key, body: 'unlisted' })
+  await until(() => ran().length === 1)
+  check('strands: a session listed nowhere is found in the agent folder', ran()[0]?.argv.join(' ') === '-p --session-id strands-def456', ran())
+
   // ---- Tailnet
   const port = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }) })
   const srv = hub('server')
