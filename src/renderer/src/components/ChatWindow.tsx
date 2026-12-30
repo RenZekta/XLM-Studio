@@ -38,7 +38,6 @@ export default function ChatWindow({ url, template }: { url: string; template?: 
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
 
   const [copied, setCopied] = useState(false)
-  const [reloadKey, setReloadKey] = useState(0)
 
   // Mount a tab only after its origin reset. An explicit Open Chat request
   // removes an existing URL first, so the next mount is a real reload.
@@ -125,8 +124,9 @@ export default function ChatWindow({ url, template }: { url: string; template?: 
     window.api.openExternal(activeTab)
   }
 
+  // Each frame mounts again, after the reset, when it is next shown.
   const handleReload = () => {
-    setReloadKey(prev => prev + 1)
+    setLoadedTabs(new Set())
   }
 
   const handleCloseTab = (tabUrl: string, e: React.MouseEvent) => {
@@ -644,7 +644,7 @@ export default function ChatWindow({ url, template }: { url: string; template?: 
           
           return (
             <iframe
-              key={`${tab.url}-${tab.revision}-${reloadKey}`}
+              key={`${tab.url}-${tab.revision}`}
               src={tab.url}
               style={{
                 position: 'absolute',

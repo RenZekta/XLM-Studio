@@ -4954,13 +4954,13 @@ export function registerIpcHandlers(): void {
   // for certain a tab's iframe is about to mount for the first time --
   // switching back to an already-open tab never calls this, since no new
   // navigation happens there for the clear to protect.
-  ipcMain.handle('reset-chat-origin', async (_e, url: string) => {
+  // llama.cpp's UI installs a service worker that goes on serving its page on that port, whatever
+  // engine listens there next. A chat frame's worker is stored apart (third-party partitioning), where
+  // clearing by origin does not reach it, so every worker and worker cache is dropped. Conversations
+  // live in other storage and stay.
+  ipcMain.handle('reset-chat-origin', async () => {
     try {
-      const parsed = new URL(url)
-      await session.defaultSession.clearStorageData({
-        origin: `${parsed.protocol}//${parsed.host}`,
-        storages: ['serviceworkers', 'cachestorage']
-      })
+      await session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })
       return { success: true }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }
