@@ -351,6 +351,8 @@ interface AppSettings {
   reverseProxy?: boolean
   // One model at a time through the reverse proxy, even when more would fit in memory.
   soleRun?: boolean
+  // Minutes a model in use keeps its turn after a request, before another may replace it; 0 for none.
+  queueTimeoutMinutes?: number
   // Minutes a model loaded on request may sit unused before it is unloaded; 0 keeps it.
   idleUnloadMinutes?: number
   dataSync?: DataSyncConfig
@@ -471,6 +473,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autostartMainTemplates: false,
   reverseProxy: true,
   idleUnloadMinutes: 30,
+  queueTimeoutMinutes: 5,
   kvCacheCheckpoints: { ...DEFAULT_KV_CACHE_CHECKPOINTS },
   engineOverrides: {},
   harnesses: migrateHarnessSettings(null)
@@ -678,6 +681,7 @@ function mergedSettings(data: any): AppSettings {
     reverseProxy: data.reverseProxy !== false,
     soleRun: !!data.soleRun,
     idleUnloadMinutes: Number.isFinite(data.idleUnloadMinutes) && data.idleUnloadMinutes >= 0 ? data.idleUnloadMinutes : 30,
+    queueTimeoutMinutes: Number.isFinite(data.queueTimeoutMinutes) && data.queueTimeoutMinutes >= 0 ? data.queueTimeoutMinutes : 5,
     ...(data.dataSync ? { dataSync: data.dataSync } : {}),
     ...(Array.isArray(data.harnessOrder) ? { harnessOrder: data.harnessOrder.filter((x: unknown): x is string => typeof x === 'string') } : {}),
     kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
@@ -4787,7 +4791,14 @@ export function registerIpcHandlers(): void {
     const track: TrackRequest = request => {
       const release = reverseProxy!.queue.hold(id)
       const tracked = trackRequest(id)(request)
-      return { progress: tracked.progress, done: result => { release(); tracked.done(result) } }
+      return {
+        progress: tracked.progress,
+        done: result => {
+          reverseProxy!.queue.note(id, { conversation: 'chat', offeredTools: false, calledTools: false, aborted: result.aborted })
+          release()
+          tracked.done(result)
+        }
+      }
     }
     const behind = run.proxied ? { targetPort: run.enginePort, track } : {}
     // Not the model the Template's port answers with, so its chat goes to its engine's port.
@@ -5151,6 +5162,7 @@ export function registerIpcHandlers(): void {
     fits: id => modelMemory!.fits(id),
     uses: (id, tier) => modelMemory!.uses(id, tier),
     soleRun: async () => !!(await loadSettings()).soleRun,
+    queueTimeoutMs: async () => (await loadSettings()).queueTimeoutMinutes! * 60_000,
     idleLimitMs: async () => (await loadSettings()).idleUnloadMinutes! * 60_000,
     observe: (headers, body, templateId) => agentHub?.observe(headers, body, templateId),
     describe: id => {
@@ -5168,7 +5180,7 @@ export function registerIpcHandlers(): void {
   })
   const reverseProxyStatus = async () => {
     const s = await loadSettings()
-    return { enabled: s.reverseProxy !== false, soleRun: !!s.soleRun, idleUnloadMinutes: s.idleUnloadMinutes!, ...reverseProxy!.status(), queue: reverseProxy!.queue.status() }
+    return { enabled: s.reverseProxy !== false, soleRun: !!s.soleRun, idleUnloadMinutes: s.idleUnloadMinutes!, queueTimeoutMinutes: s.queueTimeoutMinutes!, ...reverseProxy!.status(), queue: reverseProxy!.queue.status() }
   }
   // ----- Agent messaging -----
   // A wake waits for its agent's model like a request does. Nothing to wait for when the model is
@@ -5255,6 +5267,17 @@ export function registerIpcHandlers(): void {
     const s = await loadSettings()
     s.idleUnloadMinutes = Math.min(24 * 60, Math.max(0, Math.round(Number(minutes) || 0)))
     await saveSettings(s)
+    return reverseProxyStatus()
+  })
+  ipcMain.handle('set-queue-timeout', async (_e, minutes: number) => {
+    const s = await loadSettings()
+    s.queueTimeoutMinutes = Math.min(24 * 60, Math.max(0, Math.round(Number(minutes) || 0)))
+    await saveSettings(s)
+    reverseProxy!.queue.changed()
+    return reverseProxyStatus()
+  })
+  ipcMain.handle('skip-queue-turn', async () => {
+    reverseProxy!.queue.skipTurn()
     return reverseProxyStatus()
   })
   ipcMain.handle('release-queue-wait', async () => {

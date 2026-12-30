@@ -25,7 +25,7 @@ Save configurations as reusable templates and run several models at once. Launch
 
 On by default (Settings > General). XLM Studio holds your Templates' ports, so a client only needs a Template name as its model: the request loads it, and switches models when needed. A name that fits one Template picks it; any other name goes to the running model, or starts the port's Main Template.
 
-Requests are taken in the order received. Models load side by side when they fit in memory, otherwise they wait their turn. **Sole run** keeps one model at a time. An agent can stall all loading with the `wait` tool, for example around an engine test, and its own Template goes first afterwards. Engines listen on a private port behind the proxy; Templates serving TLS are not proxied. A model loaded by a request is unloaded after 30 idle minutes (adjustable, 0 keeps it); ones you start stay.
+Requests are taken in the order received. Models load side by side when they fit in memory, otherwise they wait their turn. A model in use is not replaced until it has had no request for the queue timeout (5 minutes), so an agent keeps it while its tools run; a final answer from a tool-using agent frees it sooner. **Sole run** keeps one model at a time. An agent can stall all loading with the `wait` tool, for example around an engine test, and its own Template goes first afterwards. Engines listen on a private port behind the proxy; Templates serving TLS are not proxied. A model loaded by a request is unloaded after 30 idle minutes (adjustable, 0 keeps it); ones you start stay.
 
 **Agent Messaging**
 

@@ -3,7 +3,7 @@ import net from 'net'
 import type { Duplex } from 'stream'
 import type { IncomingMessage, ServerResponse } from 'http'
 import { decideRoute, findExact, type Handover, type RouteTemplate } from '../shared/reverseProxy'
-import { isInferencePath, requestModel, ResponseMeter, type Measured, type RequestVia } from '../shared/requestMeter'
+import { conversationOf, isGenerationPath, isInferencePath, requestModel, ResponseMeter, type Measured, type RequestVia } from '../shared/requestMeter'
 import { createModelQueue, QUEUE_TIMING, type QueueDeps, type QueueModel, type Resolution } from './modelQueue'
 
 // Holds the Templates' ports: a request naming a Template starts it and is passed to its engine, which
@@ -257,10 +257,19 @@ export function createReverseProxy(deps: ProxyDeps, timing: Parameters<typeof cr
       grant.release()
       return fail(req, res, 503, 'The model was stopped')
     }
-    res.on('close', grant.release)
     deps.observe?.(req.headers, body, grant.id)
     const track = deps.track(grant.id)({ endpoint: path, model, via: grant.via, waitMs: Date.now() - arrived })
-    forward(req, res, running.enginePort, { body, track })
+    const asked = isGenerationPath(path) ? conversationOf(body) : null
+    const noted: RequestTrack = !asked ? track : {
+      progress: track.progress,
+      done: result => {
+        if ((result.status ?? 200) < 400) queue.note(grant.id, { ...asked, calledTools: !!result.calledTools, aborted: result.aborted })
+        track.done(result)
+      }
+    }
+    forward(req, res, running.enginePort, { body, track: noted })
+    // After forward's own listener, so the answer is noted before the model is given up.
+    res.on('close', grant.release)
   }
 
   const entry = (t: ProxyTemplate) => ({ id: t.modelId, object: 'model', created: 0, owned_by: 'xlm-studio' })

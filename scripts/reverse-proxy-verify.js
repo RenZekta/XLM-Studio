@@ -73,6 +73,15 @@ got = meter('application/json', [[1100, JSON.stringify({ choices: [], timings })
 check('plain JSON: the engine\'s timings', got.exact && got.outputTokens === 5 && got.prefillTps === 2000 && got.ttftMs === null, got)
 got = meter('text/event-stream', [[1500, delta('a')], [1600, delta('b')], [2500, delta('c') + sse({ usage: { prompt_tokens: 50, completion_tokens: 11 } })]])
 check('no timings: speeds from the clock, marked as such', !got.exact && got.prefillTps === 100 && got.genTps === 10, got)
+const opening = [{ role: 'system', content: 's' }, { role: 'user', content: 'task' }]
+const ask = extra => M.conversationOf(Buffer.from(JSON.stringify({ messages: [...opening, ...extra], tools: [{}] })))
+check('a conversation is recognised as it grows', ask([]).conversation === ask([{ role: 'assistant', content: 'x' }]).conversation && ask([]).offeredTools && !M.conversationOf(Buffer.from('{"messages":[]}')).offeredTools)
+const calls = (type, text) => meter(type, [[1100, text]]).calledTools
+check('a tool call is seen in every answer format', calls('text/event-stream', sse({ choices: [{ delta: { tool_calls: [{}] } }] })) &&
+  calls('application/json', JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: {} }] })) &&
+  calls('text/event-stream', sse({ type: 'content_block_start', content_block: { type: 'tool_use' } })) &&
+  calls('text/event-stream', sse({ type: 'response.output_item.done', item: { type: 'function_call' } })) &&
+  !calls('application/json', JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'done' } }] })))
 check('the model is read from JSON and from a form', M.requestModel('application/json', Buffer.from('{"model":"A"}')) === 'A' &&
   M.requestModel('multipart/form-data; boundary=x', Buffer.from('--x\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n--x--')) === 'whisper')
 check('inference paths', ['/v1/chat/completions', '/completion', '/v1/messages', '/v1/responses', '/embeddings'].every(M.isInferencePath) && !['/props', '/slots/0', '/models/load', '/health'].some(M.isInferencePath))
@@ -394,6 +403,66 @@ async function main() {
   await sleep(400)
   check('a model loaded on request is unloaded once idle; one started by hand stays', models.map(m => m.id).join() === 'mine', models)
   q2.close()
+
+  // -- A model in use keeps its turn
+  {
+    const loaded = []
+    const q3 = quick({
+      running: () => loaded, starting: () => undefined,
+      start: async id => { loaded.push({ id, name: id, port: 1, ready: true, byQueue: true }); return { success: true } },
+      stop: async id => { loaded.splice(loaded.findIndex(m => m.id === id), 1) },
+      ready: async () => {}, fits: async () => (loaded.length ? { ok: false, short: 'vram' } : { ok: true }), uses: () => true,
+      soleRun: async () => false, describe: id => ({ name: id, port: 1 }), log: () => {},
+      queueTimeoutMs: async () => 500
+    }, { first: 100, idle: 100, max: 500, settle: 0, finished: 100 })
+    const ask = id => q3.acquire(1, () => ({ target: id, via: 'name' }), () => {})
+    const answer = (grant, calledTools, offeredTools = true, conversation = 'c1') => {
+      q3.note(grant.id, { conversation, offeredTools, calledTools, aborted: false })
+      grant.release()
+    }
+    const now = () => loaded.map(m => m.id).join()
+    const queued = () => { const x = { grant: null }; x.promise = ask('B').then(g => { x.grant = g }); return x }
+
+    answer(await ask('A'), true)
+    let b = queued()
+    await sleep(300)
+    check('a queued model waits while the running one is between tool calls', !b.grant && now() === 'A', now())
+    const one = await ask('A'), two = await ask('A')
+    check('its own requests run side by side meanwhile', one.id === 'A' && two.id === 'A')
+    answer(one, true)
+    await sleep(700)
+    check('a request still running is never cut off', !b.grant && now() === 'A', now())
+    answer(two, true)
+    await sleep(300)
+    check('each request starts the timeout again', !b.grant && now() === 'A', now())
+    check('and the status says whose turn it is', q3.status().blockedBy === 'A', q3.status())
+    await b.promise
+    check('after the timeout the queued model loads', now() === 'B', now())
+    answer(b.grant, false)
+
+    await sleep(200)
+    answer(await ask('A'), true)
+    b = queued()
+    await sleep(50)
+    let a = await ask('A')
+    answer(a, false)
+    answer(await ask('A'), false, false, 'title')
+    await sleep(250)
+    check('a final answer gives the turn up early, side requests included', !!b.grant && now() === 'B', now())
+    answer(b.grant, false)
+
+    await sleep(200)
+    answer(await ask('A'), true)
+    answer(await ask('A'), false, true, 'helper')
+    b = queued()
+    await sleep(250)
+    check('but not while another of its conversations waits on a tool', !b.grant && now() === 'A', now())
+    q3.skipTurn()
+    await sleep(60)
+    check('"Switch now" lets the queue go on', !!b.grant && now() === 'B', now())
+    b.grant.release()
+    q3.close()
+  }
 
   // -- Who may switch
   await reset()

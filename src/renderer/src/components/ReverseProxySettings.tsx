@@ -35,6 +35,21 @@ export default function ReverseProxySettings() {
     </div>
   )
 
+  const minutesRow = (label: string, sub: string, value: number, set: (minutes: number) => Promise<ReverseProxyStatus>) => (
+    <div className="settings-row" style={{ borderBottom: 'none' }}>
+      <div>
+        <div className="settings-row-label">{label}</div>
+        <div className="settings-row-sub">{sub}</div>
+      </div>
+      <input
+        key={value} className="form-input" type="number" min={0} max={1440} style={{ width: 90, flexShrink: 0 }}
+        defaultValue={value} disabled={busy} aria-label={label}
+        onBlur={e => { const minutes = Number(e.target.value); if (e.target.value !== '' && minutes !== value) change(() => set(minutes)) }}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+      />
+    </div>
+  )
+
   return (
     <div className="settings-section">
       <div className="settings-section-title"><ArrowLeftRight /> Reverse proxy</div>
@@ -44,20 +59,12 @@ export default function ReverseProxySettings() {
       {status.enabled && switchRow('Sole run',
         'Load one model at a time. When off, models are loaded side by side if they fit in memory, and stopped only to make room.',
         status.soleRun, window.api.setSoleRun)}
-      {status.enabled && (
-        <div className="settings-row" style={{ borderBottom: 'none' }}>
-          <div>
-            <div className="settings-row-label">Unload idle models after (minutes)</div>
-            <div className="settings-row-sub">Applies to models loaded by a request, not to ones you start. 0 keeps them loaded.</div>
-          </div>
-          <input
-            key={status.idleUnloadMinutes} className="form-input" type="number" min={0} max={1440} style={{ width: 90, flexShrink: 0 }}
-            defaultValue={status.idleUnloadMinutes} disabled={busy} aria-label="Unload idle models after minutes"
-            onBlur={e => { const minutes = Number(e.target.value); if (e.target.value !== '' && minutes !== status.idleUnloadMinutes) change(() => window.api.setIdleUnload(minutes)) }}
-            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
-          />
-        </div>
-      )}
+      {status.enabled && minutesRow('Queue timeout (minutes)',
+        'A model in use is not replaced until it has had no request for this long, or its agent gives a final answer. 0 switches between requests.',
+        status.queueTimeoutMinutes, window.api.setQueueTimeout)}
+      {status.enabled && minutesRow('Unload idle models after (minutes)',
+        'Applies to models loaded by a request, not to ones you start. 0 keeps them loaded.',
+        status.idleUnloadMinutes, window.api.setIdleUnload)}
       {status.ports.length > 0 && (
         <div className="settings-row-sub">
           Listening on {status.ports.length === 1 ? 'port' : 'ports'} {status.ports.join(', ')}.

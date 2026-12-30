@@ -200,6 +200,8 @@ interface LlamaCppApi {
   setReverseProxy: (enabled: boolean) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
   setSoleRun: (enabled: boolean) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
   releaseQueueWait: () => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  setQueueTimeout: (minutes: number) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
+  skipQueueTurn: () => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
   setIdleUnload: (minutes: number) => Promise<import('../../shared/reverseProxy').ReverseProxyStatus>
   getAgentMessaging: () => Promise<import('../../shared/agentMessages').AgentMessagingStatus>
   saveAgentMessaging: (settings: import('../../shared/agentMessages').AgentMessagingSettings) => Promise<import('../../shared/agentMessages').AgentMessagingStatus>

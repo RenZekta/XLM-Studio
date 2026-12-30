@@ -255,6 +255,8 @@ const api = {
   setReverseProxy: (enabled: boolean) => ipcRenderer.invoke('set-reverse-proxy', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   setSoleRun: (enabled: boolean) => ipcRenderer.invoke('set-sole-run', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   releaseQueueWait: () => ipcRenderer.invoke('release-queue-wait') as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  setQueueTimeout: (minutes: number) => ipcRenderer.invoke('set-queue-timeout', minutes) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  skipQueueTurn: () => ipcRenderer.invoke('skip-queue-turn') as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   setIdleUnload: (minutes: number) => ipcRenderer.invoke('set-idle-unload', minutes) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   // ----- Agent messaging -----
   getAgentMessaging: () => ipcRenderer.invoke('get-agent-messaging') as Promise<import('../shared/agentMessages').AgentMessagingStatus>,

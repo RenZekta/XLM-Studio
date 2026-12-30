@@ -7,6 +7,10 @@ import type { RouteVia } from '../shared/reverseProxy'
 // A model that has just answered is left a few seconds before it is stopped: the answer may be the call
 // that sends `wait`.
 //
+// A model that is in use keeps its turn: it is not stopped for another until no request has come for it
+// for the queue timeout, so an agent is not cut off while its tools run. An agent whose answer calls no
+// tool has finished, and gives the turn up sooner.
+//
 // A model the queue loaded is stopped once it has been idle for the set time.
 //
 // `wait` stalls all loading, for a job that needs the machine (an engine test). Explicit starts (the UI,
@@ -27,6 +31,8 @@ export interface QueueDeps {
   fits: (id: string) => Promise<{ ok: true } | { ok: false; short: Tier }>
   uses: (id: string, tier: Tier) => boolean
   soleRun: () => Promise<boolean>
+  // How long a model in use keeps its turn after a request; 0 for not at all.
+  queueTimeoutMs?: () => Promise<number>
   // How long a model the queue loaded may sit unused; 0 for ever.
   idleLimitMs?: () => Promise<number>
   describe: (id: string) => { name: string; port: number } | null
@@ -43,19 +49,24 @@ export interface View {
 }
 
 export interface Grant { id: string; via: RouteVia; release: () => void }
+// How a generation ended: whether its request offered tools and whether the answer called one.
+export interface Answer { conversation: string; offeredTools: boolean; calledTools: boolean; aborted: boolean }
 export type Acquired = Grant | { status: number; error: string } | null
 
 export interface QueueStatus {
   waiting: { until: number; template: string | null; soleRun: boolean } | null
   queued: number
   loading: string | null
+  // The model whose turn the queued requests are waiting for.
+  blockedBy: string | null
 }
 
 const PRIORITY_FIRST_MS = 120_000
 const PRIORITY_IDLE_MS = 30_000
 const PRIORITY_MAX_MS = 10 * 60_000
 const SETTLE_MS = 5000
-export const QUEUE_TIMING = { first: PRIORITY_FIRST_MS, idle: PRIORITY_IDLE_MS, max: PRIORITY_MAX_MS, settle: SETTLE_MS, idleCheck: 30_000 }
+const FINISHED_MS = 30_000
+export const QUEUE_TIMING = { first: PRIORITY_FIRST_MS, idle: PRIORITY_IDLE_MS, max: PRIORITY_MAX_MS, settle: SETTLE_MS, finished: FINISHED_MS, idleCheck: 30_000 }
 export const WAIT_DEFAULT_MINUTES = 180
 const WAIT_MAX_MINUTES = 24 * 60
 
@@ -72,7 +83,7 @@ interface Ticket {
   pinned?: { target: string; via: RouteVia; warning?: string }
 }
 
-export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMING, 'idleCheck'> & { idleCheck?: number } = QUEUE_TIMING) {
+export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMING, 'idleCheck' | 'finished'> & { idleCheck?: number; finished?: number } = QUEUE_TIMING) {
   let pending: Ticket[] = []
   let seq = 0
   const active = new Map<string, number>()
@@ -89,6 +100,11 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
   let lastServed: string | null = null
   let wait: { until: number; template: string | null; soleRun: boolean; timer: NodeJS.Timeout } | null = null
   let priority: { id: string; expires: number; cap: number; timer: NodeJS.Timeout | null } | null = null
+  // Per model: conversations waiting on a tool, the last request that offered none, the last final answer.
+  const turns = new Map<string, { working: Map<string, number>; other: number; done: number }>()
+  let timeoutMs = 0
+  let blockedBy: string | null = null
+  let retry: NodeJS.Timeout | null = null
   let pumping = false
   let again = false
   let closed = false
@@ -112,6 +128,7 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
       lastUsed.set(id, Date.now())
       lastServed = id
       if (priority?.id === id) priority.expires = Math.min(priority.cap, Date.now() + timing.idle)
+      stalled = false
       pump()
     }
   }
@@ -120,6 +137,34 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
     : new Promise(r => drained.set(id, [...(drained.get(id) ?? []), r]))
 
   const isProtected = (id: string) => priority?.id === id
+
+  function heldUntil(id: string): number {
+    const t = turns.get(id)
+    if (!t || !timeoutMs) return 0
+    const asked = Math.max(t.other, ...t.working.values())
+    return Math.max(asked && asked + timeoutMs, t.done && t.done + Math.min(timeoutMs, timing.finished ?? FINISHED_MS))
+  }
+  const holdsTurn = (id: string) => timeoutMs > 0 && (!!active.get(id) || heldUntil(id) > Date.now())
+
+  function note(id: string, a: Answer): void {
+    const t = turns.get(id) ?? { working: new Map<string, number>(), other: 0, done: 0 }
+    turns.set(id, t)
+    const now = Date.now()
+    if (a.aborted || a.offeredTools && !a.calledTools) {
+      t.working.delete(a.conversation)
+      // Side requests of a finished agent, a title or a summary, do not extend its turn.
+      t.other = 0
+      t.done = now
+    } else if (a.offeredTools) t.working.set(a.conversation, now)
+    else if (t.working.size || now - t.done >= (timing.finished ?? FINISHED_MS)) t.other = now
+  }
+
+  // Looks again when the model in the way may have given up its turn.
+  function lookAgainAt(time: number): void {
+    if (retry) clearTimeout(retry)
+    retry = setTimeout(() => { stalled = false; pump() }, Math.max(50, time - Date.now()))
+    retry.unref?.()
+  }
 
   function endPriority(): void {
     if (priority?.timer) clearTimeout(priority.timer)
@@ -176,9 +221,20 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
   async function makeRoom(target: string, port: number): Promise<'ok' | 'blocked' | 'dropped'> {
     if (find(target)) return 'ok'
     const wanted = () => stillWanted(target)
+    timeoutMs = await deps.queueTimeoutMs?.() ?? 0
+    // A busy model is never picked, so its own requests keep going through while others wait.
+    const blocked = (inTheWay: QueueModel[]): 'blocked' => {
+      const holder = inTheWay.find(m => holdsTurn(m.id))
+      if (holder) {
+        blockedBy = holder.id
+        const until = Math.min(...inTheWay.map(m => heldUntil(m.id)).filter(t => t > Date.now()))
+        if (Number.isFinite(until)) lookAgainAt(until)
+      }
+      return 'blocked'
+    }
     if (wait?.soleRun || await deps.soleRun()) {
       const others = deps.running().filter(m => m.id !== target)
-      if (others.some(m => isProtected(m.id))) return 'blocked'
+      if (others.some(m => isProtected(m.id) || holdsTurn(m.id))) return blocked(others)
       for (const m of others) if (!await evict(m.id, `(sole run) to load "${nameOf(target)}"`, wanted, timing.settle)) return 'dropped'
       return 'ok'
     }
@@ -186,9 +242,9 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
       const fit = await deps.fits(target)
       if (fit.ok) return 'ok'
       const inTheWay = victims(target, port).filter(m => deps.uses(m.id, fit.short))
-      const next = inTheWay.find(m => !isProtected(m.id))
+      const next = inTheWay.find(m => !isProtected(m.id) && !holdsTurn(m.id))
       // Nothing left to stop: the engine does what it can with the memory there is.
-      if (!next) return inTheWay.length === 0 ? 'ok' : 'blocked'
+      if (!next) return inTheWay.length === 0 ? 'ok' : blocked(inTheWay)
       if (!await evict(next.id, `to make room for "${nameOf(target)}"`, wanted, timing.settle)) return 'dropped'
     }
   }
@@ -203,6 +259,7 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
   async function load(ticket: Ticket, route: { target: string; warning?: string }): Promise<void> {
     const { target } = route
     job = { target, port: ticket.port }
+    blockedBy = null
     try {
       const room = await makeRoom(target, ticket.port)
       if (room !== 'ok' || !find(target) && !stillWanted(target)) {
@@ -230,6 +287,7 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
   }
 
   function finishJob(): void {
+    for (const id of turns.keys()) if (!find(id)) turns.delete(id)
     reserved.clear()
     job = null
     const trimming = trimLater
@@ -371,6 +429,8 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
     const { template } = wait
     wait = null
     stalled = false
+    // What ran during the wait was the waiting job's own; nobody's turn carries over.
+    turns.clear()
     deps.log(null, o.expired ? 'Queue resumed: the wait ran out.' : 'Queue resumed: the wait was released.', !!o.expired)
     const info = template ? deps.describe(template) : null
     if (template && info) {
@@ -391,7 +451,14 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
   return {
     acquire,
     hold,
+    note,
     pump,
+    // Lets the queued requests go without waiting out the current model's turn.
+    skipTurn(): void {
+      turns.clear()
+      stalled = false
+      pump()
+    },
     trim: (keep?: string | null) => trim(keep === undefined ? lastServed : keep),
     startWait,
     releaseWait,
@@ -424,12 +491,14 @@ export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMI
       return {
         waiting: wait ? { until: wait.until, template: wait.template ? nameOf(wait.template) : null, soleRun: wait.soleRun } : null,
         queued: pending.filter(t => !t.restore && !granted.has(t)).length,
-        loading: job?.target ? nameOf(job.target) : null
+        loading: job?.target ? nameOf(job.target) : null,
+        blockedBy: stalled && blockedBy && find(blockedBy) && pending.some(t => !granted.has(t)) ? nameOf(blockedBy) : null
       }
     },
     close(): void {
       closed = true
       clearInterval(idleTimer)
+      if (retry) clearTimeout(retry)
       if (wait) clearTimeout(wait.timer)
       endPriority()
       for (const t of [...pending]) finish(t, { status: 503, error: 'XLM Studio is quitting' })

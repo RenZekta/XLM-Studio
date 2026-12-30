@@ -86,10 +86,12 @@ export interface ReverseProxyStatus {
   enabled: boolean
   soleRun: boolean
   idleUnloadMinutes: number
+  queueTimeoutMinutes: number
   queue: {
     waiting: { until: number; template: string | null; soleRun: boolean } | null
     queued: number
     loading: string | null
+    blockedBy: string | null
   }
   ports: number[]
   errors: { port: number; error: string }[]

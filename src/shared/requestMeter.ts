@@ -15,6 +15,8 @@ export interface Measured {
   ttftMs: number | null
   draftTokens?: number
   draftAccepted?: number
+  // The answer asks the client to run a tool.
+  calledTools?: boolean
 }
 
 export type RequestVia = 'name' | 'match' | 'running' | 'main' | 'handover' | 'chat'
@@ -32,6 +34,29 @@ export interface PerfRequest extends Measured {
   durationMs: number
   status?: number
   aborted?: boolean
+}
+
+const GENERATION = /\/(chat\/completions|completions?|responses|messages|infill|api\/(chat|generate))$/
+
+export const isGenerationPath = (path: string): boolean => GENERATION.test(path)
+
+// Which conversation a request continues (by how it opens) and whether it offers the model tools.
+export function conversationOf(body: Uint8Array): { conversation: string; offeredTools: boolean } {
+  let data: any
+  try { data = JSON.parse(new TextDecoder().decode(body)) } catch { return { conversation: '', offeredTools: false } }
+  const messages: unknown[] = Array.isArray(data?.messages) ? data.messages : Array.isArray(data?.input) ? data.input : []
+  const opening = JSON.stringify([data?.system ?? data?.instructions ?? null, ...messages.slice(0, 2)]).slice(0, 20_000)
+  let hash = 2166136261
+  for (let i = 0; i < opening.length; i++) hash = Math.imul(hash ^ opening.charCodeAt(i), 16777619)
+  return { conversation: (hash >>> 0).toString(36), offeredTools: Array.isArray(data?.tools) && data.tools.length > 0 }
+}
+
+function asksForTool(e: any): boolean {
+  const c = e?.choices?.[0]
+  return !!(c?.delta?.tool_calls?.length || c?.message?.tool_calls?.length || c?.finish_reason === 'tool_calls'
+    || e?.content_block?.type === 'tool_use' || e?.delta?.stop_reason === 'tool_use' || e?.stop_reason === 'tool_use'
+    || e?.item?.type === 'function_call'
+    || [e?.output, e?.response?.output].some(o => Array.isArray(o) && o.some((i: any) => i?.type === 'function_call')))
 }
 
 const INFERENCE = /\/(chat\/completions|completions?|responses|messages(\/count_tokens)?|infill|embeddings?|rerank(ing)?|audio\/transcriptions|api\/(chat|generate))$/
@@ -73,6 +98,7 @@ export class ResponseMeter {
   private timings: any = null
   private usage: any = null
   private cached: number | null = null
+  private calledTools = false
   private firstAt: number | null = null
   private lastAt: number | null = null
   // Streamed pieces of output so far, about one per token.
@@ -110,6 +136,7 @@ export class ResponseMeter {
   }
 
   private read(e: any): void {
+    if (asksForTool(e)) this.calledTools = true
     if (e?.timings) this.timings = e.timings
     // Anthropic reports the input when the message starts and the output when it ends.
     for (const u of [e?.message?.usage, e?.response?.usage, e?.usage]) {
@@ -122,6 +149,10 @@ export class ResponseMeter {
     if (!this.stream && !this.overflow) {
       try { this.read(JSON.parse(this.text + this.decoder.decode())) } catch { /* not JSON: nothing to read */ }
     }
+    return { ...this.figures(), calledTools: this.calledTools }
+  }
+
+  private figures(): Measured {
     const t = this.timings
     const u = this.usage
     const ttftMs = this.ttftMs
