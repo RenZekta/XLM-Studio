@@ -95,12 +95,22 @@ export function writeFileSyncAtomic(settingsPath: string, text: string): void {
 
 // A packaged Windows app has nowhere for console.error at startup to go, so the reason a
 // load fell back is written beside the settings; keepUnreadableSettings keeps the content,
-// this keeps what went wrong with it.
-export async function noteSettingsProblem(settingsPath: string, message: string): Promise<void> {
-  try {
-    const stem = basename(settingsPath).replace(/\.json$/i, '')
-    const log = join(dirname(settingsPath), `${stem}.problem.log`)
-    const prev = existsSync(log) ? (await fsp.readFile(log, 'utf-8')).slice(-4000) : ''
-    await fsp.writeFile(log, `${prev}${new Date().toISOString()}  ${message}\n`)
-  } catch {}
+// this keeps what went wrong with it. Many loads hit the same problem at once, so writes take
+// turns, the file is swapped in whole (never seen empty), and a problem is noted once per run.
+const noted = new Set<string>()
+let noting: Promise<void> = Promise.resolve()
+
+export function noteSettingsProblem(settingsPath: string, message: string): Promise<void> {
+  const stem = basename(settingsPath).replace(/\.json$/i, '')
+  const log = join(dirname(settingsPath), `${stem}.problem.log`)
+  const key = `${log}\n${message}`
+  if (noted.has(key)) return noting
+  noted.add(key)
+  noting = noting.then(async () => {
+    try {
+      const prev = existsSync(log) ? (await fsp.readFile(log, 'utf-8')).slice(-4000) : ''
+      await writeJsonAtomic(log, `${prev}${new Date().toISOString()}  ${message}\n`)
+    } catch { noted.delete(key) }
+  })
+  return noting
 }
