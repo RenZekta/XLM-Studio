@@ -7,6 +7,8 @@ import type { RouteVia } from '../shared/reverseProxy'
 // A model that has just answered is left a few seconds before it is stopped: the answer may be the call
 // that sends `wait`.
 //
+// A model the queue loaded is stopped once it has been idle for the set time.
+//
 // `wait` stalls all loading, for a job that needs the machine (an engine test). Explicit starts (the UI,
 // MCP) are not held by it. When it ends, the model that was in use before goes first.
 
@@ -25,6 +27,8 @@ export interface QueueDeps {
   fits: (id: string) => Promise<{ ok: true } | { ok: false; short: Tier }>
   uses: (id: string, tier: Tier) => boolean
   soleRun: () => Promise<boolean>
+  // How long a model the queue loaded may sit unused; 0 for ever.
+  idleLimitMs?: () => Promise<number>
   describe: (id: string) => { name: string; port: number } | null
   log: (templateId: string | null, message: string, warn: boolean) => void
 }
@@ -51,7 +55,7 @@ const PRIORITY_FIRST_MS = 120_000
 const PRIORITY_IDLE_MS = 30_000
 const PRIORITY_MAX_MS = 10 * 60_000
 const SETTLE_MS = 5000
-export const QUEUE_TIMING = { first: PRIORITY_FIRST_MS, idle: PRIORITY_IDLE_MS, max: PRIORITY_MAX_MS, settle: SETTLE_MS }
+export const QUEUE_TIMING = { first: PRIORITY_FIRST_MS, idle: PRIORITY_IDLE_MS, max: PRIORITY_MAX_MS, settle: SETTLE_MS, idleCheck: 30_000 }
 export const WAIT_DEFAULT_MINUTES = 180
 const WAIT_MAX_MINUTES = 24 * 60
 
@@ -62,11 +66,13 @@ interface Ticket {
   done: (result: Acquired) => void
   // Loads a model back after a wait; no response hangs on it.
   restore?: boolean
+  // Wakes an agent, which is new work: held by a wait even when its model is loaded.
+  wake?: boolean
   // Set while this ticket's load runs, so a generic name keeps the target it was given.
   pinned?: { target: string; via: RouteVia; warning?: string }
 }
 
-export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
+export function createModelQueue(deps: QueueDeps, timing: Omit<typeof QUEUE_TIMING, 'idleCheck'> & { idleCheck?: number } = QUEUE_TIMING) {
   let pending: Ticket[] = []
   let seq = 0
   const active = new Map<string, number>()
@@ -214,6 +220,7 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
         if (route.warning) deps.log(target, route.warning, true)
       }
       await deps.ready(target)
+      lastUsed.set(target, Date.now())
     } catch (err) {
       deps.log(target, `Reverse proxy: ${(err as Error).message}`, true)
       failAll(target, (err as Error).message)
@@ -267,7 +274,7 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
       if ('error' in r) { finish(t, r); continue }
       if (find(r.target) && !reserved.has(r.target)) {
         // During a wait only a request that names a loaded model is served.
-        if (wait && (r.via === 'running' || r.via === 'main')) continue
+        if (wait && (t.wake || r.via === 'running' || r.via === 'main')) continue
         granted.add(t)
         grant(t, r)
         continue
@@ -289,10 +296,10 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
     } finally { pumping = false }
   }
 
-  function acquire(port: number, resolve: Ticket['resolve'], onGone: (cancel: () => void) => void): Promise<Acquired> {
+  function acquire(port: number, resolve: Ticket['resolve'], onGone: (cancel: () => void) => void, wake?: boolean): Promise<Acquired> {
     return new Promise(done => {
       const ticket: Ticket = {
-        seq: ++seq, port, resolve,
+        seq: ++seq, port, resolve, wake,
         done: result => {
           // A request that left while it waited gives its place up.
           if (gone && result && 'release' in result) result.release()
@@ -310,6 +317,25 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
       pump()
     })
   }
+
+  async function unloadIdle(): Promise<void> {
+    const limit = await deps.idleLimitMs?.()
+    if (!limit || job || wait || pauses > 0 || closed) return
+    const idle = (id: string) => !active.get(id) && !isProtected(id) &&
+      !pending.some(t => { const r = t.pinned ?? t.resolve(view(t)); return 'target' in r && r.target === id })
+    for (const m of deps.running()) {
+      if (job || !m.byQueue || !idle(m.id)) continue
+      const since = lastUsed.get(m.id)
+      if (since === undefined) lastUsed.set(m.id, Date.now())
+      else if (Date.now() - since >= limit) {
+        job = { target: null, port: -1 }
+        try { await evict(m.id, `after ${Math.round(limit / 60_000)} min idle`, () => !active.get(m.id)) }
+        finally { finishJob() }
+      }
+    }
+  }
+  const idleTimer = setInterval(() => void unloadIdle().catch(err => deps.log(null, `Reverse proxy: ${(err as Error).message}`, false)), timing.idleCheck ?? QUEUE_TIMING.idleCheck)
+  idleTimer.unref?.()
 
   // Stops every running model but `keep`, each once it has answered.
   async function trim(keep: string | null): Promise<void> {
@@ -393,6 +419,7 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
       pump()
     },
     get waiting(): boolean { return !!wait },
+    get lastServed(): string | null { return lastServed },
     status(): QueueStatus {
       return {
         waiting: wait ? { until: wait.until, template: wait.template ? nameOf(wait.template) : null, soleRun: wait.soleRun } : null,
@@ -402,6 +429,7 @@ export function createModelQueue(deps: QueueDeps, timing = QUEUE_TIMING) {
     },
     close(): void {
       closed = true
+      clearInterval(idleTimer)
       if (wait) clearTimeout(wait.timer)
       endPriority()
       for (const t of [...pending]) finish(t, { status: 503, error: 'XLM Studio is quitting' })

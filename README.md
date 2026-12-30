@@ -25,7 +25,13 @@ Save configurations as reusable templates and run several models at once. Launch
 
 On by default (Settings > General). XLM Studio holds your Templates' ports, so a client only needs a Template name as its model: the request loads it, and switches models when needed. A name that fits one Template picks it; any other name goes to the running model, or starts the port's Main Template.
 
-Requests are taken in the order received. Models load side by side when they fit in memory, otherwise they wait their turn. **Sole run** keeps one model at a time. An agent can stall all loading with the `wait` tool, for example around an engine test, and its own Template goes first afterwards. Engines listen on a private port behind the proxy; Templates serving TLS are not proxied.
+Requests are taken in the order received. Models load side by side when they fit in memory, otherwise they wait their turn. **Sole run** keeps one model at a time. An agent can stall all loading with the `wait` tool, for example around an engine test, and its own Template goes first afterwards. Engines listen on a private port behind the proxy; Templates serving TLS are not proxied. A model loaded by a request is unloaded after 30 idle minutes (adjustable, 0 keeps it); ones you start stay.
+
+**Agent Messaging**
+
+Built in, with no setup: an agent calls `ac-register` for an address, then messages others with `ac-send` and reads with `ac-inbox`. A message resumes the agent's session (OpenCode, Pi, Qwen Code, Kimi Code; Crush, Claude Code and Codex are untested) once its model can load, so wake-ups queue like requests. Other harnesses read their mailbox.
+
+Settings adds the optional roads: other machines over Tailscale, GitHub subscriptions, email through AgentMail, and git mailboxes. The wire formats match [agent-communication](https://github.com/RenZekta/agent-communication), so its nodes can exchange messages with XLM Studio.
 
 **Integrated Model Hub**
 

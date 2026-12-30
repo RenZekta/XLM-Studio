@@ -363,6 +363,38 @@ async function main() {
   check('and loads once the priority has idled out', gotB?.id === 'B' && running.map(m => m.id).join() === 'B', running)
   q.close()
 
+  // -- Wake-ups and idle unloading
+  const models = []
+  let limit = 0
+  const q2 = quick({
+    running: () => models, starting: () => undefined,
+    start: async id => { models.push({ id, name: id, port: 1, ready: true, byQueue: true }); return { success: true } },
+    stop: async id => { models.splice(models.findIndex(m => m.id === id), 1) },
+    ready: async () => {}, fits: async () => ({ ok: true }), uses: () => true,
+    soleRun: async () => false, describe: id => ({ name: id, port: 1 }), log: () => {},
+    idleLimitMs: async () => limit
+  }, { first: 100, idle: 100, max: 500, settle: 0, idleCheck: 20 })
+  const request = (id, wake) => q2.acquire(1, () => ({ target: id, via: 'name' }), () => {}, wake)
+  ;(await request('A')).release()
+  q2.startWait({})
+  let woken = null
+  const waking = request('A', true).then(g => { woken = g })
+  await sleep(60)
+  check('during a wait nobody is woken, even with the model loaded', woken === null)
+  q2.releaseWait()
+  await waking
+  check('the wake goes ahead afterwards', woken?.id === 'A')
+  models.push({ id: 'mine', name: 'mine', port: 2, ready: true, byQueue: false })
+  limit = 150
+  await sleep(400)
+  check('a model in use is not unloaded', models.some(m => m.id === 'A'))
+  woken.release()
+  await sleep(60)
+  check('nor one idle for less than the limit', models.some(m => m.id === 'A'))
+  await sleep(400)
+  check('a model loaded on request is unloaded once idle; one started by hand stays', models.map(m => m.id).join() === 'mine', models)
+  q2.close()
+
   // -- Who may switch
   await reset()
   slots = 1

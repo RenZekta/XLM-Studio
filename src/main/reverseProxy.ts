@@ -33,6 +33,8 @@ export interface ProxyDeps extends Omit<QueueDeps, 'running'> {
   // Every running model, the longest running first.
   running: () => ProxyRunning[]
   track: (templateId: string) => TrackRequest
+  // Told of each request that reaches a model.
+  observe?: (headers: http.IncomingHttpHeaders, body: Buffer, templateId: string) => void
 }
 
 const MAX_REQUEST_BODY = 512 * 1024 * 1024
@@ -184,7 +186,7 @@ interface PortState {
   error: string | null
 }
 
-export function createReverseProxy(deps: ProxyDeps, timing = QUEUE_TIMING) {
+export function createReverseProxy(deps: ProxyDeps, timing: Parameters<typeof createModelQueue>[1] = QUEUE_TIMING) {
   const ports = new Map<number, PortState>()
   let cached: { at: number; list: Promise<ProxyTemplate[]> } | null = null
   let changes: Promise<unknown> = Promise.resolve()
@@ -256,6 +258,7 @@ export function createReverseProxy(deps: ProxyDeps, timing = QUEUE_TIMING) {
       return fail(req, res, 503, 'The model was stopped')
     }
     res.on('close', grant.release)
+    deps.observe?.(req.headers, body, grant.id)
     const track = deps.track(grant.id)({ endpoint: path, model, via: grant.via, waitMs: Date.now() - arrived })
     forward(req, res, running.enginePort, { body, track })
   }

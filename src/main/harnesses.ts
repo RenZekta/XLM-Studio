@@ -153,7 +153,7 @@ const commandCache = new Map<string, { at: number; value: Promise<string | null>
 
 // The first match in PATH order. All candidates are checked at once and the
 // earliest hit wins; results are kept for a short while.
-function findCommand(name: string): Promise<string | null> {
+export function findCommand(name: string): Promise<string | null> {
   const hit = commandCache.get(name)
   if (hit && Date.now() - hit.at < 30000) return hit.value
   const value = (async () => {
@@ -1003,9 +1003,11 @@ export function initHarnessManager(deps: HarnessDeps) {
       if ((await detectCached(id, h)).installed) adopted.push(id)
     }
     if (!adopted.length) return { all, h, adopted }
-    const next = migrateHarnessSettings({ ...h, syncOn: [...h.syncOn, ...adopted] })
-    await deps.saveSettings({ ...all, harnesses: next })
-    return { all: { ...all, harnesses: next }, h: next, adopted }
+    // Detection takes a while: saving the copy read before it would undo what changed meanwhile.
+    const fresh = await settings()
+    const next = migrateHarnessSettings({ ...fresh.h, syncOn: [...new Set([...fresh.h.syncOn, ...adopted.filter(id => !fresh.h.syncOff.includes(id))])] })
+    await deps.saveSettings({ ...fresh.all, harnesses: next })
+    return { all: { ...fresh.all, harnesses: next }, h: next, adopted }
   }
 
   // One pass over every located harness. `force` ignores the check that

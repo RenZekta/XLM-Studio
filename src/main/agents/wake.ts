@@ -1,0 +1,113 @@
+import { spawn } from 'child_process'
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs'
+import { homedir } from 'os'
+import { join } from 'path'
+
+// How each harness is found on disk and resumed with a message. A woken agent keeps the permissions
+// its harness gives a non-interactive run; nothing here widens them.
+
+export interface Session { harness: string; session: string; cwd?: string; modified: number }
+
+interface Door {
+  binary: string
+  // Arguments are fixed text and a checked session id, never message content.
+  args: (session: string, prompt: string) => string[]
+  // Whether the message itself can be given on stdin.
+  stdin: boolean
+}
+
+export const DOORS: Record<string, Door> = {
+  opencode: { binary: 'opencode', args: (s, p) => ['run', '-s', s, p], stdin: true },
+  pi: { binary: 'pi', args: (s, p) => ['--session', s, '-p', p], stdin: true },
+  qwen: { binary: 'qwen', args: (s, p) => ['--resume', s, '-p', p], stdin: true },
+  kimi: { binary: 'kimi', args: (s, p) => ['-S', s, '-p', p], stdin: false },
+  crush: { binary: 'crush', args: (s, p) => ['run', '-s', s, p], stdin: true },
+  claude: { binary: 'claude', args: (s, p) => ['-p', '--resume', s, p], stdin: true },
+  codex: { binary: 'codex', args: (s, p) => ['queue', '--thread', s, '--message', p], stdin: false }
+}
+
+export const validSession = (s: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_.-]{5,127}$/.test(s)
+// pi and qwen keep sessions per project and resume them only from that folder, as does kimi.
+export const needsCwd = (harness: string): boolean => harness === 'pi' || harness === 'qwen' || harness === 'kimi'
+
+export function harnessOfUserAgent(ua: string): string | undefined {
+  return /^pi\//.test(ua) ? 'pi' : /^opencode\//i.test(ua) ? 'opencode' : /^QwenCode\//.test(ua) ? 'qwen' : /^kimi-code/.test(ua) ? 'kimi'
+    : /crush/i.test(ua) ? 'crush' : /^claude-cli\//.test(ua) ? 'claude' : /^codex/i.test(ua) ? 'codex' : undefined
+}
+
+const list = (dir: string): string[] => { try { return readdirSync(dir) } catch { return [] } }
+const mtime = (file: string): number => { try { return statSync(file).mtimeMs } catch { return 0 } }
+
+function firstLine(file: string): any {
+  try {
+    const fd = openSync(file, 'r')
+    const buf = Buffer.alloc(64 * 1024)
+    const n = readSync(fd, buf, 0, buf.length, 0)
+    closeSync(fd)
+    return JSON.parse(buf.toString('utf8', 0, n).split('\n')[0])
+  } catch { return null }
+}
+
+// Every session file of the harnesses that keep one, newest first.
+function sessionFiles(home: string): { harness: string; session: string; file: string; cwd?: string; modified: number }[] {
+  const out: { harness: string; session: string; file: string; cwd?: string; modified: number }[] = []
+  const pi = join(home, '.pi', 'agent', 'sessions')
+  for (const dir of list(pi)) {
+    for (const name of list(join(pi, dir))) {
+      const m = /_([^_]+)\.jsonl$/.exec(name)
+      if (m) out.push({ harness: 'pi', session: m[1], file: join(pi, dir, name), modified: mtime(join(pi, dir, name)) })
+    }
+  }
+  const qwen = join(home, '.qwen', 'projects')
+  for (const dir of list(qwen)) {
+    for (const name of list(join(qwen, dir, 'chats'))) {
+      const file = join(qwen, dir, 'chats', name)
+      if (name.endsWith('.jsonl')) out.push({ harness: 'qwen', session: name.slice(0, -6), file, modified: mtime(file) })
+    }
+  }
+  try {
+    for (const line of readFileSync(join(home, '.kimi-code', 'session_index.jsonl'), 'utf8').split('\n')) {
+      if (!line.trim()) continue
+      const e = JSON.parse(line)
+      const file = join(e.sessionDir, 'agents', 'main', 'wire.jsonl')
+      out.push({ harness: 'kimi', session: e.sessionId, file, cwd: e.workDir, modified: mtime(file) })
+    }
+  } catch { /* no kimi sessions */ }
+  return out.sort((a, b) => b.modified - a.modified)
+}
+
+export function findSession(want: { session?: string; marker?: string }, home = homedir()): Session | null {
+  const since = Date.now() - 24 * 3600_000
+  for (const s of sessionFiles(home)) {
+    let hit = !!want.session && s.session === want.session
+    if (!hit && !want.session && want.marker && s.modified >= since) {
+      try { hit = statSync(s.file).size < 50 * 1024 * 1024 && readFileSync(s.file, 'utf8').includes(want.marker) } catch { /* unreadable */ }
+    }
+    if (hit) return { harness: s.harness, session: s.session, cwd: s.cwd ?? firstLine(s.file)?.cwd, modified: s.modified }
+  }
+  return null
+}
+
+// Runs the harness. `stdin` carries the message; a .cmd shim needs the Windows shell, which only ever
+// sees the fixed arguments.
+export function runDoor(o: { bin: string; harness: string; session: string; prompt: string; message: string; cwd?: string; timeoutMs?: number }): Promise<{ ok: boolean; error?: string }> {
+  const door = DOORS[o.harness]
+  if (!door || !validSession(o.session)) return Promise.resolve({ ok: false, error: 'no way to resume this session' })
+  const shell = process.platform === 'win32' && !/\.exe$/i.test(o.bin)
+  const args = door.args(o.session, o.prompt)
+  return new Promise(resolve => {
+    let tail = ''
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(shell ? `"${o.bin}"` : o.bin, shell ? args.map(a => `"${a}"`) : args, { cwd: o.cwd, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    } catch (err) { return resolve({ ok: false, error: (err as Error).message }) }
+    const timer = setTimeout(() => child.kill(), o.timeoutMs ?? 30 * 60_000)
+    const keep = (d: Buffer) => { tail = (tail + d).slice(-400) }
+    child.stdout?.on('data', keep)
+    child.stderr?.on('data', keep)
+    child.on('error', err => { clearTimeout(timer); resolve({ ok: false, error: err.message }) })
+    child.on('close', code => { clearTimeout(timer); resolve(code === 0 ? { ok: true } : { ok: false, error: tail.trim() || `exit code ${code}` }) })
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(door.stdin ? o.message : '')
+  })
+}

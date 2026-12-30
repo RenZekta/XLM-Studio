@@ -85,6 +85,7 @@ export function decideRoute(o: {
 export interface ReverseProxyStatus {
   enabled: boolean
   soleRun: boolean
+  idleUnloadMinutes: number
   queue: {
     waiting: { until: number; template: string | null; soleRun: boolean } | null
     queued: number

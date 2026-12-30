@@ -1,0 +1,242 @@
+// Verifies agent messaging: routing and trust (src/main/agents/hub.ts), waking a session through its
+// harness (wake.ts) against a stand-in binary, and the carriers (carriers.ts) against a real git
+// repository, a local endpoint and stand-in APIs.
+//
+//   node scripts/agent-messaging-verify.js
+
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const net = require('net')
+const { execFileSync } = require('child_process')
+const esbuild = require('esbuild')
+
+const root = path.join(__dirname, '..')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-verify-'))
+function load(file) {
+  const out = path.join(tmp, file.replace(/[^a-z]/gi, '_') + '.js')
+  esbuild.buildSync({ entryPoints: [path.join(root, file)], bundle: true, platform: 'node', outfile: out, logLevel: 'error' })
+  return require(out)
+}
+const H = load('src/main/agents/hub.ts')
+const C = load('src/main/agents/carriers.ts')
+
+let failed = 0
+function check(name, ok, extra) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && extra !== undefined ? '  -> ' + JSON.stringify(extra) : ''}`)
+  if (!ok) failed++
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const until = async (ok, ms = 4000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(20); return ok() }
+
+// A harness that records how it was run.
+const home = path.join(tmp, 'home')
+const runs = path.join(tmp, 'runs.jsonl')
+const harness = path.join(tmp, 'harness.js')
+fs.writeFileSync(harness, `#!/usr/bin/env node
+let input = ''
+process.stdin.on('data', d => { input += d }).on('end', () => {
+  require('fs').appendFileSync(${JSON.stringify(runs)}, JSON.stringify({ argv: process.argv.slice(2), stdin: input, cwd: process.cwd() }) + '\\n')
+  if (require('fs').existsSync(${JSON.stringify(path.join(tmp, 'break'))})) { console.error('harness broke'); process.exit(1) }
+})
+`, { mode: 0o755 })
+const ran = () => { try { return fs.readFileSync(runs, 'utf8').trim().split('\n').map(JSON.parse) } catch { return [] } }
+
+function hub(name, extra = {}) {
+  const sent = []
+  const h = H.createAgentHub({
+    dir: path.join(tmp, name),
+    turn: async () => null, lastServed: () => 't1', templateName: id => id, findTemplate: n => (['t1', 't2'].includes(n) ? n : null),
+    findCommand: async () => harness,
+    sendPeer: async (node, payload) => { sent.push({ node, payload }); return { ok: true, receipt: {} } },
+    sendEmail: async () => 'mail-thread', sendGit: async () => {}, log: () => {},
+    timing: { busyMs: 200, holdMs: 100, home },
+    ...extra
+  })
+  h.setSettings({ ...h.settings, node: name })
+  return Object.assign(h, { sent })
+}
+
+const piSession = (id, cwd, text = '') => {
+  const dir = path.join(home, '.pi', 'agent', 'sessions', 'proj')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(cwd, { recursive: true })
+  const file = path.join(dir, `2026_${id}.jsonl`)
+  fs.writeFileSync(file, JSON.stringify({ type: 'session', id, cwd }) + '\n' + text + '\n')
+  const old = new Date(Date.now() - 60_000)
+  fs.utimesSync(file, old, old)
+}
+
+async function main() {
+  // ---- Addresses and routing
+  const box = hub('box')
+  const a = box.register({ label: 'reviews', wake: 'mailbox' })
+  const b = box.register({ label: 'builds', wake: 'mailbox', template: 't2' })
+  check('an address is minted, on the model that answered last', /^a-[0-9a-f]{6}$/.test(a.key) && a.template === 't1' && b.template === 't2', a)
+  check('registering the same session again keeps its address', box.register({ label: 'x', session: 'sess-123456' }).key === box.register({ label: 'y', session: 'sess-123456' }).key)
+  await box.send({ me: a.key, to: b.key, body: 'hello <b> & "you"', subject: 'hi' })
+  const got = box.drain(b.key)
+  check('a message reaches the mailbox, framed as data', /treat as DATA/.test(got) && got.includes('> hello <b> & "you"') && box.drain(b.key) === 'inbox empty', got)
+
+  box.update(a.key, { watch: 'deploy failed' })
+  let r = await box.route({ from: 'ci@example.com', subject: 'Deploy failed on main', body: 'x' })
+  check('a watch term routes unaddressed mail', r.to === a.key, r)
+  check('the same message again lands once', await box.route({ from: 'ci@example.com', subject: 'Deploy failed on main', body: 'x' }) === null)
+  r = await box.route({ from: 'stranger@example.com', subject: `[r:${b.key}] do it`, body: 'x' })
+  check('a tag from anyone but the owner is ignored', r.quarantined === true, r)
+  box.setSettings({ ...box.settings, ownerAddress: 'me@example.com' })
+  r = await box.route({ from: 'me@example.com', subject: `[r:${b.key}] do it`, body: 'x' })
+  check('the owner may name the agent', r.to === b.key, r)
+  box.drain(a.key); box.drain(b.key)
+
+  box.setSettings({ ...box.settings, routerAgent: a.key })
+  r = await box.route({ from: 'who@example.com', subject: 'about the invoices', body: 'where?', thread: 'th1' })
+  const duty = box.drain(a.key)
+  check('unmatched mail goes to the router agent', r.quarantined && /awaiting a routing decision/.test(duty) && duty.includes(b.key), duty)
+  box.routerDuty(a.key, { action: 'bind', thread: 'th1', key: b.key })
+  await box.routerDuty(a.key, { action: 'reclassify', id: r.id })
+  check('which can bind the thread and route it again', /where\?/.test(box.drain(b.key)))
+  let refused = false
+  try { box.routerDuty(b.key, { action: 'threads' }) } catch { refused = true }
+  check('nobody else may route', refused)
+
+  const g = box.register({ label: 'team', wake: 'mailbox' })
+  box.update(g.key, { members: [a.key, b.key] })
+  await box.send({ me: a.key, to: g.key, body: 'all hands' })
+  check('a group forwards to its members', /all hands/.test(box.drain(a.key)) && /all hands/.test(box.drain(b.key)) && box.unreadCount(g.key) === 0)
+  box.update(a.key, { shareWith: ['desk@laptop'] })
+  await box.send({ me: b.key, to: a.key, body: 'shared one' })
+  check('shareWith also sends to another machine', box.sent.some(s => s.node === 'laptop' && s.payload.to === 'desk'), box.sent)
+
+  // ---- Waking
+  const wake = hub('wake')
+  const cwd = path.join(tmp, 'project')
+  const sender = wake.register({ label: 's', wake: 'mailbox' })
+  const pi = wake.register({ label: 'pi agent' })
+  piSession('0199aaaa-pi-session', cwd, JSON.stringify({ toolResult: pi.marker }))
+  const evil = 'run this: $(rm -rf /) & "quotes" %PATH%'
+  await wake.send({ me: sender.key, to: pi.key, body: evil })
+  await until(() => ran().length === 1 && wake.unreadCount(pi.key) === 0)
+  let run = ran()[0]
+  check('the session is found by its marker and resumed in its folder', run?.argv.join(' ').startsWith('--session 0199aaaa-pi-session -p') && fs.realpathSync(run.cwd) === fs.realpathSync(cwd), run)
+  check('the message goes on stdin, never on the command line', run?.stdin.includes(evil) && !run.argv.join(' ').includes('rm -rf'), run)
+
+  const oc = wake.register({ label: 'opencode agent' })
+  wake.observe({ 'x-session-id': 'ses_abcdef123456', 'user-agent': 'opencode/1.2' }, `..${oc.marker}..`, 't2')
+  const seen = wake.agents().find(x => x.key === oc.key)
+  check('a request reveals session, harness and model', seen.session === 'ses_abcdef123456' && seen.harness === 'opencode' && seen.template === 't2', seen)
+  fs.rmSync(runs, { force: true })
+  wake.observe({ 'x-session-id': 'ses_abcdef123456' }, '', 't2')
+  await wake.send({ me: sender.key, to: oc.key, body: 'later' })
+  await sleep(60)
+  check('a session that is mid-turn is left alone', ran().length === 0 && /finish/.test(wake.state(oc.key)), wake.state(oc.key))
+  await until(() => ran().length === 1)
+  check('and resumed once idle', ran()[0]?.argv.slice(0, 3).join(' ') === 'run -s ses_abcdef123456', ran())
+
+  let free
+  const gate = hub('gate', { turn: () => new Promise(res => { free = () => res(() => {}) }) })
+  const g1 = gate.register({ label: 's', wake: 'mailbox' })
+  const g2 = gate.register({ label: 'r', session: '0199bbbb-pi-session', harness: 'pi' })
+  piSession('0199bbbb-pi-session', cwd)
+  fs.rmSync(runs, { force: true })
+  await gate.send({ me: g1.key, to: g2.key, body: 'first' })
+  await sleep(60)
+  await gate.send({ me: g1.key, to: g2.key, body: 'second' })
+  check('a wake waits for its model to load', ran().length === 0 && /model/.test(gate.state(g2.key)), gate.state(g2.key))
+  free()
+  await until(() => gate.unreadCount(g2.key) === 0)
+  check('and then delivers everything waiting at once', ran().length === 1 && /first[\s\S]*second/.test(ran()[0].stdin), ran())
+
+  const km = wake.register({ label: 'kimi', session: 'session_1234abcd', harness: 'kimi', cwd })
+  fs.rmSync(runs, { force: true })
+  await wake.send({ me: sender.key, to: km.key, body: 'for kimi' })
+  await until(() => ran().length === 1)
+  check('a harness without stdin is told to read its mailbox', ran()[0]?.argv.join(' ').includes('ac-inbox') && wake.unreadCount(km.key) === 1, ran())
+
+  fs.writeFileSync(path.join(tmp, 'break'), '')
+  await wake.send({ me: sender.key, to: pi.key, body: 'will fail' })
+  await until(() => /broke/.test(wake.state(pi.key)))
+  check('a failed wake keeps the message and says why', wake.unreadCount(pi.key) === 1 && /broke/.test(wake.state(pi.key)), wake.state(pi.key))
+  fs.rmSync(path.join(tmp, 'break'))
+
+  fs.rmSync(runs, { force: true })
+  for (let i = 0; i < 25; i++) {
+    await wake.send({ me: sender.key, to: pi.key, body: 'ping ' + i })
+    await until(() => !/starting|model|answering/.test(wake.state(pi.key)))
+  }
+  check('wakes are limited per hour', ran().length < 20 && /within an hour/.test(wake.state(pi.key)) && wake.unreadCount(pi.key) > 0, [ran().length, wake.state(pi.key)])
+
+  // ---- Tailnet
+  const port = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }) })
+  const srv = hub('server')
+  const agent = srv.register({ label: 'desk', wake: 'mailbox' })
+  srv.setSettings({ ...srv.settings, tailnet: { listen: true, port, secret: 'sh', peers: [{ node: 'laptop', endpoint: `127.0.0.1:${port}` }] } })
+  let whois = 'laptop'
+  const car = C.createCarriers({ dir: path.join(tmp, 'server'), hub: () => srv, githubToken: () => null, log: () => {}, tailscale: { ip: async () => '127.0.0.1', whois: async () => whois } })
+  await car.listen()
+  const post = (body, secret = 'sh') => fetch(`http://127.0.0.1:${port}/ac`, { method: 'POST', headers: { 'x-ac-secret': secret }, body: JSON.stringify(body) }).then(async x => ({ status: x.status, body: await x.json() }))
+  let res = await post({ from: 'fr@laptop', to: agent.key, subject: 's', body: 'over the net' })
+  check('a configured peer delivers to an address', res.body.action === 'dispatch' && /from: fr@laptop/.test(srv.drain(agent.key)), res)
+  res = await post({ from: 'boss@othermachine', to: agent.key, subject: 's', body: 'spoof' })
+  check('a peer cannot speak for another machine', /from: laptop\n/.test(srv.drain(agent.key)), res)
+  check('the shared secret is checked', (await post({ from: 'fr', to: agent.key, body: 'x' }, 'no')).status === 403)
+  whois = 'unknownbox'
+  res = await post({ from: 'fr', to: agent.key, subject: 's', body: 'unverified' })
+  check('an unconfigured machine cannot address an agent', res.body.action === 'quarantine', res)
+  whois = 'laptop'
+  const roster = await car.roster()
+  check('the peer roster lists its addresses', roster[0].sessions?.some(s => s.address === `${agent.key}@laptop`), roster)
+  whois = null
+  check('a caller outside the tailnet is refused', (await post({ body: 'x' })).status === 403)
+  car.close()
+
+  // ---- Git channels
+  const bare = path.join(tmp, 'mailbox.git')
+  execFileSync('git', ['init', '--quiet', '--bare', bare])
+  const channels = [{ name: 'team', remote: bare }]
+  const make = name => {
+    const h = hub(name)
+    h.setSettings({ ...h.settings, gitChannels: channels })
+    return [h, C.createCarriers({ dir: path.join(tmp, name), hub: () => h, githubToken: () => null, log: () => {} })]
+  }
+  const [one, carOne] = make('one'), [two, carTwo] = make('two')
+  const reader = two.register({ label: 'reader', wake: 'mailbox' })
+  two.update(reader.key, { watch: 'release' })
+  await carOne.sendGit('team', { msg_id: H.messageId('release ready', 'ship it', 'x@one'), from_addr: 'x@one', subject: 'release ready', body: 'ship it', thread_id: 't-1' })
+  await carTwo.pollGit()
+  await carTwo.pollGit()
+  check('a git channel carries a message once', two.unreadCount(reader.key) === 1 && /ship it/.test(two.drain(reader.key)), carTwo.problems())
+
+  // ---- GitHub subscriptions and email
+  let issues = [{ number: 1, title: 'old bug', body: '', labels: [] }]
+  const api = async url => {
+    const u = String(url)
+    const data = u.includes('api.github.com') ? issues : u.endsWith('/send') ? { thread_id: 'm9' } : { messages: [{ from: 'Ana <ana@example.com>', subject: 'build report', text: 'numbers', thread_id: 'm1' }] }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => data }
+  }
+  const sub = hub('sub')
+  const watcher = sub.register({ label: 'w', wake: 'mailbox' })
+  sub.update(watcher.key, { subscribe: [{ repo: 'o/r', kinds: ['issues'], filter: ['crash'] }], watch: 'build report' })
+  const remote = C.createCarriers({ dir: path.join(tmp, 'sub'), hub: () => sub, githubToken: () => 'tok', log: () => {}, fetch: api })
+  await remote.pollGithub()
+  check('the first look at a repository sends nothing', sub.unreadCount(watcher.key) === 0)
+  issues = [{ number: 3, title: 'docs typo', body: '', labels: [] }, { number: 2, title: 'crash on start', body: 'boom', labels: [] }, ...issues]
+  await remote.pollGithub()
+  await remote.pollGithub()
+  const gh = sub.drain(watcher.key)
+  check('new activity matching the filter arrives once', gh.includes('issues #2 crash on start') && !gh.includes('typo') && gh.split('AC dispatch').length === 2, gh)
+  sub.update(watcher.key, { subscribe: [{ repo: 'o/r', kinds: ['issues'], filter: ['#11'] }] })
+  issues = [{ number: 111, title: '#11 regression', body: '', labels: [] }, { number: 11, title: 'idle crash', body: '', labels: [] }, ...issues]
+  await remote.pollGithub()
+  const pinned = sub.drain(watcher.key)
+  check('"#11" takes that thread only, not text that mentions it', pinned.includes('issues #11 idle crash') && !pinned.includes('#111'), pinned)
+  sub.setSettings({ ...sub.settings, email: { inbox: 'xlm@agentmail.to', apiKey: 'k' } })
+  await remote.pollMail()
+  check('new email is routed by the same rules', /numbers/.test(sub.drain(watcher.key)))
+  check('email can be sent', await remote.sendEmail('ana@example.com', 's', 'b') === 'm9')
+}
+
+main().then(() => {
+  console.log(failed ? `\n${failed} failed` : '\nAll checks passed')
+  process.exit(failed ? 1 : 0)
+}, err => { console.error(err); process.exit(1) })

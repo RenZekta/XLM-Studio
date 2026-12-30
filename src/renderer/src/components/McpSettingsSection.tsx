@@ -28,6 +28,12 @@ const TOOL_LABELS: Record<McpToolId, string> = {
   'switch-template': 'switch-template — lifecycle-only start/stop chain',
   'wait': 'wait - stall the reverse proxy queue',
   'sole-run': 'sole-run - one model at a time',
+  'ac-register': 'ac-register - give an agent an address',
+  'ac-inbox': 'ac-inbox - read messages',
+  'ac-send': 'ac-send - message agents, machines, email',
+  'ac-roster': 'ac-roster - list who can be messaged',
+  'ac-watch': 'ac-watch - choose what is routed to an agent',
+  'ac-route': 'ac-route - router duty for unmatched mail',
   'engine': 'engine - install, remove or set the install mode of an engine (installs software, deletes files)',
   'folder': 'folder - add, remove or star the models and engines folders'
 }

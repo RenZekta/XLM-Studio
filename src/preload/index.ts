@@ -255,6 +255,11 @@ const api = {
   setReverseProxy: (enabled: boolean) => ipcRenderer.invoke('set-reverse-proxy', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   setSoleRun: (enabled: boolean) => ipcRenderer.invoke('set-sole-run', enabled) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
   releaseQueueWait: () => ipcRenderer.invoke('release-queue-wait') as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  setIdleUnload: (minutes: number) => ipcRenderer.invoke('set-idle-unload', minutes) as Promise<import('../shared/reverseProxy').ReverseProxyStatus>,
+  // ----- Agent messaging -----
+  getAgentMessaging: () => ipcRenderer.invoke('get-agent-messaging') as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
+  saveAgentMessaging: (settings: import('../shared/agentMessages').AgentMessagingSettings) => ipcRenderer.invoke('save-agent-messaging', settings) as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
+  removeAgent: (key: string) => ipcRenderer.invoke('remove-agent', key) as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
   onProxyNotice: (cb: (data: { message: string }) => void) => {
     ipcRenderer.removeAllListeners('proxy-notice')
     ipcRenderer.on('proxy-notice', (_e, data) => cb(data))

@@ -1,4 +1,4 @@
-import { ipcMain, dialog, shell, BrowserWindow, nativeTheme, session, clipboard, ClipboardItem } from 'electron'
+import { ipcMain, dialog, shell, BrowserWindow, nativeTheme, session, clipboard, ClipboardItem, safeStorage } from 'electron'
 import { SPEC_TIER_DEFS, type SpecTierDef } from '../shared/specTiers'
 import {
   existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, chmodSync,
@@ -27,6 +27,9 @@ import { initPerfMonitor, registerPerfHandlers, startTracking, stopTracking, sto
 import { createReverseProxy, type ProxyTemplate, type ReverseProxy, type TrackRequest } from './reverseProxy'
 import { freePort, gatewayPortFor } from './chatGateway'
 import { createModelMemory, type MemoryModel } from './modelMemory'
+import { createAgentHub, type AgentHub } from './agents/hub'
+import { createCarriers, type Carriers } from './agents/carriers'
+import type { AgentMessagingSettings, AgentMessagingStatus } from '../shared/agentMessages'
 import { initMcpLayer, registerMcpHandlers } from './mcpServer'
 import { toolTemplateAction, launchCommandForId, toolBenchmark } from './mcpControl'
 import { randomBytes } from 'crypto'
@@ -49,7 +52,7 @@ import { overrideArgsFor } from '../shared/cardRules'
 import { defaultContextFor, globalOverrideValues } from '../shared/cardGlobals'
 import { migrateHarnessSettings, templateModelId, type HarnessSettings } from '../shared/harnesses'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from '../shared/customArgs'
-import { initHarnessManager } from './harnesses'
+import { initHarnessManager, findCommand } from './harnesses'
 import { assetMatchesHost } from '../shared/assetPlatform'
 import { explainExitCode } from '../shared/exitCodes'
 import { mmprojQuant, sortMmprojs } from '../shared/mmprojRank'
@@ -348,6 +351,8 @@ interface AppSettings {
   reverseProxy?: boolean
   // One model at a time through the reverse proxy, even when more would fit in memory.
   soleRun?: boolean
+  // Minutes a model loaded on request may sit unused before it is unloaded; 0 keeps it.
+  idleUnloadMinutes?: number
   dataSync?: DataSyncConfig
   // Card order of the Harness Manager.
   harnessOrder?: string[]
@@ -465,6 +470,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   launchOnStartup: false,
   autostartMainTemplates: false,
   reverseProxy: true,
+  idleUnloadMinutes: 30,
   kvCacheCheckpoints: { ...DEFAULT_KV_CACHE_CHECKPOINTS },
   engineOverrides: {},
   harnesses: migrateHarnessSettings(null)
@@ -671,6 +677,7 @@ function mergedSettings(data: any): AppSettings {
     keepOpen: !!data.keepOpen,
     reverseProxy: data.reverseProxy !== false,
     soleRun: !!data.soleRun,
+    idleUnloadMinutes: Number.isFinite(data.idleUnloadMinutes) && data.idleUnloadMinutes >= 0 ? data.idleUnloadMinutes : 30,
     ...(data.dataSync ? { dataSync: data.dataSync } : {}),
     ...(Array.isArray(data.harnessOrder) ? { harnessOrder: data.harnessOrder.filter((x: unknown): x is string => typeof x === 'string') } : {}),
     kvCacheCheckpoints: migrateKvCacheCheckpoints(data.kvCacheCheckpoints),
@@ -746,6 +753,8 @@ async function loadOwnSettings(): Promise<AppSettings> {
 let harnessSync: (() => void) | null = null
 let reverseProxy: ReverseProxy | null = null
 let modelMemory: ReturnType<typeof createModelMemory> | null = null
+let agentHub: AgentHub | null = null
+let carriers: Carriers | null = null
 // Set once models can be started, so a request is never taken before it can be served.
 let proxyStarted = false
 let proxySyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -2871,6 +2880,7 @@ function noteRunningEngines(): void {
 export async function cleanupAllProcesses(): Promise<void> {
   proxyStarted = false
   reverseProxy?.close()
+  carriers?.close()
   if (runningProcesses.size === 0) return
   const entries = Array.from(runningProcesses.entries())
   runningProcesses.clear()
@@ -5141,6 +5151,8 @@ export function registerIpcHandlers(): void {
     fits: id => modelMemory!.fits(id),
     uses: (id, tier) => modelMemory!.uses(id, tier),
     soleRun: async () => !!(await loadSettings()).soleRun,
+    idleLimitMs: async () => (await loadSettings()).idleUnloadMinutes! * 60_000,
+    observe: (headers, body, templateId) => agentHub?.observe(headers, body, templateId),
     describe: id => {
       const t = listTemplatesImpl().find(t => t.id === id)
       if (!t) return null
@@ -5156,8 +5168,68 @@ export function registerIpcHandlers(): void {
   })
   const reverseProxyStatus = async () => {
     const s = await loadSettings()
-    return { enabled: s.reverseProxy !== false, soleRun: !!s.soleRun, ...reverseProxy!.status(), queue: reverseProxy!.queue.status() }
+    return { enabled: s.reverseProxy !== false, soleRun: !!s.soleRun, idleUnloadMinutes: s.idleUnloadMinutes!, ...reverseProxy!.status(), queue: reverseProxy!.queue.status() }
   }
+  // ----- Agent messaging -----
+  // A wake waits for its agent's model like a request does. Nothing to wait for when the model is
+  // unknown, serves outside the proxy, or the proxy is off.
+  async function queueTurn(templateId: string): Promise<(() => void) | null> {
+    if ((await loadSettings()).reverseProxy === false || !proxyStarted) return null
+    const template = (await proxyTemplates()).find(t => t.id === templateId)
+    if (!template || runningProcesses.get(templateId)?.proxied === false) return null
+    const grant = await reverseProxy!.queue.acquire(template.port, () => ({ target: templateId, via: 'name' }), () => {}, true)
+    if (!grant || !('release' in grant)) throw new Error(grant?.error ?? 'the model could not be loaded')
+    return grant.release
+  }
+  const messagingDir = join(DATA_ROOT, 'agents')
+  const messagingLog = (message: string) => emitAppLog('agent-messaging', 'Agent messaging', message)
+  agentHub = createAgentHub({
+    dir: messagingDir,
+    turn: queueTurn,
+    lastServed: () => reverseProxy!.queue.lastServed ?? runningProcesses.keys().next().value ?? null,
+    templateName: id => getLiveTemplateName(id) ?? null,
+    findTemplate: name => listTemplatesImpl().find(t => t.id === name || t.name === name || templateModelId(t as any) === name)?.id ?? null,
+    findCommand,
+    sendPeer: (node, payload) => carriers!.sendPeer(node, payload),
+    sendEmail: (to, subject, body) => carriers!.sendEmail(to, subject, body),
+    sendGit: (channel, message) => carriers!.sendGit(channel, message),
+    log: messagingLog,
+    secrets: {
+      seal: v => (safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(v).toString('base64') : v),
+      open: v => (v.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(v.slice(4), 'base64')) : v)
+    }
+  })
+  carriers = createCarriers({ dir: messagingDir, hub: () => agentHub!, githubToken: getGithubToken, log: messagingLog })
+
+  // Secrets stay in the main process; the window sees only that one is set.
+  const MASK = '********'
+  function messagingStatus(): AgentMessagingStatus {
+    const s = agentHub!.settings
+    return {
+      settings: { ...s, tailnet: { ...s.tailnet, secret: s.tailnet.secret && MASK }, email: { ...s.email, apiKey: s.email.apiKey && MASK } },
+      agents: agentHub!.agents().map(a => ({
+        ...a, marker: '', unread: agentHub!.unreadCount(a.key), state: agentHub!.state(a.key),
+        templateName: (a.template && getLiveTemplateName(a.template)) || null
+      })),
+      recent: agentHub!.records().slice(-30).reverse().map(({ body, ...r }) => r),
+      listening: carriers!.listening(),
+      problems: carriers!.problems()
+    }
+  }
+  ipcMain.handle('get-agent-messaging', () => messagingStatus())
+  ipcMain.handle('save-agent-messaging', async (_e, next: AgentMessagingSettings) => {
+    const current = agentHub!.settings
+    if (next.tailnet.secret === MASK) next.tailnet.secret = current.tailnet.secret
+    if (next.email.apiKey === MASK) next.email.apiKey = current.email.apiKey
+    agentHub!.setSettings(next)
+    await carriers!.listen()
+    return messagingStatus()
+  })
+  ipcMain.handle('remove-agent', (_e, key: string) => {
+    agentHub!.forget(key)
+    return messagingStatus()
+  })
+
   async function setSoleRun(enabled: boolean, keep?: string | null): Promise<void> {
     const s = await loadSettings()
     s.soleRun = enabled
@@ -5176,6 +5248,12 @@ export function registerIpcHandlers(): void {
   })
   ipcMain.handle('set-sole-run', async (_e, enabled: boolean) => {
     await setSoleRun(!!enabled)
+    return reverseProxyStatus()
+  })
+  ipcMain.handle('set-idle-unload', async (_e, minutes: number) => {
+    const s = await loadSettings()
+    s.idleUnloadMinutes = Math.min(24 * 60, Math.max(0, Math.round(Number(minutes) || 0)))
+    await saveSettings(s)
     return reverseProxyStatus()
   })
   ipcMain.handle('release-queue-wait', async () => {
@@ -8581,6 +8659,7 @@ export function registerIpcHandlers(): void {
       return entry ? { running: true, port: entry.port, enginePort: entry.enginePort } : { running: false }
     },
     agentAction,
+    messaging: () => (agentHub && carriers ? { hub: agentHub, roster: carriers.roster } : null),
     pauseQueue: () => reverseProxy?.queue.pause() ?? (() => {}),
     clearQueueModels: async () => { await reverseProxy?.queue.vacate(null) },
     queue: {
@@ -8615,6 +8694,8 @@ export function registerIpcHandlers(): void {
       if (s.keepOpen) killLeftoverEngines()
       proxyStarted = true
       await reverseProxy!.sync()
+      carriers!.start()
+      agentHub!.resume()
       if (!s.autostartMainTemplates) return
       const mains = listTemplatesImpl().filter(t => t.mainForPort === true)
       for (const t of mains) {
