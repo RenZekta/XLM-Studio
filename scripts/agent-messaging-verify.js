@@ -19,6 +19,7 @@ function load(file) {
   return require(out)
 }
 const H = load('src/main/agents/hub.ts')
+const S = load('src/main/agents/seen.ts')
 const C = load('src/main/agents/carriers.ts')
 
 let failed = 0
@@ -68,6 +69,11 @@ const piSession = (id, cwd, text = '') => {
 }
 
 async function main() {
+  // ---- Already seen
+  const refs = new Set(S.githubRefs('[main (root-commit) abcdef1] x; see https://github.com/O/R/pull/5#issuecomment-9'))
+  check('a commit is recognised by its short hash', S.hasSeen(refs, 'https://github.com/o/r/commit/abcdef1234567890abcdef1234567890abcdef12'))
+  check('a comment is its own item, apart from the thread', S.hasSeen(refs, 'https://github.com/o/r/pull/5#issuecomment-9') && !S.hasSeen(refs, 'https://github.com/o/r/pull/5') && !S.hasSeen(refs, 'https://github.com/o/r/pull/5#issuecomment-90'))
+
   // ---- Addresses and routing
   const box = hub('box')
   const a = box.register({ label: 'reviews', wake: 'mailbox' })
@@ -225,6 +231,33 @@ async function main() {
   await remote.pollGithub()
   const gh = sub.drain(watcher.key)
   check('new activity matching the filter arrives once', gh.includes('issues #2 crash on start') && !gh.includes('typo') && gh.split('AC dispatch').length === 2, gh)
+  // What the agent's own tools printed is not news to it.
+  const posted = [
+    'https://github.com/o/r/issues/21',
+    '[main 1a2b3c4] fix crash',
+    'To github.com:o/r.git\\n   9f8e7d6..5c4b3a2  main -> main'
+  ]
+  sub.observe({}, JSON.stringify({ messages: [{ role: 'user', content: watcher.marker }, { role: 'tool', content: posted.join('\n') }] }), 't1')
+  sub.update(watcher.key, { subscribe: [{ repo: 'o/r', kinds: ['issues'], filter: ['crash'] }] })
+  const mine = (number, html_url) => ({ number, html_url, title: 'crash ' + number, body: '', labels: [] })
+  issues = [mine(21, 'https://github.com/o/r/issues/21'), mine(210, 'https://github.com/o/r/issues/210'), ...issues]
+  await remote.pollGithub()
+  const fresh = sub.drain(watcher.key)
+  check('its own post does not come back to it; a similar number does', fresh.includes('#210') && !/issues #21 /.test(fresh), fresh)
+  // Accounts to ignore: those signed in here when asked for, and any listed.
+  const ghDir = path.join(tmp, 'ghconfig')
+  fs.mkdirSync(ghDir, { recursive: true })
+  fs.writeFileSync(path.join(ghDir, 'hosts.yml'), 'github.com:\n    git_protocol: https\n    users:\n        Me-Dev:\n            oauth_token: x\n        work-bot:\n    user: Me-Dev\n')
+  const own = C.createCarriers({ dir: path.join(tmp, 'sub'), hub: () => sub, githubToken: () => null, log: () => {}, fetch: api, ghConfig: ghDir })
+  check('the accounts signed in to gh are found', (await own.localAccounts()).sort().join() === 'Me-Dev,work-bot', await own.localAccounts())
+  const by = (number, login) => ({ number, title: 'crash ' + number, body: '', labels: [], user: { login } })
+  sub.drain(watcher.key)
+  issues = [by(31, 'me-dev'), by(32, 'stranger'), by(33, 'ci-bot'), ...issues]
+  sub.setSettings({ ...sub.settings, github: { ignoreLocal: true, ignore: ['CI-bot'] } })
+  await own.pollGithub()
+  const others = sub.drain(watcher.key)
+  check('their activity is left out, others\' arrives', others.includes('#32') && !others.includes('#31') && !others.includes('#33'), others)
+  sub.setSettings({ ...sub.settings, github: { ignoreLocal: false, ignore: [] } })
   sub.update(watcher.key, { subscribe: [{ repo: 'o/r', kinds: ['issues'], filter: ['#11'] }] })
   issues = [{ number: 111, title: '#11 regression', body: '', labels: [] }, { number: 11, title: 'idle crash', body: '', labels: [] }, ...issues]
   await remote.pollGithub()

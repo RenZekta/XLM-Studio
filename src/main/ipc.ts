@@ -5216,7 +5216,7 @@ export function registerIpcHandlers(): void {
 
   // Secrets stay in the main process; the window sees only that one is set.
   const MASK = '********'
-  function messagingStatus(): AgentMessagingStatus {
+  async function messagingStatus(): Promise<AgentMessagingStatus> {
     const s = agentHub!.settings
     return {
       settings: { ...s, tailnet: { ...s.tailnet, secret: s.tailnet.secret && MASK }, email: { ...s.email, apiKey: s.email.apiKey && MASK } },
@@ -5226,6 +5226,7 @@ export function registerIpcHandlers(): void {
       })),
       recent: agentHub!.records().slice(-30).reverse().map(({ body, ...r }) => r),
       listening: carriers!.listening(),
+      localAccounts: await carriers!.localAccounts(),
       problems: carriers!.problems()
     }
   }

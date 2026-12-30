@@ -2125,7 +2125,7 @@ export const TOOL_DEFS: ToolDef[] = [
       { name: 'me', type: 'string', required: true, description: 'Your address from ac-register' },
       { name: 'label', type: 'string', required: false, description: 'What you work on' },
       { name: 'watch', type: 'string', required: false, description: 'Terms separated by ";": mail containing one comes to you' },
-      { name: 'subscribe', type: 'string[]', required: false, description: 'GitHub activity to receive, each as "owner/repo:commits,issues,comments,pulls;word,word". A word "#12" means only issue or pull request 12.' },
+      { name: 'subscribe', type: 'string[]', required: false, description: 'GitHub activity to receive, each as "owner/repo:commits,issues,comments,pulls;word,word". A word "#12" means only issue or pull request 12. What you have already seen, your own posts included, does not wake you.' },
       { name: 'shareWith', type: 'string[]', required: false, description: 'Addresses that also get everything you get' },
       { name: 'members', type: 'string[]', required: false, description: 'Makes this address a group that forwards to these' }
     ]

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { hostname, homedir } from 'os'
 import { join } from 'path'
 import type { AgentEntry, AgentMessagingSettings, AgentRecord, AgentSubscription } from '../../shared/agentMessages'
+import { eventUrl, githubRefs, hasSeen } from './seen'
 import { DOORS, findSession, harnessOfUserAgent, needsCwd, runDoor, validSession } from './wake'
 
 // Addresses, routing and mailboxes of the agents using XLM Studio. An address is minted here; an agent
@@ -34,6 +35,7 @@ export interface Inbound { from: string; subject?: string; body?: string; thread
 const MAX_RECORDS = 200
 // Two agents answering each other would otherwise wake one another without end.
 const WAKES_PER_HOUR = 20
+const MAX_SEEN = 500
 const KEY = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const SESSION_ADDRESS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/
 const TAG = /\[(r|h):([^\]\s]+)\]/g
@@ -53,7 +55,8 @@ export function defaultSettings(): AgentMessagingSettings {
     routerAgent: '',
     tailnet: { listen: false, port: 9310, secret: '', peers: [] },
     email: { inbox: '', apiKey: '' },
-    gitChannels: []
+    gitChannels: [],
+    github: { ignoreLocal: false, ignore: [] }
   }
 }
 
@@ -89,7 +92,7 @@ export function createAgentHub(deps: HubDeps) {
   }
   const saved = read<Partial<AgentMessagingSettings>>('settings.json', {})
   const base = defaultSettings()
-  let settings: AgentMessagingSettings = { ...base, ...saved, tailnet: { ...base.tailnet, ...saved.tailnet }, email: { ...base.email, ...saved.email } }
+  let settings: AgentMessagingSettings = { ...base, ...saved, tailnet: { ...base.tailnet, ...saved.tailnet }, email: { ...base.email, ...saved.email }, github: { ...base.github, ...saved.github } }
   if (saved.tailnet || saved.email) settings = sealed(settings, 'open')
   const agents = new Map(Object.entries(read<Record<string, AgentEntry>>('agents.json', {})))
   const threads = read<Record<string, string>>('threads.json', {})
@@ -98,6 +101,11 @@ export function createAgentHub(deps: HubDeps) {
   try { processed = new Set(readFileSync(file('processed.txt'), 'utf8').split('\n').filter(Boolean)) } catch { processed = new Set() }
 
   const saveAgents = () => write('agents.json', Object.fromEntries(agents))
+  const seen = new Map(Object.entries(read<Record<string, string[]>>('seen.json', {})).map(([key, refs]) => [key, new Set(refs)]))
+  const knows = (key: string, text: string): boolean => {
+    const url = eventUrl(text)
+    return !!url && hasSeen(seen.get(key) ?? new Set(), url)
+  }
   const mark = (id: string) => { processed.add(id); appendFileSync(file('processed.txt'), id + '\n') }
   const record = (r: AgentRecord) => {
     records = [...records.filter(x => !(x.id === r.id && x.to === r.to)), r].slice(-MAX_RECORDS)
@@ -116,6 +124,9 @@ export function createAgentHub(deps: HubDeps) {
     writeFileSync(join(box(key), `${Date.now()}-${id}.md`), text)
   }
   const take = (key: string, names: string[]) => names.forEach(n => rmSync(join(box(key), n), { force: true }))
+
+  // A subscription can report what the agent has since come across, its own posts above all.
+  const dropSeen = (key: string) => take(key, unread(key).filter(m => m.text.includes(`from: subscribe@`) && knows(key, m.text)).map(m => m.name))
 
   // ----- Waking -----
   const waking = new Map<string, string>()   // key -> what it is waiting on
@@ -151,6 +162,7 @@ export function createAgentHub(deps: HubDeps) {
     try {
       for (;;) {
         const a = agents.get(key)
+        dropSeen(key)
         if (!a || !settings.enabled || a.wake === 'mailbox' || unread(key).length === 0) return
         if (!locate(a) || !a.harness || !a.session || !DOORS[a.harness] || !validSession(a.session)) return
         const bin = await deps.findCommand(DOORS[a.harness].binary)
@@ -161,6 +173,7 @@ export function createAgentHub(deps: HubDeps) {
 
         waking.set(key, 'waiting for its model')
         const release = a.template ? await deps.turn(a.template) : null
+        dropSeen(key)
         const mail = unread(key)
         if (mail.length === 0 || !agents.has(key)) { release?.(); return }
         // The model stays held until the woken agent asks it something, or for a minute.
@@ -268,6 +281,10 @@ export function createAgentHub(deps: HubDeps) {
       }
       if (!agents.has(key) || (!force && processed.has(`${id}@${key}`))) continue
       mark(`${id}@${key}`)
+      if (m.from.startsWith('subscribe@') && knows(key, m.body)) {
+        record({ ...common, to: key, detail: 'already seen by the agent' })
+        continue
+      }
       const r: AgentRecord = { ...common, to: key, detail, body: m.body }
       record(r)
       first ??= r
@@ -313,9 +330,11 @@ export function createAgentHub(deps: HubDeps) {
     if (session) busyUntil.set(session, Date.now() + timing.busyMs)
     const harness = harnessOfUserAgent(String(headers['user-agent'] ?? ''))
     let changed = false
+    let refs: string[] | null = null
     for (const a of agents.values()) {
       const marked = body.includes(a.marker)
       if (!marked && !(session && a.session === session)) continue
+      if (a.subscribe) remember(a.key, refs ??= githubRefs(body.toString()))
       const next = { template: templateId, harness: harness ?? a.harness, session: a.session ?? (marked ? session : undefined) }
       if (next.template !== a.template || next.harness !== a.harness || next.session !== a.session) {
         Object.assign(a, next)
@@ -323,6 +342,15 @@ export function createAgentHub(deps: HubDeps) {
       }
     }
     if (changed) saveAgents()
+  }
+
+  function remember(key: string, refs: string[]): void {
+    const known = seen.get(key) ?? new Set<string>()
+    const before = known.size
+    for (const ref of refs) known.add(ref)
+    if (known.size === before) return
+    seen.set(key, new Set([...known].slice(-MAX_SEEN)))
+    write('seen.json', Object.fromEntries([...seen].map(([k, v]) => [k, [...v]])))
   }
 
   const own = (key: unknown): AgentEntry => {

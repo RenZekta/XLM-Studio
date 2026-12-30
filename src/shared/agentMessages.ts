@@ -49,6 +49,8 @@ export interface AgentMessagingSettings {
   tailnet: { listen: boolean; port: number; secret: string; peers: PeerNode[] }
   email: { inbox: string; apiKey: string }
   gitChannels: { name: string; remote: string }[]
+  // Subscriptions leave out what these GitHub accounts did: the ones signed in here, and any listed.
+  github: { ignoreLocal: boolean; ignore: string[] }
 }
 
 export interface AgentMessagingStatus {
@@ -56,5 +58,7 @@ export interface AgentMessagingStatus {
   agents: (AgentEntry & { unread: number; state: string; templateName: string | null })[]
   recent: AgentRecord[]
   listening: string | null
+  // GitHub accounts signed in on this computer.
+  localAccounts: string[]
   problems: string[]
 }

@@ -11,7 +11,7 @@ const rows = (text: string) => text.split('\n').map(l => l.trim().split(/\s+/)).
 export default function AgentMessagingSettings() {
   const [status, setStatus] = useState<AgentMessagingStatus | null>(null)
   // What is being edited, so a refresh never overwrites typing.
-  const [draft, setDraft] = useState<{ settings: Settings; peers: string; channels: string } | null>(null)
+  const [draft, setDraft] = useState<{ settings: Settings; peers: string; channels: string; ignore: string } | null>(null)
 
   useEffect(() => {
     const load = () => window.api.getAgentMessaging().then(setStatus).catch(() => {})
@@ -21,7 +21,7 @@ export default function AgentMessagingSettings() {
   }, [])
   if (!status) return null
 
-  const form = draft ?? { settings: status.settings, peers: peersText(status.settings), channels: channelsText(status.settings) }
+  const form = draft ?? { settings: status.settings, peers: peersText(status.settings), channels: channelsText(status.settings), ignore: status.settings.github.ignore.join(', ') }
   const s = form.settings
   const edit = (patch: Partial<Settings>) => setDraft({ ...form, settings: { ...s, ...patch } })
   const save = async (settings: Settings) => {
@@ -30,6 +30,7 @@ export default function AgentMessagingSettings() {
   }
   const submit = () => save({
     ...s,
+    github: { ...s.github, ignore: form.ignore.split(/[\s,]+/).map(a => a.replace(/^@/, '')).filter(Boolean) },
     tailnet: { ...s.tailnet, peers: rows(form.peers).map(([node, endpoint, address]) => ({ node, endpoint, ...(address ? { address } : {}) })) },
     gitChannels: rows(form.channels).map(([name, remote]) => ({ name: name.toLowerCase(), remote }))
   })
@@ -92,8 +93,16 @@ export default function AgentMessagingSettings() {
         <summary style={{ fontSize: 13, cursor: 'pointer' }}>Other machines, email, GitHub and routing</summary>
         <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
           <div style={muted}>
-            Agents subscribe to GitHub activity themselves, using the token under GitHub Access.
+            Agents subscribe to GitHub activity themselves, using the token under GitHub Access. An agent is not woken about what it has already seen, such as its own posts.
           </div>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13 }}>
+            <input type="checkbox" checked={s.github.ignoreLocal} onChange={e => edit({ github: { ...s.github, ignoreLocal: e.target.checked } })} />
+            <span>
+              Ignore everything done by the GitHub accounts signed in here{status.localAccounts.length > 0 && ` (${status.localAccounts.join(', ')})`}.
+              <span style={{ ...muted, display: 'block' }}>This also hides your own comments, and posts from your agents on other machines that use the same account.</span>
+            </span>
+          </label>
+          {field('Ignore accounts', form.ignore, v => setDraft({ ...form, ignore: v }), 'text', 'Logins of bot accounts, comma separated')}
           {field('This machine', s.node, v => edit({ node: v.toLowerCase().replace(/[^a-z0-9_-]/g, '') }))}
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
             <input type="checkbox" checked={s.tailnet.listen} onChange={e => edit({ tailnet: { ...s.tailnet, listen: e.target.checked } })} />

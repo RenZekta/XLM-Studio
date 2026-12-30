@@ -1,6 +1,7 @@
 import { execFile } from 'child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import http from 'http'
+import { homedir } from 'os'
 import { join } from 'path'
 import { validKey, type AgentHub } from './hub'
 import type { PeerNode } from '../../shared/agentMessages'
@@ -31,6 +32,8 @@ export interface CarrierDeps {
   // Stand-ins for the tailscale CLI and the APIs in checks.
   tailscale?: { ip: () => Promise<string | null>; whois: (ip: string) => Promise<string | null> }
   fetch?: typeof fetch
+  // Where the gh CLI keeps its sign-ins.
+  ghConfig?: string
 }
 
 export function createCarriers(deps: CarrierDeps) {
@@ -138,6 +141,40 @@ export function createCarriers(deps: CarrierDeps) {
     })
   }
 
+  // ----- Accounts signed in here: the gh CLI's and the one behind the token -----
+  const ghHosts = join(deps.ghConfig ?? process.env.GH_CONFIG_DIR ?? (process.platform === 'win32' && process.env.APPDATA
+    ? join(process.env.APPDATA, 'GitHub CLI')
+    : join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'gh')), 'hosts.yml')
+  let tokenOwner: { token: string; login: string } | null = null
+
+  async function localAccounts(): Promise<string[]> {
+    const found = new Set<string>()
+    try {
+      let users = -1   // indent of a "users:" block while inside one
+      for (const line of readFileSync(ghHosts, 'utf8').split(/\r?\n/)) {
+        const indent = line.search(/\S/)
+        if (indent < 0) continue
+        if (indent <= users) users = -1
+        const one = /^\s*user:\s*([\w-]+)/.exec(line)
+        if (one) found.add(one[1])
+        else if (/^\s*users:\s*$/.test(line)) users = indent
+        else if (users >= 0) {
+          const name = /^\s*([\w-]+):\s*$/.exec(line)
+          if (name) found.add(name[1])
+        }
+      }
+    } catch { /* gh is not signed in */ }
+    const token = deps.githubToken()
+    if (token && tokenOwner?.token !== token) {
+      try {
+        const res = await request('https://api.github.com/user', { headers: { 'user-agent': 'XLM-Studio', authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) })
+        if (res.ok) tokenOwner = { token, login: String((await res.json() as { login?: string }).login ?? '') }
+      } catch { /* asked again next time */ }
+    }
+    if (token && tokenOwner?.token === token && tokenOwner.login) found.add(tokenOwner.login)
+    return [...found]
+  }
+
   // ----- Git channels -----
   async function channel(name: string): Promise<string> {
     const c = settings().gitChannels.find(c => c.name === name)
@@ -216,6 +253,8 @@ export function createCarriers(deps: CarrierDeps) {
         }
       }
     }
+    const { ignoreLocal, ignore } = settings().github
+    const skipped = new Set([...ignore, ...(plan.size && ignoreLocal ? await localAccounts() : [])].map(a => a.toLowerCase()))
     for (const [key, { repo, kind, branch, targets }] of plan) {
       try {
         const known = state[key]
@@ -231,6 +270,7 @@ export function createCarriers(deps: CarrierDeps) {
         // The first look only notes what is already there.
         if (!known) continue
         for (const { id, item } of fresh.reverse()) {
+          if (skipped.has(String(item.user?.login ?? item.author?.login ?? '').toLowerCase())) continue
           let text = haystack(item)
           // The issue or pull request this is, or comments on. Commits have none.
           const thread = kind === 'comments' ? String(item.issue_url ?? '').split('/').pop() : kind === 'commits' ? '' : String(item.number)
@@ -320,6 +360,7 @@ export function createCarriers(deps: CarrierDeps) {
     pollGit,
     pollGithub,
     pollMail,
+    localAccounts,
     listening: () => listening,
     problems: () => [...problems.values()],
     start(): void {

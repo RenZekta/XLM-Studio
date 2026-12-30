@@ -31,6 +31,8 @@ Requests are taken in the order received. Models load side by side when they fit
 
 Built in, with no setup: an agent calls `ac-register` for an address, then messages others with `ac-send` and reads with `ac-inbox`. A message resumes the agent's session (OpenCode, Pi, Qwen Code, Kimi Code; Crush, Claude Code and Codex are untested) once its model can load, so wake-ups queue like requests. Other harnesses read their mailbox.
 
+An agent is not woken about GitHub activity it has already seen, its own posts included; Settings can also ignore chosen accounts, or all those signed in on this computer.
+
 Settings adds the optional roads: other machines over Tailscale, GitHub subscriptions, email through AgentMail, and git mailboxes. The wire formats match [agent-communication](https://github.com/RenZekta/agent-communication), so its nodes can exchange messages with XLM Studio.
 
 **Integrated Model Hub**
