@@ -69,6 +69,7 @@ const piSession = (id, cwd, text = '') => {
 }
 
 async function main() {
+  Object.assign(process.env, { AC_OC_BASE: 'http://127.0.0.1:1', AC_KIMI_BASE: 'http://127.0.0.1:1', AC_QWEN_BASE: 'http://127.0.0.1:1' })
   // ---- Already seen
   const refs = new Set(S.githubRefs('[main (root-commit) abcdef1] x; see https://github.com/O/R/pull/5#issuecomment-9'))
   check('a commit is recognised by its short hash', S.hasSeen(refs, 'https://github.com/o/r/commit/abcdef1234567890abcdef1234567890abcdef12'))
@@ -171,6 +172,47 @@ async function main() {
     await until(() => !/starting|model|answering/.test(wake.state(pi.key)))
   }
   check('wakes are limited per hour', ran().length < 20 && /within an hour/.test(wake.state(pi.key)) && wake.unreadCount(pi.key) > 0, [ran().length, wake.state(pi.key)])
+
+  // ---- Steering: a harness server that is up, and one that is down
+  const posts = []
+  const server = require('http').createServer((req, res) => {
+    let body = ''
+    req.on('data', d => { body += d }).on('end', () => {
+      posts.push({ url: req.url, body: JSON.parse(body) })
+      if (/unknown/.test(req.url)) { res.statusCode = 404; return res.end('{}') }
+      if (/idle\S*mid-turn/.test(req.url)) return res.end(JSON.stringify({ accepted: false, reason: 'session_idle' }))
+      if (/mid-turn/.test(req.url)) return res.end(JSON.stringify({ accepted: true }))
+      if (/prompt_async/.test(req.url)) { res.statusCode = 204; return res.end() }
+      res.end(JSON.stringify({ code: 0 }))
+    })
+  })
+  const up = await new Promise(res => server.listen(0, '127.0.0.1', () => res(`http://127.0.0.1:${server.address().port}`)))
+  Object.assign(process.env, { AC_OC_BASE: up, AC_KIMI_BASE: up, AC_KIMI_TOKEN: 'k', AC_QWEN_BASE: up })
+  const st = hub('steer')
+  const s0 = st.register({ label: 's', wake: 'mailbox' })
+  for (const [harness, session, url] of [['opencode', 'ses_up12345678', '/session/ses_up12345678/prompt_async'], ['kimi', 'session_up12345', '/api/v1/sessions/session_up12345/steer'], ['qwen', 'qwen-up-12345', '/session/qwen-up-12345/mid-turn-message']]) {
+    const a = st.register({ label: harness, session, harness, cwd })
+    fs.rmSync(runs, { force: true }); posts.length = 0
+    await st.send({ me: s0.key, to: a.key, body: 'via server ' + harness })
+    await until(() => posts.length === 1 && st.unreadCount(a.key) === 0)
+    check(`${harness}: a running server takes the message, and nothing is spawned`, posts[0]?.url === url && JSON.stringify(posts[0].body).includes('via server') && ran().length === 0, [posts, ran()])
+  }
+  const idle = st.register({ label: 'idle qwen', session: 'qwen-idle-12345', harness: 'qwen', cwd })
+  fs.rmSync(runs, { force: true }); posts.length = 0
+  await st.send({ me: s0.key, to: idle.key, body: 'wake up' })
+  await until(() => posts.length === 2 && st.unreadCount(idle.key) === 0)
+  check('qwen: an idle session refuses mid-turn and gets a prompt', posts[1]?.url === '/session/qwen-idle-12345/prompt' && ran().length === 0, posts)
+  const unknown = st.register({ label: 'u', session: 'ses_unknown1234', harness: 'opencode' })
+  fs.rmSync(runs, { force: true })
+  await st.send({ me: s0.key, to: unknown.key, body: 'x' })
+  await until(() => ran().length === 1)
+  check('a session the server does not know is resumed on the command line', ran()[0]?.argv.slice(0, 3).join(' ') === 'run -s ses_unknown1234', ran())
+  server.close()
+  const down = st.register({ label: 'd', session: 'ses_down12345678', harness: 'opencode' })
+  fs.rmSync(runs, { force: true })
+  await st.send({ me: s0.key, to: down.key, body: 'x' })
+  await until(() => ran().length === 1)
+  check('and so is one whose server is down', ran()[0]?.argv.slice(0, 3).join(' ') === 'run -s ses_down12345678', ran())
 
   // ---- Tailnet
   const port = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }) })

@@ -46,7 +46,8 @@ const json = (text: string): any => { try { return JSON.parse(text) } catch { re
 // Harnesses with a server take a message into a live session, mid-turn included.
 const bearer = (token: string | undefined, scheme = 'Bearer'): Record<string, string> => (token ? { authorization: `${scheme} ${token}` } : {})
 
-const STEERS: Record<string, (session: string, text: string, env: NodeJS.ProcessEnv, home: string) => Steer | null> = {
+// Where a harness has two routes they are tried in turn.
+const STEERS: Record<string, (session: string, text: string, env: NodeJS.ProcessEnv, home: string) => Steer | Steer[] | null> = {
   opencode(session, text, env) {
     const password = setting('OC_PASSWORD', env) ?? env.OPENCODE_SERVER_PASSWORD
     return {
@@ -73,12 +74,14 @@ const STEERS: Record<string, (session: string, text: string, env: NodeJS.Process
     }
   },
   qwen(session, text, env) {
-    return {
-      url: `${setting('QWEN_BASE', env) ?? 'http://127.0.0.1:4170'}/session/${session}/prompt`,
-      headers: bearer(env.QWEN_SERVER_TOKEN),
-      body: { prompt: [{ type: 'text', text }] },
-      delivered: answer => json(answer) !== undefined
-    }
+    const url = `${setting('QWEN_BASE', env) ?? 'http://127.0.0.1:4170'}/session/${session}`
+    const headers = bearer(env.QWEN_SERVER_TOKEN)
+    return [
+      // Joins the running turn at its next step; an idle session refuses (accepted: false).
+      { url: url + '/mid-turn-message', headers, body: { message: text }, delivered: answer => json(answer)?.accepted === true },
+      // Starts a turn. On a busy session it would only queue behind the running one.
+      { url: url + '/prompt', headers, body: { prompt: [{ type: 'text', text }] }, delivered: answer => json(answer) !== undefined }
+    ]
   }
 }
 
@@ -87,15 +90,17 @@ export const canSteer = (harness: string): boolean => harness in STEERS
 // False when no server takes it: none running, a session it does not know, or a refusal.
 export async function steer(o: { harness: string; session: string; message: string; home?: string; env?: NodeJS.ProcessEnv }): Promise<boolean> {
   if (!validSession(o.session)) return false
-  const request = STEERS[o.harness]?.(o.session, o.message, o.env ?? process.env, o.home ?? homedir())
-  if (!request) return false
-  try {
-    const res = await fetch(request.url, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...request.headers }, body: JSON.stringify(request.body),
-      signal: AbortSignal.timeout(15_000), redirect: 'error'
-    })
-    return res.ok && request.delivered(await res.text(), res.status)
-  } catch { return false }
+  const requests = STEERS[o.harness]?.(o.session, o.message, o.env ?? process.env, o.home ?? homedir())
+  for (const request of requests ? [requests].flat() : []) {
+    try {
+      const res = await fetch(request.url, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...request.headers }, body: JSON.stringify(request.body),
+        signal: AbortSignal.timeout(15_000), redirect: 'error'
+      })
+      if (res.ok && request.delivered(await res.text(), res.status)) return true
+    } catch { return false }
+  }
+  return false
 }
 
 export const validSession = (s: string): boolean => /^[A-Za-z0-9][A-Za-z0-9_.-]{5,127}$/.test(s)
