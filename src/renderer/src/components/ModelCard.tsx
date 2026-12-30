@@ -9,7 +9,7 @@ import CmdParamsEditor from './CmdParamsEditor'
 import EngineParamsEditor from './EngineParamsEditor'
 import CardParamsEditor from './CardParamsEditor'
 import LayoutToolbar from './LayoutToolbar'
-import { engineDef, engineOf } from '../../../shared/engines'
+import { engineDef, engineOf, ENGINE_CHAT_UI_KEY } from '../../../shared/engines'
 import { buildStrataArgv, strataInfoFor, strataLaunchSource } from '../../../shared/strata'
 import { resolveEngineBackend, resolveLlamaTarget } from '../utils/engineBackends'
 import { effectiveTemplatePort, starColorForPort } from '../utils/templatePort'
@@ -435,7 +435,12 @@ export default function ModelCard({ card, selected, cut }: Props) {
               onClick={() => {
                 // Pass the EFFECTIVE context (override-aware) so the chat window
                 // badge shows the same value llama-server is actually using.
-                window.api.openChatWindow(card.tempPort || card.template.serverPort || 8080, card.template.name, effectiveCtx)
+                window.api.openChatWindow(card.tempPort || card.template.serverPort || 8080, card.template.name, effectiveCtx, {
+                  id: card.template.id,
+                  name: card.template.name,
+                  engineChatUi: card.template.args?.[ENGINE_CHAT_UI_KEY] === true,
+                  ignoreBaseUrlOverride: card.template.args?.['__ignoreBaseUrlOverride'] === true
+                })
               }}
               disabled={isLoading}
               title={isLoading ? 'The model is still loading' : 'Open Chat Window'}

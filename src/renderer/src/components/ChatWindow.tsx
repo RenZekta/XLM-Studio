@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { ExternalLink, Copy, RefreshCw, X, SquareArrowUpRight, Lock, Pin } from 'lucide-react'
+import { addChatTab, type ChatTab, type ChatTabData } from '../../../shared/chatTabs'
+import type { ChatTemplateContext } from '../../../shared/types'
 
 // Allow the Electron-specific `-webkit-app-region` CSS property in inline styles.
 declare module 'react' {
@@ -10,21 +12,15 @@ declare module 'react' {
 
 const IS_MACOS = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
 
-interface Tab {
-  url: string
-  name: string
-  ctxSize?: number  // context size, for display in the address bar
-}
-
-export default function ChatWindow({ url }: { url: string }) {
+export default function ChatWindow({ url, template }: { url: string; template?: ChatTemplateContext }) {
   // Parse parameters from URL
   const searchParams = new URLSearchParams(window.location.search)
   const isDetached = searchParams.get('detached') === 'true'
   const initialName = searchParams.get('name') || getPortLabel(url)
   const initialCtx = searchParams.get('ctx') ? parseInt(searchParams.get('ctx')!, 10) : undefined
 
-  // Manage tabs: { url, name, ctxSize }
-  const [tabs, setTabs] = useState<Tab[]>([{ url, name: initialName, ctxSize: initialCtx }])
+  // Manage tabs and their routing context.
+  const [tabs, setTabs] = useState<ChatTab[]>([{ url, name: initialName, ctxSize: initialCtx, template, revision: 0 }])
   const [activeTab, setActiveTab] = useState<string>(url)
   // Deliberately NOT pre-seeded with `url`: the very first tab must go
   // through the same reset-then-mount effect below as any other new tab,
@@ -44,18 +40,17 @@ export default function ChatWindow({ url }: { url: string }) {
   const [copied, setCopied] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
 
-  // Add activeTab to loadedTabs set if not already present -- this is the
-  // single point where a tab's iframe is about to mount for the first time
-  // in this window's session (every later switch back to it just toggles
-  // `display`, no new navigation). See the 'reset-chat-origin' handler in
-  // ipc.ts for why it needs to happen here, before the mount, rather than
-  // being left to the webui's own PWA machinery.
-  const resettingOrigins = useRef<Set<string>>(new Set())
+  // Mount a tab only after its origin reset. An explicit Open Chat request
+  // removes an existing URL first, so the next mount is a real reload.
+  const resettingOrigins = useRef<Map<string, number>>(new Map())
   useEffect(() => {
-    if (loadedTabs.has(activeTab) || resettingOrigins.current.has(activeTab)) return
+    if (loadedTabs.has(activeTab)) return
     let cancelled = false
-    resettingOrigins.current.add(activeTab)
+    // The newest reset wins; an older cancelled one must not leave the tab unloaded.
+    const generation = (resettingOrigins.current.get(activeTab) ?? 0) + 1
+    resettingOrigins.current.set(activeTab, generation)
     window.api.resetChatOrigin(activeTab).catch(() => {}).finally(() => {
+      if (resettingOrigins.current.get(activeTab) !== generation) return
       resettingOrigins.current.delete(activeTab)
       if (cancelled) return
       setLoadedTabs(prev => {
@@ -71,23 +66,18 @@ export default function ChatWindow({ url }: { url: string }) {
   useEffect(() => {
     if (isDetached) return
 
-    window.api.onAddChatTab((data: { url: string; name: string; ctxSize?: number }) => {
-      setTabs((prev) => {
-        if (prev.some(t => t.url === data.url)) {
-          setActiveTab(data.url)
-          return prev
-        }
-        const next = [...prev, { url: data.url, name: data.name, ctxSize: data.ctxSize }]
-        setActiveTab(data.url)
-        
-        // Add to glowing tabs to flash it!
-        setGlowingTabs(g => {
-          const nextG = new Set(g)
-          nextG.add(data.url)
-          return nextG
-        })
-        
+    window.api.onAddChatTab((data: ChatTabData) => {
+      setTabs(prev => addChatTab(prev, data).tabs)
+      setActiveTab(data.url)
+      setLoadedTabs(prev => {
+        const next = new Set(prev)
+        next.delete(data.url)
         return next
+      })
+      setGlowingTabs(g => {
+        const nextG = new Set(g)
+        nextG.add(data.url)
+        return nextG
       })
     })
   }, [isDetached])
@@ -173,7 +163,7 @@ export default function ChatWindow({ url }: { url: string }) {
     const match = tabUrl.match(/:(\d+)/)
     if (match) {
       const port = parseInt(match[1], 10)
-      window.api.openDetachedChatWindow(port, tabName)
+      window.api.openDetachedChatWindow(port, tabName, tabs.find(tab => tab.url === tabUrl)?.template)
       
       // Close tab in this window
       if (tabs.length === 1) {
@@ -269,7 +259,7 @@ export default function ChatWindow({ url }: { url: string }) {
           setActiveTab(droppedUrl)
           return prev
         }
-        return [...prev, { url: droppedUrl, name: droppedName }]
+        return [...prev, { url: droppedUrl, name: droppedName, revision: 0 }]
       })
       setActiveTab(droppedUrl)
       
@@ -646,7 +636,7 @@ export default function ChatWindow({ url }: { url: string }) {
         </div>
       </div>
 
-      {/* 3. MULTI-IFRAME CONTENT AREA (Preserves loaded states without reloading) */}
+      {/* 3. MULTI-IFRAME CONTENT AREA (Preserves loaded states between tab switches) */}
       <div style={{ flex: 1, position: 'relative', background: '#fff' }}>
         {sortedTabs.map((tab) => {
           const isLoaded = loadedTabs.has(tab.url)
@@ -654,7 +644,7 @@ export default function ChatWindow({ url }: { url: string }) {
           
           return (
             <iframe
-              key={`${tab.url}-${reloadKey}`}
+              key={`${tab.url}-${tab.revision}-${reloadKey}`}
               src={tab.url}
               style={{
                 position: 'absolute',

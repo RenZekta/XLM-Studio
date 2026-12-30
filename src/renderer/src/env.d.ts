@@ -1,5 +1,5 @@
 import type {
-  Template, TemplateFolder, BackendVersion, CommandsSchema, ReleaseInfo,
+  Template, TemplateFolder, BackendVersion, CommandsSchema, ReleaseInfo, ChatTemplateContext,
   ModelGroup, TrackedBackend, TrackedBackendRelease, ThemePref,
   CpuInfo, SpeculationMode, KvCacheCheckpointSettings, RedundantCheckpoint, CheckpointMode, StrataSettings, EngineInstallMode, EngineAdoption, AppUpdateView, BenchmarkRunResult
 } from '../../shared/types'
@@ -135,10 +135,10 @@ interface LlamaCppApi {
   openExternal: (url: string) => Promise<void>
 
   // Chat windows
-  openChatWindow: (port: number, name: string, ctxSize?: number) => Promise<void>
-  openDetachedChatWindow: (port: number, name: string) => Promise<void>
+  openChatWindow: (port: number, name: string, ctxSize?: number, template?: ChatTemplateContext) => Promise<void>
+  openDetachedChatWindow: (port: number, name: string, template?: ChatTemplateContext) => Promise<void>
   resetChatOrigin: (url: string) => Promise<{ success: boolean; error?: string }>
-  onAddChatTab: (cb: (data: { url: string; name: string }) => void) => void
+  onAddChatTab: (cb: (data: { url: string; name: string; ctxSize?: number; template?: ChatTemplateContext }) => void) => void
   notifyTabMoved: (url: string) => Promise<void>
   onTabMovedElsewhere: (cb: (data: { url: string }) => void) => void
 

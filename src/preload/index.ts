@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
-  ModelGroup, BackendVersion, TrackedBackend,
+  ModelGroup, BackendVersion, TrackedBackend, ChatTemplateContext,
   TrackedBackendRelease, ThemePref, ReleaseInfo, CpuInfo, SpecDetectionResult, StrataSettings, EngineInstallMode, EngineAdoption, AppUpdateView, BenchmarkRunResult
 } from '../shared/types'
 import type { EngineCleanupSettings } from '../shared/engineCleanup'
@@ -158,10 +158,10 @@ const api = {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
 
   // ----- Chat windows -----
-  openChatWindow: (port: number, name: string, ctxSize?: number) => ipcRenderer.invoke('open-chat-window', port, name, ctxSize),
-  openDetachedChatWindow: (port: number, name: string) => ipcRenderer.invoke('open-detached-chat-window', port, name),
+  openChatWindow: (port: number, name: string, ctxSize?: number, template?: ChatTemplateContext) => ipcRenderer.invoke('open-chat-window', port, name, ctxSize, template),
+  openDetachedChatWindow: (port: number, name: string, template?: ChatTemplateContext) => ipcRenderer.invoke('open-detached-chat-window', port, name, template),
   resetChatOrigin: (url: string) => ipcRenderer.invoke('reset-chat-origin', url),
-  onAddChatTab: (cb: (data: { url: string; name: string }) => void) => {
+  onAddChatTab: (cb: (data: { url: string; name: string; ctxSize?: number; template?: ChatTemplateContext }) => void) => {
     ipcRenderer.removeAllListeners('add-chat-tab')
     ipcRenderer.on('add-chat-tab', (_e, data) => cb(data))
   },

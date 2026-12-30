@@ -21,7 +21,7 @@ import ProxyNotice from './components/ProxyNotice'
 import QueueBanner from './components/QueueBanner'
 import { phrases } from './utils/phrases'
 import { useTheme } from './hooks/useTheme'
-import type { Template } from '../../shared/types'
+import type { Template, ChatTemplateContext } from '../../shared/types'
 import { engineOf, setGpuScores } from '../../shared/engines'
 import { restoreGlobalBackend } from './utils/engineBackends'
 import { loadEngineCards } from './utils/engineCards'
@@ -29,9 +29,14 @@ import { loadEngineCards } from './utils/engineCards'
 export default function App() {
   const searchParams = new URLSearchParams(window.location.search)
   const chatUrl = searchParams.get('chat_url')
+  let chatTemplate: ChatTemplateContext | undefined
+  try {
+    const raw = searchParams.get('template')
+    chatTemplate = raw ? JSON.parse(raw) as ChatTemplateContext : undefined
+  } catch { /* an invalid context only loses the routing hint */ }
 
   if (chatUrl) {
-    return <ChatWindow url={chatUrl} />
+    return <ChatWindow url={chatUrl} template={chatTemplate} />
   }
 
   // Initialise theme system (system / dark / light), default = system, fallback = dark.

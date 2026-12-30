@@ -10,6 +10,7 @@ import { isPrivateAddress } from './network'
 import { createWebServer, sessionToken } from './server'
 import { openRemoteChat } from '../ipc'
 import { closeGateways } from '../chatUi'
+import type { ChatTemplateContext } from '../../shared/types'
 
 // The web UI: the app's own interface for a browser on another device of the same network. The page is the built
 // renderer; its calls arrive here and go to the same handlers as the window's.
@@ -140,7 +141,7 @@ async function remoteRpc(request: { channel: string; args: unknown[]; answer?: a
     const chat = await openRemoteChat?.(Number(args[0]), {
       tls: tls!,
       authorize: req => isPrivateAddress(req.socket.remoteAddress) && !!sessions?.valid(sessionToken(req))
-    }, typeof args[1] === 'string' ? args[1] : undefined)
+    }, typeof args[1] === 'string' ? args[1] : undefined, args[3] as ChatTemplateContext | undefined)
     if (!chat) return { notice: 'The chat of this engine could not be opened. Check that it is running.' }
     return { result: { url: `https://${request.host.replace(/:\d+$/, '')}:${chat.port}${chat.path || '/'}` } }
   }

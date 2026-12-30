@@ -316,6 +316,14 @@ export interface Template {
   _file?: string
 }
 
+// The non-secret routing state a chat window needs from its Template.
+export interface ChatTemplateContext {
+  id: string
+  name: string
+  engineChatUi?: boolean
+  ignoreBaseUrlOverride?: boolean
+}
+
 export interface BenchmarkRecord {
   tag: string          // ISO date-time the benchmark ran, doubles as its identifier
   ranAt: number         // epoch ms, same instant as `tag`

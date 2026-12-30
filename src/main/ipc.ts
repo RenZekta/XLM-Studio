@@ -17,7 +17,7 @@ import type {
   ModelGroup, ModelEntry, MmprojFile, SpecDecodeSidecarFile, BackendVersion,
   CommandsSchema, TrackedBackend, TrackedBackendRelease, InstalledBuildKinds,
   ThemePref, ReleaseInfo, BaseUrlOverride, McpSettings, KvCacheCheckpointSettings, CheckpointMode,
-  StrataSettings, StrataModelInfo, GitEngineStatus, InstalledOtherPlatform, EngineInstallMode
+  StrataSettings, StrataModelInfo, GitEngineStatus, InstalledOtherPlatform, EngineInstallMode, ChatTemplateContext
 } from '../shared/types'
 import { MCP_TOOL_IDS, MCP_TOOLS_OFF_BY_DEFAULT, type SpecMethod, type StrataCompanionFile } from '../shared/types'
 import { extractBackendTypeFromAssetName } from '../shared/backendType'
@@ -86,6 +86,7 @@ import { repoHost, repoName as nameOfRepo, repoOwner, repoWebUrl } from '../shar
 import { isRadFile, readRadFacts } from './radPack'
 import { configFileYaml, configModelName } from '../shared/engineConfigFile'
 import { openGateway, closeGateways, isGatewayPort, type ChatUiRequest } from './chatUi'
+import { createAutoUpdateRunner } from './autoUpdateRunner'
 import { allowFramedEngineUi } from './framedEngineUi'
 import { basaltFacts, groupBasaltParts, isBasaltFile, parseBasaltPartName } from '../shared/basaltPack'
 import { isStrataPackFile, strataPackBaseline, strataPackFamily, strataPackFamilyFromHints, strataPackMetadata, strataPackRole, strataPackWeights, strataVerdictFromPlan } from '../shared/strataPack'
@@ -2936,7 +2937,7 @@ function broadcastEngineCards(): void {
 }
 
 // Set by registerIpcHandlers: the chat of a running engine for the web UI (see webui/index.ts).
-export let openRemoteChat: ((port: number, access: Pick<ChatUiRequest, 'authorize' | 'tls'>, name?: string) => Promise<{ port: number; path: string } | null>) | null = null
+export let openRemoteChat: ((port: number, access: Pick<ChatUiRequest, 'authorize' | 'tls'>, name?: string, template?: ChatTemplateContext) => Promise<{ port: number; path: string } | null>) | null = null
 
 export function registerIpcHandlers(): void {
   initEngineCards(
@@ -4183,6 +4184,12 @@ export function registerIpcHandlers(): void {
     const isStrata = engineId === 'strata'
     const isLlama = engineId === 'llama.cpp'
     const card = isBuiltinEngine(engineId) ? null : engineCardOf(engineId)
+    const chatTemplate: ChatTemplateContext | undefined = opts.cardArgs ? {
+      id: opts.id,
+      name: opts.name,
+      engineChatUi: opts.cardArgs[ENGINE_CHAT_UI_KEY] === true,
+      ignoreBaseUrlOverride: opts.cardArgs['__ignoreBaseUrlOverride'] === true
+    } : undefined
     if (!isBuiltinEngine(engineId) && !card) {
       return { success: false, error: `The engine card "${engineId}" is not loaded. Add its card in Settings > Engines > Engine Cards or pick another engine in the Template.` }
     }
@@ -4704,12 +4711,12 @@ export function registerIpcHandlers(): void {
               clearInterval(waitForReady)
             } else if (serverReadyFlags.get(opts.id)) {
               clearInterval(waitForReady)
-              openChatWindow(finalPort, opts.name, ctxSize)
+              openChatWindow(finalPort, opts.name, ctxSize, chatTemplate)
             }
           }, 1000)
         } else setTimeout(() => {
           if (runningProcesses.has(opts.id)) {
-            openChatWindow(finalPort, opts.name, ctxSize)
+            openChatWindow(finalPort, opts.name, ctxSize, chatTemplate)
           }
         }, 2500)
       }
@@ -4749,13 +4756,17 @@ export function registerIpcHandlers(): void {
     return null
   }
 
-  async function resolveChatUrl(port: number, name?: string): Promise<string> {
+  async function chatPort(port: number, name?: string, template?: ChatTemplateContext): Promise<number> {
+    const saved = template ? null : listTemplatesImpl().find(t => t.name === name)
+    const ignore = template ? template.ignoreBaseUrlOverride === true : saved?.args?.['__ignoreBaseUrlOverride'] === true
+    return (ignore ? null : await getOverridePort()) ?? port
+  }
+
+  async function resolveChatUrl(port: number, name?: string, template?: ChatTemplateContext): Promise<string> {
     // A detached tab passes back the port it already shows.
     if (isGatewayPort(port)) return `http://127.0.0.1:${port}`
-    // If override is enabled, ALWAYS use the override port, ignoring
-    // the card's original port completely.
-    const enginePort = (await getOverridePort()) ?? port
-    return chatUrlFor(enginePort, name)
+    // A Template can opt out of the global override, just as it can at launch.
+    return chatUrlFor(await chatPort(port, name, template), name, template)
   }
 
   const runningOnPort = (port: number) => [...runningProcesses.entries()].find(([, r]) => r.port === port)
@@ -4777,18 +4788,21 @@ export function registerIpcHandlers(): void {
     if (answeredPort || !runningOnPort(port)) closeGateways({ enginePort: port })
   }
 
-  async function chatPlan(port: number, name?: string) {
+  async function chatPlan(port: number, name?: string, template?: ChatTemplateContext) {
     const first = runningOnPort(port)
-    const found = [...runningProcesses.entries()].find(([, r]) => r.port === port && r.templateName === name) ?? first
+    const found = [...runningProcesses.entries()].find(([id, r]) => r.port === port && (template ? id === template.id : r.templateName === name))
+      ?? [...runningProcesses.entries()].find(([, r]) => r.port === port && r.templateName === name) ?? first
     if (!found) return null
     const [id, run] = found
     // A llama.cpp entry records no engine.
     const engine = run.engine ?? 'llama.cpp'
     const own = engine === 'llama.cpp' ? '/' : (engineCardOf(engine) ?? nativeCardOf(engine))?.chatPath
     const ownPath = !own || own === '/' ? '' : own
-    const template = listTemplatesImpl().find(t => t.id === id)
-    const info = () => ({ alias: template?.name ?? '', contextSize: run.contextSize ?? 0, vision: !!run.vision })
-    const useOwn = engine === 'llama.cpp' || (!!own && template?.args?.[ENGINE_CHAT_UI_KEY] === true)
+    const savedTemplate = listTemplatesImpl().find(t => t.id === id)
+    const liveTemplate = template?.id === id ? template : undefined
+    const currentTemplate = liveTemplate ?? savedTemplate
+    const info = () => ({ alias: currentTemplate?.name ?? '', contextSize: run.contextSize ?? 0, vision: !!run.vision })
+    const useOwn = engine === 'llama.cpp' || (!!own && (liveTemplate ? liveTemplate.engineChatUi : savedTemplate?.args?.[ENGINE_CHAT_UI_KEY]) === true)
     // Chat requests count as the port's work, so a switch waits for them like for any other.
     const track: TrackRequest = request => {
       const release = reverseProxy!.queue.hold(id)
@@ -4805,7 +4819,7 @@ export function registerIpcHandlers(): void {
     const behind = run.proxied ? { targetPort: run.enginePort, track } : {}
     // Not the model the Template's port answers with, so its chat goes to its engine's port.
     const beside = found[0] !== first![0]
-    return { id, name: template?.name ?? id, own, ownPath, info, useOwn, behind, beside, gatewayId: beside ? run.enginePort : port }
+    return { id, name: currentTemplate?.name ?? name ?? id, own, ownPath, info, useOwn, behind, beside, gatewayId: beside ? run.enginePort : port }
   }
 
   // llama.cpp builds that may serve the UI, newest choice first.
@@ -4819,9 +4833,9 @@ export function registerIpcHandlers(): void {
       : 'This engine has no web page. Install a llama.cpp build to chat with it in its UI.')
   }
 
-  async function chatUrlFor(port: number, name?: string): Promise<string> {
+  async function chatUrlFor(port: number, name?: string, template?: ChatTemplateContext): Promise<string> {
     const direct = `http://127.0.0.1:${port}`
-    const plan = await chatPlan(port, name)
+    const plan = await chatPlan(port, name, template)
     if (!plan) return direct
     if (plan.useOwn && plan.beside) {
       const own = await openGateway({ scope: 'local', enginePort: plan.gatewayId, ...plan.behind, host: '127.0.0.1', llama: null, info: plan.info })
@@ -4837,8 +4851,8 @@ export function registerIpcHandlers(): void {
   }
 
   // The same choice for a device signed in to the web UI, which cannot reach the engine itself.
-  openRemoteChat = async (port, access, name) => {
-    const plan = await chatPlan((await getOverridePort()) ?? port, name)
+  openRemoteChat = async (port, access, name, template) => {
+    const plan = await chatPlan(await chatPort(port, name, template), name, template)
     if (!plan) return null
     const open = (llama: ChatUiRequest['llama']) =>
       openGateway({ scope: 'remote', enginePort: plan.gatewayId, ...plan.behind, host: '0.0.0.0', llama, info: plan.info, ...access }).catch(() => null)
@@ -4853,15 +4867,16 @@ export function registerIpcHandlers(): void {
     return gatewayPort === null ? null : { port: gatewayPort, path: plan.ownPath }
   }
 
-  function openChatWindow(port: number, name?: string, ctxSize?: number) {
-    const templateName = name || `Port ${port}`
+  function openChatWindow(port: number, name?: string, ctxSize?: number, template?: ChatTemplateContext) {
+    const templateName = template?.name || name || `Port ${port}`
     const ctxParam = ctxSize ? `&ctx=${ctxSize}` : ''
-    resolveChatUrl(port, name).then(chatUrl => {
+    const templateParam = template ? `&template=${encodeURIComponent(JSON.stringify(template))}` : ''
+    resolveChatUrl(port, name, template).then(chatUrl => {
     if (sharedChatWindow && !sharedChatWindow.isDestroyed()) {
       if (sharedChatWindow.isMinimized()) sharedChatWindow.restore()
       sharedChatWindow.show()
       sharedChatWindow.focus()
-      sharedChatWindow!.webContents.send('add-chat-tab', { url: chatUrl, name: templateName, ctxSize })
+      sharedChatWindow!.webContents.send('add-chat-tab', { url: chatUrl, name: templateName, ctxSize, template })
       return
     }
     {
@@ -4895,17 +4910,18 @@ export function registerIpcHandlers(): void {
     sharedChatWindow.on('closed', () => { sharedChatWindow = null })
     const rendererUrl = process.env['ELECTRON_RENDERER_URL']
     if (rendererUrl) {
-      sharedChatWindow.loadURL(`${rendererUrl}?chat_url=${encodeURIComponent(chatUrl)}&name=${encodeURIComponent(templateName)}${ctxParam}`)
+      sharedChatWindow.loadURL(`${rendererUrl}?chat_url=${encodeURIComponent(chatUrl)}&name=${encodeURIComponent(templateName)}${ctxParam}${templateParam}`)
     } else {
       const query: Record<string, string> = { chat_url: chatUrl, name: templateName }
       if (ctxSize) query.ctx = String(ctxSize)
+      if (template) query.template = JSON.stringify(template)
       sharedChatWindow.loadFile(join(__dirname, '../renderer/index.html'), { query })
     }
     }  // close block
     })  // close resolveChatUrl().then()
   }
 
-  ipcMain.handle('open-chat-window', (_e, port: number, name: string, ctxSize?: number) => openChatWindow(port, name, ctxSize))
+  ipcMain.handle('open-chat-window', (_e, port: number, name: string, ctxSize?: number, template?: ChatTemplateContext) => openChatWindow(port, name, ctxSize, template))
   allowFramedEngineUi(url => {
     const port = Number(new URL(url).port)
     const run = runningOnPort(port)?.[1]
@@ -4950,9 +4966,9 @@ export function registerIpcHandlers(): void {
       return { success: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
-  ipcMain.handle('open-detached-chat-window', async (_e, port: number, name: string) => {
-    const chatUrl = await resolveChatUrl(port)
-    const templateName = name || `Port ${port}`
+  ipcMain.handle('open-detached-chat-window', async (_e, port: number, name: string, template?: ChatTemplateContext) => {
+    const chatUrl = await resolveChatUrl(port, name, template)
+    const templateName = template?.name || name || `Port ${port}`
     const icon = resolveAppIcon()
     let x: number | undefined
     let y: number | undefined
@@ -4982,9 +4998,9 @@ export function registerIpcHandlers(): void {
     })
     const rendererUrl = process.env['ELECTRON_RENDERER_URL']
     if (rendererUrl) {
-      detachedWin.loadURL(`${rendererUrl}?chat_url=${encodeURIComponent(chatUrl)}&name=${encodeURIComponent(templateName)}&detached=true`)
+      detachedWin.loadURL(`${rendererUrl}?chat_url=${encodeURIComponent(chatUrl)}&name=${encodeURIComponent(templateName)}&detached=true${template ? `&template=${encodeURIComponent(JSON.stringify(template))}` : ''}`)
     } else {
-      detachedWin.loadFile(join(__dirname, '../renderer/index.html'), { query: { chat_url: chatUrl, name: templateName, detached: 'true' } })
+      detachedWin.loadFile(join(__dirname, '../renderer/index.html'), { query: { chat_url: chatUrl, name: templateName, detached: 'true', ...(template ? { template: JSON.stringify(template) } : {}) } })
     }
   })
   ipcMain.handle('notify-tab-moved', (_e, url: string) => {
@@ -5061,6 +5077,10 @@ export function registerIpcHandlers(): void {
     await waitForPortFree(enginePort, 8000, 100)
     reverseProxy?.queue.changed()
     syncProxy()
+    // The updater skips running engines; retry after the last one stops.
+    if (!opts?.skipCheckpoint && (await loadSettings()).autoUpdateTrackedEngines) {
+      void autoUpdateOutdated().catch(() => {})
+    }
     return { success: true }
   }
   ipcMain.handle('stop-model', async (_e, id: string, opts?: { skipCheckpoint?: boolean }) => {
@@ -6370,16 +6390,15 @@ export function registerIpcHandlers(): void {
   // Overlapping requests share one run so a periodic tick and a user's check
   // cannot stack up downloads; the run re-verifies each engine and skips
   // running ones itself.
-  let autoUpdateRun: Promise<unknown> | null = null
   function isOutdatedRelease(r: TrackedBackendRelease): boolean {
     return r.isNewer === true || r.git?.updateAvailable === true
   }
-  function autoUpdateOutdated(): Promise<unknown> {
-    if (autoUpdateRun) return autoUpdateRun
+  const runAutoUpdate = createAutoUpdateRunner(() => {
     const win = BrowserWindow.getAllWindows().find(w => !w.isDestroyed())
-    autoUpdateRun = updateTrackedEnginesImpl(win ? win.webContents : null)
-      .finally(() => { autoUpdateRun = null })
-    return autoUpdateRun
+    return updateTrackedEnginesImpl(win ? win.webContents : null)
+  })
+  function autoUpdateOutdated(): Promise<unknown> {
+    return runAutoUpdate()
   }
   ipcMain.handle('update-tracked-engines', (e) => updateTrackedEnginesImpl(e.sender))
 
