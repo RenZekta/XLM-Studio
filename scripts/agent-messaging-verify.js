@@ -306,6 +306,11 @@ async function main() {
   await handlers['tools/execute'](call, async () => 'ran')
   check('dsh: registering carries the session id', call.arguments.session === 'session-two' && call.arguments.label === 'a', call.arguments)
 
+  // ---- Board
+  const rows = dh.board()
+  check('the board lists messages without subject or text', rows.length > 0 && rows.every(r => !('body' in r) && !('subject' in r)) && rows[0].at >= rows[rows.length - 1].at, rows)
+  check('and gives the text of one only when asked', /dsh is closed/.test(dh.messageText(rows[0].id, rows[0].to)), rows[0])
+
   // ---- Tailnet
   const port = await new Promise(res => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }) })
   const srv = hub('server')

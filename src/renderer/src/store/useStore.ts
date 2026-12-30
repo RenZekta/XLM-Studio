@@ -79,7 +79,7 @@ interface AppStore {
   // Folders of the Templates page and the one currently open (null = top level).
   templateFolders: TemplateFolder[]
   currentFolderId: string | null
-  view: 'cards' | 'settings' | 'hub' | 'models' | 'about' | 'logs' | 'overrides' | 'monitoring'
+  view: 'cards' | 'settings' | 'hub' | 'models' | 'about' | 'logs' | 'overrides' | 'monitoring' | 'board'
   showCreateModal: boolean
   editingTemplate: Template | null
   prefillModelPath: string | null

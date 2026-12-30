@@ -1,6 +1,6 @@
 import React from 'react'
 import { useStore } from '../store/useStore'
-import { LayoutGrid, Settings, FolderOpen, HardDrive, Search, Database, Terminal, SlidersHorizontal, Activity } from 'lucide-react'
+import { LayoutGrid, Settings, FolderOpen, HardDrive, Search, Database, Terminal, SlidersHorizontal, Activity, MessageSquare } from 'lucide-react'
 import { StarIcon as StarShape } from '../utils/format'
 import type { BackendVersion } from '../../../shared/types'
 import { backendTypeGroupLabel } from '../../../shared/backendType'
@@ -266,6 +266,13 @@ export default function Sidebar() {
       >
         <Terminal size={16} />
         <span className="nav-item-text">Logs</span>
+      </button>
+      <button
+        className={`nav-item ${view === 'board' ? 'active' : ''}`}
+        onClick={() => setView('board')}
+      >
+        <MessageSquare size={16} />
+        <span className="nav-item-text">Board</span>
       </button>
       <button
         className={`nav-item ${view === 'monitoring' ? 'active' : ''}`}

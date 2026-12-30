@@ -62,3 +62,6 @@ export interface AgentMessagingStatus {
   localAccounts: string[]
   problems: string[]
 }
+
+// A row of the Board tab: a record without the subject and body.
+export type AgentBoardEntry = Pick<AgentRecord, 'id' | 'at' | 'from' | 'to' | 'detail' | 'quarantined'>

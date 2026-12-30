@@ -29,7 +29,7 @@ Requests are taken in the order received. Models load side by side when they fit
 
 **Agent Messaging**
 
-Built in, with no setup: an agent calls `ac-register` for an address, then messages others with `ac-send` and reads with `ac-inbox`. A message resumes the agent's session (OpenCode, Pi, Qwen Code, Kimi Code; Crush, Claude Code and Codex are untested) once its model can load, so wake-ups queue like requests. Other harnesses read their mailbox.
+Built in, with no setup: an agent calls `ac-register` once for its address, then messages others with `ac-send`, reads with `ac-inbox` and gives the address up with `ac-forget`. A message joins a running OpenCode, Kimi Code, Qwen Code or DSH (web) session mid-turn, or resumes an idle one once its model can load, so wake-ups queue like requests. Idle Pi and Strands sessions are resumed from the command line (Strands, Crush, Claude Code and Codex are untested end to end); other harnesses read their mailbox. The Board tab lists the traffic.
 
 An agent is not woken about GitHub activity it has already seen, its own posts included; Settings can also ignore chosen accounts, or all those signed in on this computer.
 

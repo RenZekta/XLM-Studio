@@ -5234,6 +5234,8 @@ export function registerIpcHandlers(): void {
     }
   }
   ipcMain.handle('get-agent-messaging', () => messagingStatus())
+  ipcMain.handle('get-agent-board', () => agentHub!.board())
+  ipcMain.handle('get-agent-message-text', (_e, id: string, to: string | null) => agentHub!.messageText(id, to))
   ipcMain.handle('save-agent-messaging', async (_e, next: AgentMessagingSettings) => {
     const current = agentHub!.settings
     if (next.tailnet.secret === MASK) next.tailnet.secret = current.tailnet.secret

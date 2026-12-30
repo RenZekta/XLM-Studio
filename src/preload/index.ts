@@ -261,6 +261,8 @@ const api = {
   // ----- Agent messaging -----
   getAgentMessaging: () => ipcRenderer.invoke('get-agent-messaging') as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
   saveAgentMessaging: (settings: import('../shared/agentMessages').AgentMessagingSettings) => ipcRenderer.invoke('save-agent-messaging', settings) as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
+  getAgentBoard: () => ipcRenderer.invoke('get-agent-board') as Promise<import('../shared/agentMessages').AgentBoardEntry[]>,
+  getAgentMessageText: (id: string, to: string | null) => ipcRenderer.invoke('get-agent-message-text', id, to) as Promise<string>,
   removeAgent: (key: string) => ipcRenderer.invoke('remove-agent', key) as Promise<import('../shared/agentMessages').AgentMessagingStatus>,
   onProxyNotice: (cb: (data: { message: string }) => void) => {
     ipcRenderer.removeAllListeners('proxy-notice')

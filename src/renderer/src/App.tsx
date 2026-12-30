@@ -8,6 +8,7 @@ import CardsView from './components/CardsView'
 import SettingsView from './components/SettingsView'
 import HuggingFaceView from './components/HuggingFaceView'
 import ModelsView from './components/ModelsView'
+import BoardView from './components/BoardView'
 import AboutView from './components/AboutView'
 import LogsView from './components/LogsView'
 import OverridesView from './components/OverridesView'
@@ -373,6 +374,7 @@ export default function App() {
     { id: 'settings', element: <SettingsView /> },
     { id: 'models', element: <ModelsView /> },
     { id: 'logs', element: <LogsView /> },
+    { id: 'board', element: <BoardView /> },
     { id: 'monitoring', element: <MonitoringView /> },
     { id: 'overrides', element: <OverridesView /> },
     { id: 'about', element: <AboutView /> }

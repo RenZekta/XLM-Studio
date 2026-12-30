@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'fs'
 import { hostname, homedir } from 'os'
 import { join } from 'path'
-import type { AgentEntry, AgentMessagingSettings, AgentRecord, AgentSubscription } from '../../shared/agentMessages'
+import type { AgentBoardEntry, AgentEntry, AgentMessagingSettings, AgentRecord, AgentSubscription } from '../../shared/agentMessages'
 import { eventUrl, githubRefs, hasSeen } from './seen'
 import { canSteer, commandFor, DOORS, findSession, harnessOfUserAgent, needsCwd, runDoor, setting, steer, validSession } from './wake'
 
@@ -493,7 +493,12 @@ export function createAgentHub(deps: HubDeps) {
     },
     agents: (): AgentEntry[] => [...agents.values()],
     records: (): AgentRecord[] => records,
-    unreadCount: (key: string): number => unread(key).length,
+    board: (): AgentBoardEntry[] => records.map(({ id, at, from, to, detail, quarantined }) => ({ id, at, from, to, detail, quarantined })).reverse(),
+    messageText(id: string, to: string | null): string {
+      const r = records.find(x => x.id === id && x.to === to)
+      return r?.body === undefined ? 'The text of this message was not kept.' : [r.subject, r.body].filter(Boolean).join('\n\n')
+    },
+    unreadCount: (key: string): number => unread(key).length + mailIn(outbox(key)).length,
     state(key: string): string {
       const a = agents.get(key)
       if (!a) return ''
