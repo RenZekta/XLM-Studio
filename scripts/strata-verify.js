@@ -402,6 +402,24 @@ check('an Unsloth-style file never gets low-RAM mode', S.estimateStrataMemory({ 
 // -- git install/update helpers -----------------------------------------------
 const SE = bundle('src/main/strataEngine.ts', 'engine')
 
+if (process.platform === 'win32' || process.platform === 'linux') {
+  const os = process.platform === 'win32' ? 'windows' : 'linux'
+  const rootDir = path.join(tmp, 'managed-engines')
+  const sdkRoot = path.join(rootDir, '.sdk', 'rocm', `10.2.0-gfx120X-${os}`)
+  const files = ['bin/hipcc', 'bin/hipcc.exe', 'lib/llvm/bin/clang', 'lib/llvm/bin/clang++', 'lib/llvm/bin/clang.exe', 'lib/llvm/bin/clang++.exe', 'lib/cmake/hip/hip-config.cmake']
+  for (const f of files) {
+    const p = path.join(sdkRoot, ...f.split('/'))
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, '')
+  }
+  fs.writeFileSync(path.join(sdkRoot, '.xlm-rocm.json'), JSON.stringify({ version: '10.2.0', family: 'gfx120X', rootRel: '.', source: 'tarball', os }))
+  const env = SE.strataManagedRocmEnv(rootDir, 'gfx120X', { FOO: 'bar' })
+  const pathValue = env.PATH || env.Path || ''
+  check('Strata gets the managed ROCm toolchain for its GPU family', env.ROCM_PATH === sdkRoot && env.HIP_PATH === sdkRoot && env.FOO === 'bar' && pathValue.split(path.delimiter).includes(path.join(sdkRoot, 'bin')))
+  const other = SE.strataManagedRocmEnv(rootDir, 'gfx110X', {})
+  check('Strata does not use a ROCm SDK for another GPU family', !other.ROCM_PATH && !other.HIP_PATH)
+}
+
 // -- clone layouts: 0.2.16 moved the sources into terminal/ -------------------
 {
   const mk = (base, files) => { for (const f of files) { const p = path.join(base, ...f.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, '') } }

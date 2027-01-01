@@ -202,12 +202,17 @@ export function cudaToolchain(root: string, platform: string): { env: Record<str
 
 // What a program built against this toolkit needs when it runs. CUDA 13 on
 // Windows keeps its DLLs in bin\x64, older ones in bin.
+export function cudaRuntimeDirs(root: string, platform: string): string[] {
+  if (platform === 'win32') return [join(root, 'bin', 'x64'), join(root, 'bin')].filter(d => existsSync(d))
+  return [join(root, 'lib64'), join(root, 'lib')].filter(d => existsSync(d))
+}
+
 export function cudaRuntimeEnv(root: string, platform: string): Record<string, string> {
   if (platform === 'win32') {
     const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
-    const dirs = [join(root, 'bin', 'x64'), join(root, 'bin')].filter(d => existsSync(d))
+    const dirs = cudaRuntimeDirs(root, platform)
     return { [pathKey]: [...dirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter), CUDA_PATH: root }
   }
-  const libs = [join(root, 'lib64'), join(root, 'lib')].filter(d => existsSync(d))
+  const libs = cudaRuntimeDirs(root, platform)
   return { LD_LIBRARY_PATH: [...libs, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(delimiter), CUDA_PATH: root }
 }

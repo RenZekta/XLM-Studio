@@ -40,7 +40,7 @@ import { reservedSystemRam } from '../shared/ramReserve'
 import { applyEngineMemoryLimit } from './engineLimits'
 import { sendWindowsCtrlC } from './gracefulStop'
 import { installCardEngine } from './cardInstall'
-import { cardSdk, cardSdkNote, prepareCardSdk } from './cardSdk'
+import { cardSdk, cardSdkKinds, cardSdkMin, cardSdkNote, mergeCardSdks, prepareCardSdk } from './cardSdk'
 import { keepUnreadableSettings, lastGoodSettingsPath, readTextWithRetry, writeJsonAtomic, writeFileSyncAtomic, noteSettingsProblem } from './settingsGuard'
 import { copyFileToClipboard } from './fileClipboard'
 import { probeEngine, type EngineFacts } from './engineProbe'
@@ -102,7 +102,7 @@ import {
   STRATA_DATA_DIRNAME, DEFAULT_STRATA_DATA, strataLauncherName, looksLikeStrataClone, strataSourceDir, gitAvailable,
   gitEngineVersionLabel, gitVersionLabel, readHeadCommit, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
   probeRepoEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
-  gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom
+  gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom, strataManagedRocmEnv
 } from './strataEngine'
 import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsStatus, invalidateBuildToolsCaches, toolPresent, type ToolsPlanStatus, type ToolsContext } from './buildTools'
 import { TOOL_LABELS } from '../shared/buildTools'
@@ -4174,8 +4174,8 @@ export function registerIpcHandlers(): void {
       const s = await loadSettings()
       if (![BACKEND_DIR, ...s.externalBackendFolders].some(b => isSafePath(b, exePath)) || !existsSync(exePath)) return none
       // An engine built with an SDK needs its libraries to start, as for a launch.
-      const sdk = card.engine.sdk ? cardSdk(card.engine.sdk, await resolveMainBackendFolder(), process.platform, card.engine.sdkMin) : null
-      return await probeEngine(exePath, card.launch.probe, sdk ? { ...process.env, ...sdk.runtimeEnv } : undefined)
+      const runtimeEnv = await cardRuntimeEnv(card)
+      return await probeEngine(exePath, card.launch.probe, { ...process.env, ...runtimeEnv })
     } catch { return none }
   })
   ipcMain.handle('read-text-file', async (_e, filePath: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> => {
@@ -4376,9 +4376,8 @@ export function registerIpcHandlers(): void {
       const built = buildCardArgv(card, { ...input, autoArgs })
       if ('error' in built) return { success: false, error: built.error }
       finalArgs = built.argv
-      // An engine run with an SDK finds its libraries (the app's own SDK, else the system one).
-      const launchSdk = card.engine.sdk ? cardSdk(card.engine.sdk, await resolveMainBackendFolder(), process.platform, card.engine.sdkMin) : null
-      cardEnvVars = { ...(launchSdk?.runtimeEnv ?? {}), ...cardEnv(card, input) }
+      // An engine run with SDKs finds their libraries (the app's own SDKs, else the system ones).
+      cardEnvVars = { ...(await cardRuntimeEnv(card)), ...cardEnv(card, input) }
       // The engine needs to know where to keep checkpoints, when it has a flag for it.
       const saveArg = card.checkpoints?.automatic ? card.checkpoints.enable?.arg : undefined
       if (saveArg) {
@@ -4501,7 +4500,8 @@ export function registerIpcHandlers(): void {
         finalArgs = drafter.argv
         // Inkling-2-Mini's setup writes the drafting itself and honors --drafter off.
         finalArgs.push(...setupDrafterArgs(finalArgs[finalArgs.indexOf('--family') + 1] ?? '', drafter.mode))
-        strataSpawn = buildStrataSpawn(opts.backendPath, finalArgs, data.env)
+        const strataEnv = await strataSpawnEnv(data.env)
+        strataSpawn = buildStrataSpawn(opts.backendPath, finalArgs, strataEnv)
         if ('error' in strataSpawn) return { success: false, error: strataSpawn.error }
         const valueAfter = (flag: string) => { const i = finalArgs.indexOf(flag); return i !== -1 ? finalArgs[i + 1] ?? '' : '' }
         let setupText: string | null = null
@@ -4510,10 +4510,10 @@ export function registerIpcHandlers(): void {
         await prepareDrafting({
           cloneDir: opts.backendPath, dataDir: data.dataDir, family: valueAfter('--family'), model: valueAfter('--model'),
           customSource: valueAfter('--custom-label') ? valueAfter('--gguf-dir') : null,
-          mode: drafter.mode, tags: parseFamilyTags(setupText, strataModuleReader(opts.backendPath)), env: data.env,
+          mode: drafter.mode, tags: parseFamilyTags(setupText, strataModuleReader(opts.backendPath)), env: strataEnv,
           io: { log: (line: string) => { sendLine(line); if (line.startsWith('Drafter:')) emitAppLog(opts.id, opts.name, line) } },
           installOnly: () => {
-            const dry = buildStrataSpawn(opts.backendPath, [...finalArgs, '--no-start'], data.env)
+            const dry = buildStrataSpawn(opts.backendPath, [...finalArgs, '--no-start'], strataEnv)
             return 'error' in dry ? Promise.resolve(null) : runStep(dry.command, dry.args, dry.options, { log: sendLine })
           }
         })
@@ -5778,10 +5778,10 @@ export function registerIpcHandlers(): void {
           return { success: false, error }
         }
       }
-      // An engine built with an SDK is built with it on the PATH, whether or not the PATH of the app has it.
-      let sdk: ReturnType<typeof cardSdk> | null = null
-      if (card.engine.sdk) {
-        const prepared = await prepareCardSdk(card.engine.sdk, card.engine.sdkMin, await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, {
+      // An engine built with SDKs is built with them on the PATH, whether or not the PATH of the app has them.
+      const sdks: ReturnType<typeof cardSdk>[] = []
+      for (const kind of cardSdkKinds(card.engine.sdk)) {
+        const prepared = await prepareCardSdk(kind, cardSdkMin(card.engine.sdkMin, kind), await resolveMainBackendFolder(), { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, {
           rocmGpuTarget: async () => (await detectedAmdGpus()).find(g => g.gfx)?.gfx ?? null,
           rocmChannel: ctx.rocmChannel,
           rocmSource: ctx.rocmSource
@@ -5790,14 +5790,14 @@ export function registerIpcHandlers(): void {
           log(prepared.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${prepared.error}`, true)
           return { success: false, error: prepared.error }
         }
-        sdk = prepared.sdk
-        log(cardSdkNote(sdk), true)
+        sdks.push(prepared.sdk)
+        log(cardSdkNote(prepared.sdk), true)
         // "Add build tools to PATH" publishes the newest SDK's path; one downloaded
         // here changes it, and a running install does not get another sync until the
         // next tool install or app start.
-        if (sdk.root) void syncBuildToolsPath()
+        if (prepared.sdk.root) void syncBuildToolsPath()
       }
-      const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...installWhere, env: sdk?.buildEnv })
+      const r = await installCardEngine(card, enginesFolder, { log, killTree: (proc) => killProcessTree(proc), signal: ac.signal }, { ...installWhere, env: mergeCardSdks(sdks).buildEnv })
       if (!r.ok) log(r.error === 'Cancelled' ? 'Install cancelled.' : `Install failed: ${r.error}`, true)
       if (r.ok) {
         // This build is the engine's newest clone; older clones it leaves behind in
@@ -6314,6 +6314,23 @@ export function registerIpcHandlers(): void {
 
   // A launch waits for a build of the same clone: two setups must not run in one folder.
   const strataBuildsInFlight = new Map<string, Promise<unknown>>()
+  async function detectedRocmFamily(): Promise<string | undefined> {
+    const gfx = (await detectedAmdGpus()).find(g => g.gfx)?.gfx
+    return gfx ? rocmGpu(gfx)?.family : undefined
+  }
+  async function cardRuntimeEnv(card: EngineCard): Promise<Record<string, string>> {
+    const kinds = cardSdkKinds(card.engine.sdk)
+    if (kinds.length === 0) return {}
+    const rootDir = await resolveMainBackendFolder()
+    const family = kinds.includes('rocm') ? await detectedRocmFamily() : undefined
+    const sdks = kinds.map(kind => cardSdk(kind, rootDir, process.platform, cardSdkMin(card.engine.sdkMin, kind), kind === 'rocm' ? family : undefined))
+    return mergeCardSdks(sdks).runtimeEnv
+  }
+  // The launcher builds Strata too. Give that setup the managed SDK so it does
+  // not install a second ROCm when the app already has one for this GPU.
+  async function strataSpawnEnv(extraEnv: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    return strataManagedRocmEnv(await resolveMainBackendFolder(), await detectedRocmFamily(), extraEnv)
+  }
   // Strata's launcher builds the engine (its Python environment and compiled parts) as part of a run, so an
   // update that was only pulled stays unbuilt until a Template starts. Setup with --no-start is what a first
   // launch runs beforehand (see prepareDrafting), so it runs now, with the first Strata Template that names a
@@ -6341,7 +6358,7 @@ export function registerIpcHandlers(): void {
       if ('error' in built) return null
       const data = resolveStrataData(strataSettings.data, dirname(dirname(clone)))
       const argv = built.argv.includes('--data-dir') ? built.argv : [...built.argv, '--data-dir', data.dataDir]
-      const spawnSpec = buildStrataSpawn(clone, [...argv, '--no-start'], data.env)
+      const spawnSpec = buildStrataSpawn(clone, [...argv, '--no-start'], await strataSpawnEnv(data.env))
       if ('error' in spawnSpec) return spawnSpec.error
       log(`Building ${t.name} after the update (setup for "${template.name}", without starting it) ...`, true)
       const code = await runStep(spawnSpec.command, spawnSpec.args, spawnSpec.options, { log })

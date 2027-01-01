@@ -29,6 +29,7 @@ const raw = JSON.parse(fs.readFileSync(path.join(root, 'resources/engine-cards/a
 const v = C.validateEngineCard(raw)
 check('the Ares card is valid', v.errors.length === 0, v.errors.join('; '))
 const card = v.card
+check('the Ares card names both GPU toolchains and the CUDA 13 minimum', JSON.stringify(card.engine.sdk) === JSON.stringify(['cuda', 'rocm']) && card.engine.sdkMin.cuda === '13.0')
 const ctx = () => ({
   ...K.emptyCardContext('linux'),
   system: { ...K.emptyCardContext('linux').system, vram: { totalMB: 24576, freeMB: 20000, gpus: [] }, ram: { totalMB: 65536, freeMB: 40000 } },

@@ -231,7 +231,7 @@ const hooksFor = (log = [], progress = []) => ({ log: l => log.push(l), killTree
   const bt = read('src/main/buildTools.ts')
   check('the build tools install it on Linux with installCudaRedist and offer its size and release beforehand', /installCudaRedist\(\{ rootDir: ctx\.rootDir, series: ctx\.cudaSeries \}, hooks\)/.test(bt) && /resolveCudaRedist\(\{ series: ctx\.cudaSeries \}\)/.test(bt) && /cudaRedistUpdateAvailable\(\{ rootDir: ctx\.rootDir \}\)/.test(bt))
   const ipc = read('src/main/ipc.ts')
-  check('a card install prepares its SDK (installing the toolkit when none fits), and a launch passes the minimum', /prepareCardSdk\(card\.engine\.sdk, card\.engine\.sdkMin/.test(ipc) && /cardSdk\(card\.engine\.sdk, await resolveMainBackendFolder\(\), process\.platform, card\.engine\.sdkMin\)/.test(ipc))
+  check('a card install prepares each SDK and merges its environment, and a launch uses the merged runtime environment', /for \(const kind of cardSdkKinds\(card\.engine\.sdk\)\)/.test(ipc) && /prepareCardSdk\(kind, cardSdkMin\(card\.engine\.sdkMin, kind\)/.test(ipc) && /mergeCardSdks\(sdks\)\.buildEnv/.test(ipc) && /cardRuntimeEnv\(card\)/.test(ipc))
   check('the engines folder is registered where settings load and where the main folder changes', (ipc.match(/setAppCudaFolder\(/g) || []).length >= 2)
   check('no non-ASCII character in the new files', !/[^\x00-\x7f]/.test(read('src/main/cudaRedist.ts') + read('src/main/cardSdk.ts')))
 

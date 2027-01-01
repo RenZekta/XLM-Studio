@@ -21,6 +21,7 @@ export const CARD_VERSION = 1
 
 export type CardPlatform = 'windows' | 'macos' | 'linux' | 'default'
 export type CardSdkKind = 'rocm' | 'cuda'
+export type CardSdkMin = string | Partial<Record<CardSdkKind, string>>
 export type CardOs = 'windows' | 'macos' | 'linux'
 export const CARD_OSES: CardOs[] = ['windows', 'macos', 'linux']
 
@@ -119,16 +120,16 @@ export interface EngineCard {
   // `platforms`: the systems the engine runs on; left out, all of them.
   // `detect`: which files say a folder or a repository is this engine. Required: the
   // app places an engine by it, and refuses one no card can place.
-  // `sdk`: the SDK the engine is built and run with, "rocm" or "cuda". The app then runs the install steps
-  // and the engine with that SDK's compiler and libraries (its own SDK, else one on the system), as it does
-  // for the builds it makes itself, and says so in the install log when it finds none.
-  // `sdkMin`: the oldest release of that SDK the engine builds with ("13.0" for an engine that needs CUDA 13). A
+  // `sdk`: the SDKs the engine is built and run with, "rocm", "cuda", or a list of both. The app then runs the
+  // install steps and the engine with their compilers and libraries (its own SDKs, else ones on the system), as it
+  // does for the builds it makes itself, and says so in the install log when it finds none.
+  // `sdkMin`: the oldest release of an SDK the engine builds with ("13.0"), or a map of SDK names to versions. A
   // toolkit older than it is not used, and where the app can install one (CUDA on Linux and Windows) it installs a
   // new one when none fits.
   // `modelExtensions`: the file extensions of the models the engine runs, for an engine that
   // runs a format of its own (Basalt's ".basalt"). Left out, the engine takes GGUF files
   // like llama.cpp. With it the engine is offered only for such files, and such files only to it.
-  engine: { folder: string; platforms?: CardOs[]; detect: CardDetect; modelExtensions?: string[]; architectures?: string[]; sdk?: CardSdkKind; sdkMin?: string }
+  engine: { folder: string; platforms?: CardOs[]; detect: CardDetect; modelExtensions?: string[]; architectures?: string[]; sdk?: CardSdkKind | CardSdkKind[]; sdkMin?: CardSdkMin }
   // Only in the cards shipped for the app's own engines: what the app does itself
   // for this engine, which no card can describe. Such a card feeds the parameter list.
   native?: string
@@ -144,6 +145,14 @@ export interface EngineCard {
   overrides?: CardOverrides
   checkpoints?: CardCheckpoints
   memory?: CardMemory
+}
+
+export function cardSdkKinds(sdk: EngineCard['engine']['sdk']): CardSdkKind[] {
+  return Array.isArray(sdk) ? sdk : sdk ? [sdk] : []
+}
+
+export function cardSdkMin(min: EngineCard['engine']['sdkMin'], kind: CardSdkKind): string | undefined {
+  return typeof min === 'string' ? min : min?.[kind]
 }
 
 // A card for a llama.cpp fork. XLM Studio already clones, builds, launches and
@@ -515,17 +524,30 @@ export function validateEngineCard(raw: unknown, opts: ValidateOptions = {}): Ca
     }
   }
 
-  let sdk: CardSdkKind | undefined
+  let sdk: CardSdkKind | CardSdkKind[] | undefined
   if (isObj(raw.engine) && raw.engine.sdk !== undefined) {
-    if (raw.engine.sdk === 'rocm' || raw.engine.sdk === 'cuda') sdk = raw.engine.sdk
-    else errors.push('engine.sdk: must be "rocm" or "cuda"')
+    const value = raw.engine.sdk
+    const list = Array.isArray(value) ? value : [value]
+    if (list.length === 0 || list.some(x => x !== 'rocm' && x !== 'cuda') || new Set(list).size !== list.length) errors.push('engine.sdk: must be "rocm", "cuda", or a non-empty list of them')
+    else sdk = Array.isArray(value) ? list as CardSdkKind[] : list[0] as CardSdkKind
   }
 
-  let sdkMin: string | undefined
+  let sdkMin: CardSdkMin | undefined
   if (isObj(raw.engine) && raw.engine.sdkMin !== undefined) {
-    if (!isStr(raw.engine.sdkMin) || !/^\d+(\.\d+){0,2}$/.test(raw.engine.sdkMin)) errors.push('engine.sdkMin: must be a version such as "13.0"')
-    else if (!sdk) errors.push('engine.sdkMin: needs engine.sdk, which names the SDK it is the oldest release of')
-    else sdkMin = raw.engine.sdkMin
+    const value = raw.engine.sdkMin
+    const validVersion = (v: unknown): v is string => isStr(v) && /^\d+(\.\d+){0,2}$/.test(v)
+    if (validVersion(value)) {
+      if (!sdk) errors.push('engine.sdkMin: needs engine.sdk, which names the SDK it is the oldest release of')
+      else if (Array.isArray(sdk) && sdk.length > 1) errors.push('engine.sdkMin: use a map when engine.sdk lists several SDKs')
+      else sdkMin = value
+    } else if (isObj(value)) {
+      const entries = Object.entries(value)
+      const kinds = sdk ? (Array.isArray(sdk) ? sdk : [sdk]) : []
+      if (entries.length === 0 || entries.some(([k, v]) => (k !== 'rocm' && k !== 'cuda') || !validVersion(v))) errors.push('engine.sdkMin: must be a version such as "13.0", or a map of SDK names to versions')
+      else if (!sdk) errors.push('engine.sdkMin: needs engine.sdk, which names the SDK it is the oldest release of')
+      else if (entries.some(([k]) => !kinds.includes(k as CardSdkKind))) errors.push('engine.sdkMin: names an SDK that engine.sdk does not list')
+      else sdkMin = Object.fromEntries(entries) as CardSdkMin
+    } else errors.push('engine.sdkMin: must be a version such as "13.0", or a map of SDK names to versions')
   }
 
   const detect = isObj(raw.engine) ? (raw.engine.detect === undefined

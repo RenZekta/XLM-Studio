@@ -147,12 +147,25 @@ for (const id of ['basalt', 'caldera']) {
 // ----- the SDK a card is built and run with -----
 {
   check('basalt is built and run with the CUDA toolkit, caldera with the ROCm SDK', cards.basalt.engine.sdk === 'cuda' && cards.caldera.engine.sdk === 'rocm')
+  const multi = C.validateEngineCard({ ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')), engine: { ...cards.basalt.engine, sdk: ['cuda', 'rocm'], sdkMin: { cuda: '13.0' } } })
+  check('a card can declare both SDKs and per-SDK minimums', multi.errors.length === 0 && JSON.stringify(multi.card.engine.sdk) === JSON.stringify(['cuda', 'rocm']) && multi.card.engine.sdkMin.cuda === '13.0', multi.errors.join('; '))
+  const duplicate = C.validateEngineCard({ ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')), engine: { ...cards.basalt.engine, sdk: ['cuda', 'cuda'] } })
+  check('duplicate SDK entries are refused', duplicate.errors.some(e => /engine\.sdk/.test(e)))
+  const ambiguous = C.validateEngineCard({ ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')), engine: { ...cards.basalt.engine, sdk: ['cuda', 'rocm'], sdkMin: '13.0' } })
+  check('a single minimum is refused when several SDKs are listed', ambiguous.errors.some(e => /engine\.sdkMin/.test(e)))
   const bad = C.validateEngineCard({ ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')), engine: { ...cards.basalt.engine, sdk: 'vulkan' } })
   check('a card naming another SDK is refused', bad.errors.some(e => /engine\.sdk/.test(e)))
   const none = C.validateEngineCard({ ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')), engine: { ...JSON.parse(fs.readFileSync(cardPath('basalt'), 'utf8')).engine, sdk: undefined, sdkMin: undefined } })
   check('a card without an SDK is as valid as before', none.errors.length === 0 && none.card.engine.sdk === undefined)
 
   const S = bundle('src/main/cardSdk.ts', 'cardsdk')
+  const merged = S.mergeCardSdks([
+    { kind: 'cuda', label: 'CUDA', root: '/cuda', buildEnv: { CUDA_PATH: '/cuda' }, runtimeEnv: { CUDA_PATH: '/cuda', LD_LIBRARY_PATH: '/cuda/lib64' }, buildPathDirs: ['/cuda/bin'], runtimePathDirs: ['/cuda/lib64'] },
+    { kind: 'rocm', label: 'ROCm', root: '/rocm', buildEnv: { ROCM_PATH: '/rocm', HIP_PATH: '/rocm' }, runtimeEnv: { ROCM_PATH: '/rocm', HIP_PATH: '/rocm', LD_LIBRARY_PATH: '/rocm/lib' }, buildPathDirs: ['/rocm/bin'], runtimePathDirs: ['/rocm/lib'] }
+  ], 'linux')
+  const buildPathValue = merged.buildEnv.PATH || merged.buildEnv.Path || ''
+  const runtimePathValue = merged.runtimeEnv.LD_LIBRARY_PATH || ''
+  check('multiple SDKs keep both compiler and library paths', merged.buildEnv.CUDA_PATH === '/cuda' && merged.buildEnv.ROCM_PATH === '/rocm' && buildPathValue.split(path.delimiter).includes('/cuda/bin') && buildPathValue.split(path.delimiter).includes('/rocm/bin') && runtimePathValue.split(path.delimiter).includes('/cuda/lib64') && runtimePathValue.split(path.delimiter).includes('/rocm/lib'))
   const fake = path.join(tmp, 'sdk')
   const mk = (...p) => { fs.mkdirSync(path.dirname(path.join(fake, ...p)), { recursive: true }); fs.writeFileSync(path.join(fake, ...p), '#!/bin/sh\n', { mode: 0o755 }) }
   const saved = { ...process.env }

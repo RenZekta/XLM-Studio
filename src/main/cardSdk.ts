@@ -1,19 +1,21 @@
-// The SDK an engine card is built and run with (`engine.sdk`): ROCm for a HIP engine, CUDA for a
-// CUDA one. A build script of the engine looks for the compiler on the PATH (hipcc, nvcc), and the
-// engine looks for the SDK's libraries when it runs, but the SDK the app keeps in the engines
-// folder, or a system one that is not on the PATH, is not in the environment the app itself runs
+// The SDKs an engine card is built and run with (`engine.sdk`): ROCm for a HIP engine, CUDA for a
+// CUDA one, or both. A build script of the engine looks for the compiler on the PATH (hipcc, nvcc), and the
+// engine looks for the SDKs' libraries when it runs, but the SDKs the app keeps in the engines
+// folder, or system ones that are not on the PATH, are not in the environment the app itself runs
 // in (setting Add build tools to PATH changes the user's PATH, which a running app does not
-// see). So the app puts the SDK in front of the PATH for the install steps and the launch, as it
+// see). So the app puts the SDKs in front of the PATH for the install steps and the launch, as it
 // does for the builds it makes itself.
 
-import type { EngineCard } from '../shared/engineCard'
+import { delimiter } from 'path'
+import type { CardSdkKind as CardSdkKindType } from '../shared/engineCard'
 import { rocmGpu, rocmOsFor, type RocmSdkSource } from '../shared/rocm'
-import { cudaRuntimeEnv, cudaToolchain, findCudaRoot } from './cudaSdk'
+import { cudaRuntimeDirs, cudaRuntimeEnv, cudaToolchain, findCudaRoot } from './cudaSdk'
 import { installCudaRedist } from './cudaRedist'
 import type { DownloadHooks } from './cudaInstaller'
-import { findInstalledRocm, installRocmSdk, rocmRuntimeEnv, rocmToolchain, systemHipRoot, type RocmChannel } from './rocmSdk'
+import { findInstalledRocm, installRocmSdk, rocmRuntimeDirs, rocmRuntimeEnv, rocmToolchain, systemHipRoot, type RocmChannel } from './rocmSdk'
 
-export type CardSdkKind = NonNullable<EngineCard['engine']['sdk']>
+export type CardSdkKind = CardSdkKindType
+export { cardSdkKinds, cardSdkMin } from '../shared/engineCard'
 
 export interface CardSdk {
   kind: CardSdkKind
@@ -24,24 +26,27 @@ export interface CardSdk {
   buildEnv: Record<string, string>
   // For the engine while it runs: the SDK's libraries.
   runtimeEnv: Record<string, string>
+  // Kept separate so combining SDKs does not overwrite one SDK's paths.
+  buildPathDirs: string[]
+  runtimePathDirs: string[]
 }
 
 const LABELS: Record<CardSdkKind, string> = { rocm: 'ROCm SDK', cuda: 'CUDA toolkit' }
 
 // `minVersion`: the oldest release the engine builds with (a toolkit older than it is as good as none).
-export function cardSdk(kind: CardSdkKind, enginesFolder: string, platform: string = process.platform, minVersion?: string): CardSdk {
+export function cardSdk(kind: CardSdkKind, enginesFolder: string, platform: string = process.platform, minVersion?: string, rocmFamily?: string): CardSdk {
   const label = LABELS[kind]
   if (kind === 'cuda') {
     const root = findCudaRoot(undefined, minVersion, enginesFolder)?.root ?? null
-    return root
-      ? { kind, label, root, buildEnv: cudaToolchain(root, platform).env, runtimeEnv: cudaRuntimeEnv(root, platform) }
-      : { kind, label, root, buildEnv: {}, runtimeEnv: {} }
+    if (!root) return { kind, label, root, buildEnv: {}, runtimeEnv: {}, buildPathDirs: [], runtimePathDirs: [] }
+    const toolchain = cudaToolchain(root, platform)
+    return { kind, label, root, buildEnv: toolchain.env, runtimeEnv: cudaRuntimeEnv(root, platform), buildPathDirs: toolchain.pathDirs, runtimePathDirs: cudaRuntimeDirs(root, platform) }
   }
   // The SDK the app downloaded, else a ROCm installed on the machine (/opt/rocm, HIP_PATH, a hipcc on the PATH).
-  const root = findInstalledRocm(enginesFolder)?.root ?? systemHipRoot()
-  return root
-    ? { kind, label, root, buildEnv: rocmToolchain(root, platform).env, runtimeEnv: rocmRuntimeEnv(root, platform) }
-    : { kind, label, root, buildEnv: {}, runtimeEnv: {} }
+  const root = findInstalledRocm(enginesFolder, rocmFamily)?.root ?? systemHipRoot()
+  if (!root) return { kind, label, root, buildEnv: {}, runtimeEnv: {}, buildPathDirs: [], runtimePathDirs: [] }
+  const toolchain = rocmToolchain(root, platform)
+  return { kind, label, root, buildEnv: toolchain.env, runtimeEnv: rocmRuntimeEnv(root, platform), buildPathDirs: toolchain.pathDirs, runtimePathDirs: rocmRuntimeDirs(root, platform) }
 }
 
 // The line the install log gets about it.
@@ -51,6 +56,24 @@ export function cardSdkNote(sdk: CardSdk): string {
     : sdk.kind === 'cuda'
       ? `Warning: no ${sdk.label} that fits was found in the engines folder or on this system, so the build will probably fail. Install one from https://developer.nvidia.com/cuda-downloads and run the install again.`
       : `Warning: no ${sdk.label} was found in the engines folder or on this system, so the build will probably fail. Install one (the app can download the ROCm SDK for a source build of a ROCm llama.cpp) and run the install again.`
+}
+
+export function mergeCardSdks(sdks: CardSdk[], platform: string = process.platform): { buildEnv: Record<string, string>; runtimeEnv: Record<string, string> } {
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
+  const buildEnv: Record<string, string> = {}
+  const runtimeEnv: Record<string, string> = {}
+  for (const sdk of sdks) {
+    Object.assign(buildEnv, sdk.buildEnv)
+    Object.assign(runtimeEnv, sdk.runtimeEnv)
+  }
+  const buildDirs = sdks.flatMap(sdk => sdk.buildPathDirs)
+  const runtimeDirs = sdks.flatMap(sdk => sdk.runtimePathDirs)
+  if (buildDirs.length) buildEnv[pathKey] = [...buildDirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter)
+  if (runtimeDirs.length) {
+    if (platform === 'win32') runtimeEnv[pathKey] = [...runtimeDirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter)
+    else runtimeEnv.LD_LIBRARY_PATH = [...runtimeDirs, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(delimiter)
+  }
+  return { buildEnv, runtimeEnv }
 }
 
 // The SDK for an install, installing it first where the app can and none fits: the CUDA toolkit on Linux comes
@@ -70,7 +93,9 @@ export async function prepareCardSdk(
   } = {}
 ): Promise<{ sdk: CardSdk; error?: string }> {
   const platform = deps.platform ?? process.platform
-  const sdk = cardSdk(kind, enginesFolder, platform, minVersion)
+  const gfx = kind === 'rocm' ? await deps.rocmGpuTarget?.() ?? null : null
+  const family = gfx ? rocmGpu(gfx)?.family : undefined
+  const sdk = cardSdk(kind, enginesFolder, platform, minVersion, family)
   if (sdk.root) return { sdk }
   if (kind === 'cuda' && platform === 'linux') {
     hooks.log(`No ${sdk.label}${minVersion ? ` ${minVersion} or newer` : ''} was found, so the app installs one from NVIDIA's archives (no administrator rights needed).`, true)
@@ -82,12 +107,11 @@ export async function prepareCardSdk(
     const os = rocmOsFor(platform)
     if (!os) return { sdk }
     hooks.log(`No ${sdk.label} was found, so the app installs one for this GPU from AMD's releases (no administrator rights needed).`, true)
-    const gfx = await deps.rocmGpuTarget?.() ?? null
     const gpu = gfx ? rocmGpu(gfx) : undefined
     if (!gpu) return { sdk, error: 'No AMD GPU with a known ROCm target was detected, so no ROCm SDK could be chosen. Install a ROCm SDK yourself and run the install again.' }
     const res = await installRocmSdk({ rootDir: enginesFolder, family: gpu.family, channel: deps.rocmChannel ?? 'stable', os, source: deps.rocmSource ?? 'tarball', gfx: gpu.gfx }, hooks)
     if (!res.ok) return { sdk, error: res.error === 'Cancelled' ? 'Cancelled' : `The ROCm SDK could not be installed: ${res.error}` }
-    return { sdk: cardSdk(kind, enginesFolder, platform, minVersion) }
+    return { sdk: cardSdk(kind, enginesFolder, platform, minVersion, family) }
   }
   return { sdk }
 }

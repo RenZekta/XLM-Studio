@@ -12,6 +12,7 @@ import type { StrataDataSettings } from '../shared/types'
 import { cleanPathArg } from '../shared/strata'
 import { looksLikeStrataClone, strataSourceDir } from './strataLayout'
 import { cardRepoDetect, detectionMet, type EngineCard } from '../shared/engineCard'
+import { findInstalledRocm, rocmToolchain } from './rocmSdk'
 
 export { GIT_ENGINE_MARKERS, looksLikeStrataClone, strataSourceDir } from './strataLayout'
 
@@ -338,6 +339,14 @@ export function resolveStrataData(s: StrataDataSettings, backendRoot: string): {
 
 export interface StrataSpawnSpec { command: string; args: string[]; options: SpawnOptions }
 
+// Strata's setup prefers ROCM_PATH to downloading wheels. The family selects
+// the device libraries; without a detected family, use the newest managed SDK.
+export function strataManagedRocmEnv(rootDir: string, family: string | undefined, extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const sdk = findInstalledRocm(rootDir, family)
+  if (!sdk) return extraEnv
+  return { ...extraEnv, ...rocmToolchain(sdk.root, process.platform).env }
+}
+
 // Output is read from pipes and stdin is closed, so a launcher that would
 // wait for a keypress (the .bat pauses after a failure) returns instead.
 export function buildStrataSpawn(cloneDir: string, argv: string[], extraEnv: NodeJS.ProcessEnv): StrataSpawnSpec | { error: string } {
@@ -359,4 +368,3 @@ export function buildStrataSpawn(cloneDir: string, argv: string[], extraEnv: Nod
     options: { cwd: cloneDir, env, stdio, detached: true }
   }
 }
-

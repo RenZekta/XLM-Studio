@@ -379,6 +379,7 @@ check('fork loader: a refused fork card gets an errors file', /Errors/.test(fs.r
     check('ares: the shipped card loads with no errors and no warnings', loaded.errors.length === 0 && loaded.warnings.length === 0, JSON.stringify([...loaded.errors, ...loaded.warnings]))
     check('ares: it is a Linux-only card engine built from prometheion/ares', ares.engine.platforms.join() === 'linux' && ares.source.repo === 'prometheion/ares' && ares.source.branch === 'main' && !ares.native)
     check('ares: the Engine Tracker builds it with cargo and starts target/release/ares', JSON.stringify(ares.install.steps) === JSON.stringify([{ run: ['cargo', 'build', '--release'], platform: ['linux'] }]) && ares.launch.file === 'target/release/ares')
+    check('ares: it builds with CUDA and ROCm, requiring CUDA 13', JSON.stringify(ares.engine.sdk) === JSON.stringify(['cuda', 'rocm']) && ares.engine.sdkMin.cuda === '13.0')
     check('ares: the app gives it the model, port, host and key, and nothing else', JSON.stringify(ares.launch.argv) === JSON.stringify(['--model', '{model}', '--port', '{port}', ['--host', '{host}'], ['--api-key', '{apiKey}'], '{params}']))
     check('ares: ready means /health answers (a single model is loaded before it listens)', ares.launch.ready.http === '/health')
     check('ares: it names the files that identify it in a folder and in the repository', cardDetect(ares))

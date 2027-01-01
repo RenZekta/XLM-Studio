@@ -4,7 +4,7 @@
 // between engines is described here so call sites branch on capabilities, not
 // on engine names.
 
-import type { EngineCard } from './engineCard'
+import { cardSdkKinds, type EngineCard } from './engineCard'
 import { NO_GPU_SCORES, type GpuScores } from './gpuScore'
 
 // Built-in engines have ids of their own; any other id belongs to an engine
@@ -181,18 +181,20 @@ export function setGpuScores(scores: GpuScores): void {
   gpuScoresKnown = true
 }
 
-// How well this machine's GPUs suit the SDK an engine builds against. NVIDIA wins a tie.
+// How well this machine's GPUs suit the SDKs an engine builds against. NVIDIA wins a tie.
 export function gpuFit(def: EngineDef): number {
-  const sdk = def.card?.engine.sdk
-  if (sdk === 'cuda') return gpuScores.cuda && gpuScores.cuda + 0.1
-  return sdk === 'rocm' ? gpuScores.rocm : 0
+  const kinds = cardSdkKinds(def.card?.engine.sdk)
+  const cuda = kinds.includes('cuda') ? gpuScores.cuda : 0
+  const rocm = kinds.includes('rocm') ? gpuScores.rocm : 0
+  return Math.max(cuda ? cuda + 0.1 : 0, rocm)
 }
 
 // Until detection answers, keep the existing priority-based suggestion.
 export function gpuCompatible(def: EngineDef): boolean {
   const sdk = def.card?.engine.sdk
   if (!sdk || !gpuScoresKnown) return true
-  return sdk === 'cuda' ? gpuScores.cuda > 0 : gpuScores.rocm > 0
+  const kinds = cardSdkKinds(def.card?.engine.sdk)
+  return (kinds.includes('cuda') && gpuScores.cuda > 0) || (kinds.includes('rocm') && gpuScores.rocm > 0)
 }
 
 // The engines chosen ahead of the generic ones for a model, best first. `built` holds what each

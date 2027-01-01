@@ -562,12 +562,18 @@ export function systemHipRoot(): string | null {
 // What a program built against this SDK needs when it runs: the folders its
 // shared libraries are in. (A release build of llama.cpp ships these next to
 // the executable; a build from source does not.)
+export function rocmRuntimeDirs(root: string, platform: string): string[] {
+  if (platform === 'win32') return [join(root, 'bin')]
+  return [join(root, 'lib'), join(root, 'lib', 'rocm_sysdeps', 'lib')].filter(d => existsSync(d))
+}
+
 export function rocmRuntimeEnv(root: string, platform: string): Record<string, string> {
   if (platform === 'win32') {
     const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') ?? 'PATH'
-    return { [pathKey]: [join(root, 'bin'), process.env[pathKey] || ''].filter(Boolean).join(delimiter), HIP_PATH: root, ROCM_PATH: root }
+    const dirs = rocmRuntimeDirs(root, platform)
+    return { [pathKey]: [...dirs, process.env[pathKey] || ''].filter(Boolean).join(delimiter), HIP_PATH: root, ROCM_PATH: root }
   }
-  const libs = [join(root, 'lib'), join(root, 'lib', 'rocm_sysdeps', 'lib')].filter(d => existsSync(d))
+  const libs = rocmRuntimeDirs(root, platform)
   return {
     LD_LIBRARY_PATH: [...libs, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(delimiter),
     HIP_PATH: root,
