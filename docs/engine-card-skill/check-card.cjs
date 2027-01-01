@@ -1190,14 +1190,21 @@ function checkCheckpoints(raw, input) {
     input.errors.push("checkpoints: must be an object");
     return void 0;
   }
-  for (const k of Object.keys(raw)) if (!["enable", "save", "restore"].includes(k)) input.warnings.push(`checkpoints: unknown key "${k}" is ignored`);
+  for (const k of Object.keys(raw)) if (!["enable", "save", "restore", "automatic", "also"].includes(k)) input.warnings.push(`checkpoints: unknown key "${k}" is ignored`);
   const out = {};
   if (raw.enable !== void 0) {
     if (!isObj(raw.enable) || !isStr(raw.enable.arg) || !raw.enable.arg.startsWith("-")) input.errors.push("checkpoints.enable.arg: required, a flag");
     else out.enable = { arg: raw.enable.arg, ...typeof raw.enable.value === "string" ? { value: raw.enable.value } : {} };
   }
   for (const k of ["save", "restore"]) if (raw[k] !== void 0) out[k] = checkHttp(raw[k], `checkpoints.${k}`, input);
-  if (!out.save && !out.restore) input.errors.push('checkpoints: needs "save" and/or "restore"');
+  if (raw.automatic === true) {
+    out.automatic = true;
+    if (!out.enable) input.errors.push('checkpoints.enable: required with "automatic"');
+  } else if (!out.save && !out.restore) input.errors.push('checkpoints: needs "save" and/or "restore", or "automatic"');
+  if (raw.also !== void 0) {
+    if (!isObj(raw.also) || Object.entries(raw.also).some(([k, v]) => !input.params.has(k) || typeof v !== "number" && typeof v !== "string")) input.errors.push("checkpoints.also: must map parameters of this card to values");
+    else out.also = raw.also;
+  }
   for (const spec of [out.save, out.restore]) {
     if (!spec) continue;
     const text = JSON.stringify([spec.path, spec.body ?? {}]);
@@ -1207,10 +1214,11 @@ function checkCheckpoints(raw, input) {
 }
 function checkMemory(raw, input) {
   if (raw === void 0) return void 0;
-  if (!isObj(raw) || raw.estimator !== "llama") {
-    input.errors.push('memory.estimator: only "llama" is supported');
+  if (!isObj(raw) || raw.estimator !== "llama" && raw.estimator !== "radiance") {
+    input.errors.push('memory.estimator: must be "llama" or "radiance"');
     return void 0;
   }
+  if (raw.estimator === "radiance") return { estimator: "radiance", map: {} };
   for (const k of Object.keys(raw)) if (!["estimator", "map"].includes(k)) input.warnings.push(`memory: unknown key "${k}" is ignored`);
   const map = {};
   if (!isObj(raw.map)) input.errors.push("memory.map: must map estimator inputs to parameters");
@@ -2165,7 +2173,7 @@ function cardReservedFlags(card) {
 }
 function buildCardArgv(card, input) {
   const ctx = cardContextOf(input);
-  const resolved = resolveCard(card, input.args, ctx, input.overrideArgs);
+  const resolved = resolveCard(card, { ...input.args, ...input.autoArgs }, ctx, input.overrideArgs);
   if (resolved.missing.length > 0) return { error: resolved.missing.map((m) => m.message).join(" ") };
   const values = cardPlaceholderValues({ ...input, args: resolved.args });
   const usesModel = JSON.stringify(card.launch.argv).includes("{model");

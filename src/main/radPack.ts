@@ -64,3 +64,40 @@ export async function readRadFacts(path: string): Promise<RadFacts> {
     await file.close()
   }
 }
+
+const ENTRY_BYTES = 136
+
+// The weight directory: each tensor's name, size, layer and routed expert.
+export async function readRadWeights(path: string): Promise<Array<{ name: string; bytes: number; layer: number; expert: number }>> {
+  const file = await fsp.open(path, 'r')
+  try {
+    const { size } = await file.stat()
+    const read = async (offset: number, length: number) => {
+      if (offset < 0 || length < 0 || offset + length > size) throw new Error('the file is cut short or damaged')
+      const buf = Buffer.alloc(length)
+      await file.read(buf, 0, length, offset)
+      return buf
+    }
+    const head = await read(0, 104)
+    if (head.readUInt32LE(0) !== MAGIC) throw new Error('not a .rad container')
+    const u64 = (buf: Buffer, at: number) => Number(buf.readBigUInt64LE(at))
+    const strBytes = u64(head, 64)
+    const count = u64(head, 96)
+    if (count > 1_000_000 || strBytes > 256 * 1024 * 1024) throw new Error('the weight table is implausibly large')
+    const strings = await read(u64(head, 56), strBytes)
+    const table = await read(u64(head, 88), count * ENTRY_BYTES)
+    return Array.from({ length: count }, (_, i) => {
+      const at = i * ENTRY_BYTES
+      const from = u64(table, at)
+      const end = strings.indexOf(0, from)
+      return {
+        name: strings.toString('utf8', from, end < 0 ? strings.length : end),
+        layer: table.readInt32LE(at + 80),
+        expert: table.readInt32LE(at + 84),
+        bytes: u64(table, at + 112)
+      }
+    })
+  } finally {
+    await file.close()
+  }
+}

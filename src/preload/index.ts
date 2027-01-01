@@ -317,6 +317,10 @@ const api = {
     ipcRenderer.on('engine-overrides-changed', handler)
     return () => ipcRenderer.removeListener('engine-overrides-changed', handler)
   },
+  radianceModel: (modelPath: string) =>
+    ipcRenderer.invoke('radiance-model', modelPath) as Promise<{ model?: import('../shared/radianceMemory').RadianceModel; pinLimitMB?: number | null; error?: string }>,
+  cardAutoArgs: (engine: string, opts: { modelPath: string; templateName: string; checkpointMode?: string; args: Record<string, unknown> }) =>
+    ipcRenderer.invoke('card-auto-args', engine, opts) as Promise<Record<string, unknown>>,
   getKvCacheCheckpoints: () => ipcRenderer.invoke('get-kv-cache-checkpoints') as Promise<any>,
   setKvCacheCheckpoints: (opts: any) => ipcRenderer.invoke('set-kv-cache-checkpoints', opts) as Promise<{ success: boolean }>,
   listExternalCheckpointFolders: () => ipcRenderer.invoke('list-external-checkpoint-folders') as Promise<string[]>,

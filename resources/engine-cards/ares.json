@@ -9,6 +9,9 @@
     "platforms": [
       "linux"
     ],
+    "modelExtensions": [
+      ".gguf"
+    ],
     "detect": {
       "files": [
         "target/release/ares",

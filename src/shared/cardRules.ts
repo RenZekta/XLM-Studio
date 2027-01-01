@@ -202,6 +202,20 @@ export function resolveCard(card: EngineCard, args: Record<string, unknown>, ctx
   return { args: state, hidden, disabled, locked, missing, warnings }
 }
 
+// What an engine that checkpoints by itself is given on top of the Template's own values.
+export function automaticCheckpointArgs(card: EngineCard, args: Record<string, unknown>, where: { checkpointDir: string; checkpointName: string }): Record<string, unknown> {
+  const spec = card.checkpoints
+  if (!spec?.automatic || !spec.enable) return {}
+  const out: Record<string, unknown> = {}
+  if (isUnsetValue(args[spec.enable.arg])) {
+    out[spec.enable.arg] = (spec.enable.value ?? '{checkpointDir}').replace('{checkpointDir}', () => where.checkpointDir).replace('{checkpointName}', () => where.checkpointName)
+  }
+  for (const [arg, v] of Object.entries(spec.also ?? {})) {
+    if (isUnsetValue(args[arg]) || args[arg] === 0) out[arg] = v
+  }
+  return out
+}
+
 // Text blocks ready to show: banners and stats whose condition holds, with ${} filled in.
 export interface RenderedBlock {
   block: CardBlock

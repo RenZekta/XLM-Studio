@@ -35,7 +35,7 @@ export function configFileYaml(words: string[], modelName: string, spec: ConfigF
   for (const [key, value] of Object.entries(spec.defaults ?? {})) if (!values.has(key)) values.set(key, [value])
   const server = new Set(spec.serverKeys ?? [])
   // These repeat into a list; of any other flag given twice the last one counts, as on a command line.
-  const lists = new Set(['lora', 'allow-host'])
+  const lists = new Set(['lora', 'allow-host', 'trusted-proxy', 'keep-token'])
   const render = (keys: Array<[string, string[]]>, indent: string) => keys.map(([k, v]) =>
     `${indent}${k}: ${lists.has(k) ? `[${v.map(x => JSON.stringify(x)).join(', ')}]` : scalar(v[v.length - 1])}`)
   const all = [...values]

@@ -8,6 +8,10 @@
   "chatPath": "/",
   "engine": {
     "folder": "Strata",
+    "modelExtensions": [
+      ".gguf",
+      ".strata"
+    ],
     "detect": {
       "files": [
         "setup.py",

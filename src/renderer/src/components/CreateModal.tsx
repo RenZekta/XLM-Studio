@@ -265,10 +265,10 @@ export default function CreateModal() {
       pinTo(undefined)
     }
   }
-  // Engines ranked by priority are asked which architectures their installed build runs.
+  // Architecture-probing engines are asked which architectures their installed build runs.
   useEffect(() => {
     let stale = false
-    void Promise.all(ENGINE_IDS.filter(id => ENGINES[id].kind === 'generic' && isPreferredEngine(ENGINES[id])).map(async id => {
+    void Promise.all(ENGINE_IDS.filter(id => isPreferredEngine(ENGINES[id]) && !!ENGINES[id].card?.launch.probe).map(async id => {
       const build = globalBackendOf(id, backends, activeBackend, engineGlobals)
       const facts = build ? await window.api.getEngineFacts(id, build.path, build.exe).catch(() => null) : null
       return [id, facts?.architectures ?? null] as const

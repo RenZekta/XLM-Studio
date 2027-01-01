@@ -669,18 +669,20 @@ export function cardHasCommon(card: Pick<EngineCard, 'params'>): boolean {
 }
 
 export function cardToEngineDef(card: EngineCard): EngineDef {
+  const formatSpecific = !!card.engine.modelExtensions && !card.engine.modelExtensions.includes('.gguf')
+  const architectureSpecific = !!card.launch.probe || !!card.engine.architectures
   return {
     id: card.id,
     label: card.label,
-    // An engine that also lists .gguf is one choice among others for a GGUF, not the preferred one.
-    kind: card.engine.modelExtensions && !card.engine.modelExtensions.includes('.gguf') ? 'model-specific' : 'generic',
+    // Format-only and architecture-probing engines are model-specific.
+    kind: formatSpecific || architectureSpecific ? 'model-specific' : 'generic',
     ...(card.engine.modelExtensions ? { modelExtensions: card.engine.modelExtensions } : {}),
     install: card.source ? 'git' : 'local',
     ...(card.priority !== undefined ? { priority: card.priority } : {}),
     ...(card.engine.architectures ? { architectures: card.engine.architectures } : {}),
     caps: {
       gpuLayers: false, backendSelection: 'flag', paramViewModes: cardHasCommon(card), slotCheckpoints: !!card.checkpoints,
-      autoFit: false, samplingFlags: false, vramEstimator: card.memory ? 'llama' : 'none'
+      autoFit: false, samplingFlags: false, vramEstimator: card.memory?.estimator === 'llama' ? 'llama' : 'none'
     },
     buildLabel: 'Engine version',
     followLabel: 'Follow global repo',
@@ -818,6 +820,8 @@ export interface CardLaunchInput {
   context?: Partial<CardContext>
   // Parameters forced by the engine's override fields, by arg.
   overrideArgs?: Record<string, unknown>
+  // Values the app supplies for parameters the Template leaves unset.
+  autoArgs?: Record<string, unknown>
 }
 
 function dirOf(p: string): string {
@@ -877,7 +881,7 @@ export function cardReservedFlags(card: Pick<EngineCard, 'launch'>): Set<string>
 // state the arguments were built from, for previews that show what was applied.
 export function buildCardArgv(card: EngineCard, input: CardLaunchInput): { argv: string[]; resolved: ResolvedCard } | { error: string } {
   const ctx = cardContextOf(input)
-  const resolved = resolveCard(card, input.args, ctx, input.overrideArgs)
+  const resolved = resolveCard(card, { ...input.args, ...input.autoArgs }, ctx, input.overrideArgs)
   if (resolved.missing.length > 0) return { error: resolved.missing.map(m => m.message).join(' ') }
   const values = cardPlaceholderValues({ ...input, args: resolved.args })
   const usesModel = JSON.stringify(card.launch.argv).includes('{model')

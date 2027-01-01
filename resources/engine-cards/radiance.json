@@ -2,6 +2,7 @@
   "cardVersion": 1,
   "id": "radiance",
   "label": "Radiance",
+  "priority": 100,
   "description": "A C++/HIP inference server with an OpenAI-compatible API for AMD GPUs (RDNA2 to RDNA4, Vega 20, CDNA1), with tensor parallelism, tiered MoE experts and its own quantised .rad format; it also serves GGUF files. Linux only. Built from source: it needs ROCm 10.1 (or 7.2), CMake and Ninja.",
   "chatPath": "/",
   "engine": {
@@ -28,7 +29,7 @@
     }
   },
   "source": {
-    "repo": "codeberg.org/StillDeadcode/radiance",
+    "repo": "13pgeiser/radiance",
     "branch": "main"
   },
   "install": {
@@ -89,11 +90,24 @@
         "host",
         "port",
         "api-key",
+        "api-key-env",
         "allow-host",
+        "trusted-proxy",
         "no-cors",
         "read-timeout",
         "write-timeout",
-        "live"
+        "keep-alive-timeout",
+        "http-threads",
+        "max-body-mib",
+        "retry-after",
+        "log",
+        "live",
+        "capabilities-cache",
+        "download-dir",
+        "radiance-home",
+        "kernels",
+        "debug-accept-reference-kernels",
+        "proceed-with-incompatible-configuration"
       ],
       "defaults": {
         "host": "127.0.0.1"
@@ -123,53 +137,75 @@
           {
             "arg": "--override-chat-template",
             "label": "Chat Template File",
-            "description": "A Jinja chat template used in place of the one the model file carries.",
+            "description": "A Jinja template used instead of the one in the model file.",
             "type": "string",
+            "widget": "file",
             "placeholder": "/path/to/template.jinja"
           },
           {
             "arg": "--chat-template-kwargs",
             "label": "Chat Template Variables",
-            "description": "A JSON object handed to the chat template on every chat request.",
+            "description": "A JSON object passed to the chat template on every request.",
             "type": "string",
             "placeholder": "{\"enable_thinking\": false}"
           },
           {
             "arg": "--generation-config",
             "label": "Generation Config",
-            "description": "A generation_config.json whose sampler settings are the defaults for requests that send none.",
-            "type": "string"
-          },
-          {
-            "arg": "--mm-max-patches",
-            "label": "Image Patches per Pass",
-            "description": "The largest image one vision encoder pass takes, in 16x16 patches. Default: 16384 when the model has a vision tower. 0 serves text only and keeps the tower off the card.",
-            "type": "number",
-            "common": true,
-            "min": 0
-          },
-          {
-            "arg": "--vision-tower-placement",
-            "label": "Vision Tower Placement",
-            "description": "Where the vision and audio encoders live.",
-            "type": "select",
-            "options": [
-              "vram",
-              "ram"
-            ],
-            "emptyLabel": "Default (VRAM)",
-            "optionLabels": {
-              "vram": "VRAM",
-              "ram": "System RAM"
-            }
+            "description": "A generation_config.json with default sampler settings.",
+            "type": "string",
+            "widget": "file"
           },
           {
             "arg": "--lora",
             "label": "LoRA Adapters",
-            "description": "NAME=PATH of an adapter served beside the base model; a request picks it as \"model:NAME\".",
+            "description": "One NAME=PATH per adapter. A request selects it as \"model:NAME\".",
             "type": "string",
             "widget": "list",
             "placeholder": "name=/path/to/adapter"
+          },
+          {
+            "arg": "--lora-dir",
+            "label": "LoRA Folder",
+            "description": "Image and video models: requests may name any adapter in this folder.",
+            "type": "string",
+            "widget": "folder"
+          },
+          {
+            "arg": "--max-loras",
+            "label": "Adapter Slots",
+            "description": "Adapters resident at once. Default: the number listed.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--max-lora-rank",
+            "label": "Largest Adapter Rank",
+            "description": "Default: 16 for text models, 64 for image and video.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--control-vector",
+            "label": "Control Vector",
+            "description": "Loads the model's control vector; requests start with it off or on.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "emptyLabel": "Not loaded",
+            "optionLabels": {
+              "off": "Loaded, off",
+              "on": "Loaded, on"
+            }
+          },
+          {
+            "arg": "--control-vector-file",
+            "label": "Control Vector File",
+            "description": "Loaded instead of the file found beside the model.",
+            "type": "string",
+            "widget": "file"
           }
         ]
       },
@@ -187,7 +223,7 @@
           {
             "arg": "--max-model-len",
             "label": "Context Size",
-            "description": "The longest context of one request, in tokens. 0 or empty takes the context the model was trained for.",
+            "description": "Tokens per request. 0 or empty: the model's training context.",
             "type": "number",
             "widget": "slider",
             "slider": {
@@ -219,35 +255,57 @@
           {
             "arg": "--kv-cache-dtype",
             "label": "KV Cache Format",
-            "description": "How keys and values are stored. int8 halves what a token of context costs; the narrower formats cost more accuracy.",
+            "description": "int8 and fp8 halve the memory of bf16. Mistral 5 and DeepSeek 4.1 take fp8; most others int8.",
             "type": "select",
             "options": [
               "bf16",
-              "fp8",
               "i8",
               "i6r",
-              "i4r"
+              "i4r",
+              "fp8"
             ],
             "emptyLabel": "Default (bf16)",
             "common": true,
             "optionLabels": {
               "bf16": "bf16",
-              "fp8": "fp8",
-              "i8": "int8",
+              "i8": "int8 (q8)",
               "i6r": "6-bit",
-              "i4r": "4-bit"
+              "i4r": "4-bit",
+              "fp8": "fp8"
             }
           },
           {
             "arg": "--state-cache-dtype",
             "label": "Recurrent State Format",
-            "description": "Storage of the recurrent state of hybrid models. f16 halves the state pool.",
+            "description": "Hybrid models: f16 halves the state memory and is lossy.",
             "type": "select",
             "options": [
               "f32",
               "f16"
             ],
             "emptyLabel": "Default (f32)"
+          },
+          {
+            "arg": "--kv-streaming",
+            "label": "Stream KV from RAM",
+            "description": "Sparse-attention models: keeps the KV cache in system RAM and streams it to the card.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "emptyLabel": "Default (off)",
+            "optionLabels": {
+              "off": "Off",
+              "on": "On"
+            }
+          },
+          {
+            "arg": "--kv-host-tokens",
+            "label": "Streamed Tokens in RAM",
+            "description": "With KV streaming: tokens all sequences keep in RAM. 0: sequences x context.",
+            "type": "number",
+            "min": 0
           }
         ]
       },
@@ -258,7 +316,7 @@
           {
             "arg": "--placement",
             "label": "Weight Placement",
-            "description": "All in VRAM, layers offloaded to system RAM, or MoE experts moved between VRAM and RAM as they are used.",
+            "description": "All in VRAM, layers offloaded to RAM, or MoE experts moved between VRAM and RAM as used.",
             "type": "select",
             "options": [
               "auto",
@@ -276,53 +334,88 @@
             }
           },
           {
+            "arg": "--host-pool-mib",
+            "label": "Host Weight Pool (MiB)",
+            "description": "Pinned RAM for weights that do not fit in VRAM, shared by all cards. 0: none. The Memory panel recommends a size.",
+            "type": "number",
+            "widget": "slider",
+            "slider": {
+              "min": 512,
+              "max": {
+                "expr": "system.ram.totalMB > 0 ? system.ram.totalMB : 262144"
+              },
+              "step": 512,
+              "allowAuto": true
+            },
+            "min": 0,
+            "placeholder": "auto",
+            "emit": {
+              "expr": "arg('--host-pool-mib') > 0 ? arg('--host-pool-mib') : null"
+            },
+            "common": true
+          },
+          {
             "arg": "--gpu-memory-mib",
             "label": "VRAM per Card (MiB)",
-            "description": "VRAM Radiance claims on every card. Not together with the headroom.",
+            "description": "VRAM claimed on every card. 0: all but the headroom.",
             "type": "number",
-            "common": true,
-            "min": 0
+            "widget": "slider",
+            "slider": {
+              "min": 256,
+              "max": {
+                "expr": "system.vram.totalMB > 0 ? system.vram.totalMB : 98304"
+              },
+              "step": 256,
+              "allowAuto": true
+            },
+            "min": 0,
+            "placeholder": "auto",
+            "emit": {
+              "expr": "arg('--gpu-memory-mib') > 0 ? arg('--gpu-memory-mib') : null"
+            },
+            "common": true
           },
           {
             "arg": "--gpu-headroom-mib",
             "label": "VRAM Headroom (MiB)",
-            "description": "VRAM left unclaimed on every card. Default: 96.",
+            "description": "VRAM left free on every card. 0: 96.",
             "type": "number",
-            "min": 0
-          },
-          {
-            "arg": "--host-pool-mib",
-            "label": "Host Weight Pool (MiB)",
-            "description": "Pinned system RAM for weights that do not fit in VRAM.",
-            "type": "number",
-            "min": 0
+            "widget": "slider",
+            "slider": {
+              "min": 32,
+              "max": 8192,
+              "step": 32,
+              "allowAuto": true
+            },
+            "min": 0,
+            "placeholder": "auto",
+            "emit": {
+              "expr": "arg('--gpu-headroom-mib') > 0 ? arg('--gpu-headroom-mib') : null"
+            }
           },
           {
             "arg": "--host-headroom-mib",
-            "label": "Host RAM Headroom (MiB)",
-            "description": "System RAM left free when Radiance pins its host memory. Default: 4096.",
+            "label": "RAM Headroom (MiB)",
+            "description": "RAM left free when host memory is pinned. 0: 4096.",
             "type": "number",
-            "min": 0
+            "widget": "slider",
+            "slider": {
+              "min": 512,
+              "max": 65536,
+              "step": 512,
+              "allowAuto": true
+            },
+            "min": 0,
+            "placeholder": "auto",
+            "emit": {
+              "expr": "arg('--host-headroom-mib') > 0 ? arg('--host-headroom-mib') : null"
+            }
           },
           {
             "arg": "--weights-disk-tier",
             "label": "Read Weights from Disk",
-            "description": "Weights that fit neither VRAM nor the host pool are read from the model file while running. Slow; best on NVMe.",
+            "description": "Weights that fit neither VRAM nor the host pool are read from the model file while running. Slow.",
             "type": "boolean"
-          },
-          {
-            "arg": "--prefix-cache-mib",
-            "label": "Prefix Cache in RAM (MiB)",
-            "description": "Copies finished conversations' KV to system RAM, so a return to one does not process it again.",
-            "type": "number",
-            "min": 0
-          },
-          {
-            "arg": "--prefix-cache-ttl",
-            "label": "Prefix Cache Lifetime (s)",
-            "description": "How long an unused cached conversation is kept. 0 keeps it until the space is needed. Default: 3600.",
-            "type": "number",
-            "min": 0
           },
           {
             "arg": "--embedding-placement",
@@ -338,6 +431,186 @@
               "ram": "System RAM",
               "vram": "VRAM"
             }
+          },
+          {
+            "arg": "--ngram-placement",
+            "label": "N-gram Table Placement",
+            "description": "Models with a large n-gram table: auto takes the first of VRAM, RAM or disk that holds it.",
+            "type": "select",
+            "options": [
+              "auto",
+              "vram",
+              "ram",
+              "disk"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "optionLabels": {
+              "auto": "Automatic",
+              "vram": "VRAM",
+              "ram": "System RAM",
+              "disk": "Disk"
+            }
+          },
+          {
+            "arg": "--copyless-residents",
+            "label": "Keep Expert Copies in RAM",
+            "description": "Removes transfers out of VRAM. The host pool must then hold every expert.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--draft-expert-placement",
+            "label": "Drafter Experts",
+            "description": "host keeps the experts of an MTP or DSpark drafter in the host pool.",
+            "type": "select",
+            "options": [
+              "auto",
+              "host"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "optionLabels": {
+              "auto": "Automatic",
+              "host": "Host pool"
+            }
+          },
+          {
+            "arg": "--expert-profile",
+            "label": "Expert Profile",
+            "description": "An expert statistics JSON that ranks which experts stay in VRAM.",
+            "type": "string",
+            "widget": "file"
+          },
+          {
+            "arg": "--expert-pin-top",
+            "label": "Pinned Expert Share",
+            "description": "With a profile: the hottest share (0 to 1) that never leaves VRAM.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          }
+        ]
+      },
+      {
+        "name": "Prefix Cache",
+        "icon": "Database",
+        "commands": [
+          {
+            "arg": "--prefix-cache-mib",
+            "label": "Prefix Cache in RAM (MiB)",
+            "description": "Keeps the KV of earlier conversations in RAM, so returning to one skips reprocessing it. 0: off.",
+            "type": "number",
+            "widget": "slider",
+            "slider": {
+              "min": 512,
+              "max": {
+                "expr": "system.ram.totalMB > 0 ? system.ram.totalMB : 262144"
+              },
+              "step": 512,
+              "allowAuto": true
+            },
+            "min": 0,
+            "placeholder": "auto",
+            "emit": {
+              "expr": "arg('--prefix-cache-mib') > 0 ? arg('--prefix-cache-mib') : null"
+            }
+          },
+          {
+            "arg": "--prefix-cache-ttl",
+            "label": "Unused Entry Lifetime (s)",
+            "description": "0 keeps entries until the memory is needed. Default: 3600.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--prefix-cache-save",
+            "label": "Checkpoint File",
+            "description": "The cache is written here on stop and loaded at the next start. Needs a prefix cache.",
+            "type": "string",
+            "placeholder": "/path/to/cache.radkv"
+          },
+          {
+            "arg": "--prefix-cache-ttl-stop",
+            "label": "Unload When Idle",
+            "description": "With a checkpoint file: unloads the model once its cached conversations expire.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--no-prefix-cache",
+            "label": "Disable Prefix Caching",
+            "description": "Every request processes its whole prompt.",
+            "type": "boolean"
+          },
+          {
+            "arg": "--prefix-resume",
+            "label": "Resume Point",
+            "description": "exact repeats a cold run bit for bit; nearest reprocesses less.",
+            "type": "select",
+            "options": [
+              "exact",
+              "nearest"
+            ],
+            "emptyLabel": "Default (exact)",
+            "optionLabels": {
+              "exact": "Exact",
+              "nearest": "Nearest"
+            }
+          },
+          {
+            "arg": "--reply-snapshot",
+            "label": "Snapshot after Replies",
+            "description": "Sliding-window models, one GPU, resume point Nearest.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "emptyLabel": "Default (off)",
+            "optionLabels": {
+              "off": "Off",
+              "on": "On"
+            }
+          },
+          {
+            "arg": "--checkpoint-slots",
+            "label": "State Snapshots",
+            "description": "Hybrid and sliding-window models: snapshots held in pinned RAM. 0 keeps none. Empty: automatic.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--checkpoint-policy",
+            "label": "Snapshot Retention",
+            "description": "Which snapshots a session keeps.",
+            "type": "select",
+            "options": [
+              "geometric-backoff",
+              "tip-only",
+              "keep-all"
+            ],
+            "emptyLabel": "Default (spaced out)",
+            "optionLabels": {
+              "geometric-backoff": "Spaced out",
+              "tip-only": "Latest only",
+              "keep-all": "All"
+            }
+          },
+          {
+            "arg": "--checkpoint-dtype",
+            "label": "Snapshot Format",
+            "description": "bf16 or f16 fit about twice as many snapshots.",
+            "type": "select",
+            "options": [
+              "f32",
+              "bf16",
+              "f16"
+            ],
+            "emptyLabel": "Default (f32)"
+          },
+          {
+            "arg": "--checkpoint-interval",
+            "label": "Snapshot Interval (tokens)",
+            "description": "Tokens between linear-state snapshots.",
+            "type": "number",
+            "min": 1
           }
         ]
       },
@@ -348,7 +621,7 @@
           {
             "arg": "--tp",
             "label": "Tensor-Parallel Cards",
-            "description": "The number of cards the model is split over. Default: 1.",
+            "description": "Cards the model is split over. Default: 1.",
             "type": "number",
             "min": 1,
             "common": true
@@ -384,6 +657,40 @@
             }
           },
           {
+            "arg": "--shard-trunk",
+            "label": "Split Shared Experts",
+            "description": "Splits replicated shared experts over the cards.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "optionLabels": {
+              "auto": "Automatic",
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          {
+            "arg": "--shard-attn",
+            "label": "Split Attention Heads",
+            "description": "Splits attention heads over the cards.",
+            "type": "select",
+            "options": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "emptyLabel": "Default (automatic)",
+            "optionLabels": {
+              "auto": "Automatic",
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          {
             "arg": "--p2p",
             "label": "Peer-to-Peer",
             "description": "How cards reach each other. Off exchanges through pinned host memory.",
@@ -409,7 +716,7 @@
           {
             "arg": "--max-num-seqs",
             "label": "Parallel Sequences",
-            "description": "The most requests one step carries. The context memory is shared between them.",
+            "description": "Requests processed at once; they share the context memory. Radiance default: 256.",
             "type": "number",
             "min": 1,
             "common": true
@@ -417,31 +724,74 @@
           {
             "arg": "--max-num-batched-tokens",
             "label": "Tokens per Step",
-            "description": "The largest number of tokens one step processes.",
+            "description": "Default: 2048.",
             "type": "number",
             "min": 1
           },
           {
-            "arg": "--sched-policy",
-            "label": "Scheduling Policy",
-            "description": "latency admits requests in arrival order; throughput takes the cheapest prefill first.",
+            "arg": "--max-queued-requests",
+            "label": "Queued Requests",
+            "description": "Past this the server answers 429. At least 8 and the parallel sequences. Default: 8 x parallel sequences.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--busy-prefill-chunk",
+            "label": "Prefill Chunk while Busy",
+            "description": "auto, off, or a number of tokens.",
+            "type": "string",
+            "placeholder": "auto"
+          },
+          {
+            "arg": "--prefill-interleave",
+            "label": "Decode Steps between Chunks",
+            "description": "A number, auto, or auto:SHARE. 0 puts a chunk in every step.",
+            "type": "string",
+            "placeholder": "auto:0.25"
+          },
+          {
+            "arg": "--prefill-staging",
+            "label": "Prefill Staging",
+            "description": "Copies pooled experts to the card during prefill. Off frees that VRAM.",
             "type": "select",
             "options": [
-              "latency",
-              "throughput"
+              "on",
+              "off"
             ],
-            "emptyLabel": "Default (latency)",
+            "emptyLabel": "Default (on)",
             "optionLabels": {
-              "latency": "Latency",
-              "throughput": "Throughput"
+              "on": "On",
+              "off": "Off"
             }
           },
           {
-            "arg": "--max-queued-requests",
-            "label": "Queued Requests",
-            "description": "Requests admitted and unfinished at once, past which the answer is 429. Default: 8 x parallel sequences. Not below the largest n one request may ask for (256 unless parallel sequences is higher).",
+            "arg": "--weight-prefetch",
+            "label": "Weight Prefetch",
+            "description": "Turn off when another server shares the cards.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "emptyLabel": "Default (on)",
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          {
+            "arg": "--prefill-span",
+            "label": "Intervals per Prefill Step",
+            "description": "Speeds up long prompts. Needs as many intervals of tokens per step.",
             "type": "number",
-            "min": 256
+            "min": 1
+          },
+          {
+            "arg": "--preempt-wait-ms",
+            "label": "Preemption Wait (ms)",
+            "description": "Default: 5000.",
+            "type": "number",
+            "min": 0
           }
         ]
       },
@@ -452,7 +802,7 @@
           {
             "arg": "--num-speculative-tokens",
             "label": "Draft Tokens",
-            "description": "How many tokens the model file's drafter proposes each step. Empty: the drafter's own setting. 0 turns speculation off.",
+            "description": "Tokens the model's drafter proposes per step. Empty: the drafter's own. 0 is off.",
             "type": "number",
             "common": true,
             "min": 0
@@ -493,6 +843,105 @@
             "type": "number",
             "min": 1,
             "max": 15
+          },
+          {
+            "arg": "--draft-hybrid",
+            "label": "Lookup beside Drafter",
+            "description": "Uses a long prompt-lookup match instead of the drafter.",
+            "type": "select",
+            "options": [
+              "on",
+              "off"
+            ],
+            "emptyLabel": "Default (on)",
+            "optionLabels": {
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          {
+            "arg": "--draft-min-accept",
+            "label": "Minimum Tokens per Step",
+            "description": "Block drafters stop drafting below this average, such as 1.4. 0 is off.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--draft-max-lanes",
+            "label": "Draft up to N Requests",
+            "description": "Block drafters stop drafting above this load. 0: always draft.",
+            "type": "number",
+            "min": 0
+          },
+          {
+            "arg": "--draft-coupling",
+            "label": "Draft Coupling",
+            "description": "More accepted drafts when sampling.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "emptyLabel": "Default (off)",
+            "optionLabels": {
+              "off": "Off",
+              "on": "On"
+            }
+          },
+          {
+            "arg": "--draft-verify",
+            "label": "Draft Verification",
+            "description": "block and traversal turn coupling on.",
+            "type": "select",
+            "options": [
+              "token",
+              "block",
+              "traversal"
+            ],
+            "emptyLabel": "Default (per token)",
+            "optionLabels": {
+              "token": "Per token",
+              "block": "Block",
+              "traversal": "Traversal"
+            }
+          },
+          {
+            "arg": "--draft-depth",
+            "label": "Draft Depth",
+            "description": "adaptive stops a chain early when the drafter is unsure. Needs a fixed draft window.",
+            "type": "select",
+            "options": [
+              "fixed",
+              "adaptive"
+            ],
+            "emptyLabel": "Default (fixed)",
+            "optionLabels": {
+              "fixed": "Fixed",
+              "adaptive": "Adaptive"
+            }
+          },
+          {
+            "arg": "--draft-depth-stop",
+            "label": "Depth Confidence",
+            "description": "Adaptive depth continues while confidence is at least this. Default: 0.85.",
+            "type": "number",
+            "min": 0,
+            "max": 1
+          },
+          {
+            "arg": "--draft-suffix",
+            "label": "Suffix Drafts",
+            "description": "Drafts from the sequence's own earlier text where it repeats.",
+            "type": "select",
+            "options": [
+              "off",
+              "on"
+            ],
+            "emptyLabel": "Default (off)",
+            "optionLabels": {
+              "off": "Off",
+              "on": "On"
+            }
           }
         ]
       },
@@ -554,12 +1003,20 @@
             "common": true
           },
           {
+            "arg": "--typical-p",
+            "label": "Typical P",
+            "description": "From above 0 to 1.",
+            "type": "number",
+            "max": 1,
+            "min": 0.01
+          },
+          {
             "arg": "--repetition-penalty",
             "label": "Repetition Penalty",
             "description": "Above 1 discourages repeating. For requests that name none.",
             "type": "number",
             "common": true,
-            "min": 0
+            "min": 0.01
           },
           {
             "arg": "--presence-penalty",
@@ -585,14 +1042,6 @@
             "min": -1
           },
           {
-            "arg": "--typical-p",
-            "label": "Typical P",
-            "description": "From above 0 to 1.",
-            "type": "number",
-            "max": 1,
-            "min": 0
-          },
-          {
             "arg": "--xtc-probability",
             "label": "XTC Probability",
             "description": "0 to 1.",
@@ -616,6 +1065,34 @@
             "min": 0
           },
           {
+            "arg": "--dry-base",
+            "label": "DRY Base",
+            "description": "At least 1.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--dry-allowed-length",
+            "label": "DRY Allowed Length",
+            "description": "Repeats shorter than this are not penalised.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--dry-penalty-last-n",
+            "label": "DRY Window",
+            "description": "Tokens searched for repeats; -1 is the whole context.",
+            "type": "number",
+            "min": -1
+          },
+          {
+            "arg": "--dry-sequence-breakers",
+            "label": "DRY Sequence Breakers",
+            "description": "A JSON array of up to 16 strings.",
+            "type": "string",
+            "placeholder": "[\"\\n\", \":\"]"
+          },
+          {
             "arg": "--default-max-tokens",
             "label": "Default Reply Limit",
             "description": "max_tokens for requests that set none. Empty: whatever the context leaves.",
@@ -628,6 +1105,27 @@
             "description": "The most any request may generate.",
             "type": "number",
             "min": 0
+          },
+          {
+            "arg": "--max-n",
+            "label": "Choices per Request",
+            "description": "The largest n a request may ask for.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--max-stop-strings",
+            "label": "Stop Strings per Request",
+            "description": "Default: 64.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--grammar-mask-mib",
+            "label": "Grammar Memory (MiB)",
+            "description": "Raise for large JSON schemas that are refused. Default: 64.",
+            "type": "number",
+            "min": 1
           }
         ]
       },
@@ -674,6 +1172,15 @@
             }
           },
           {
+            "arg": "--reasoning-effort-map",
+            "label": "Effort Mapping",
+            "description": "FROM=TO: replaces the effort a request sends before the template sees it.",
+            "type": "string",
+            "widget": "list",
+            "placeholder": "high=xhigh",
+            "join": ","
+          },
+          {
             "arg": "--thinking-token-budget",
             "label": "Reasoning Budget",
             "description": "Closes the reasoning block after this many tokens, for requests that set no budget.",
@@ -681,10 +1188,137 @@
             "min": 0
           },
           {
+            "arg": "--reasoning-effort-budgets",
+            "label": "Budgets per Effort",
+            "description": "A JSON object of min-tokens and max-tokens per effort.",
+            "type": "string",
+            "placeholder": "{\"low\": {\"max-tokens\": 1024}}"
+          },
+          {
+            "arg": "--keep-token",
+            "label": "Keep Control Tokens",
+            "description": "Control tokens left in replies as text.",
+            "type": "string",
+            "widget": "list"
+          }
+        ]
+      },
+      {
+        "name": "Vision & Documents",
+        "icon": "Image",
+        "commands": [
+          {
+            "arg": "--mm-max-patches",
+            "label": "Image Patches per Pass",
+            "description": "The largest image in one encoder pass, in 16x16 patches. 0 serves text only. Default: 16384 with a vision tower.",
+            "type": "number",
+            "common": true,
+            "min": 0
+          },
+          {
+            "arg": "--vision-tower-placement",
+            "label": "Vision Tower Placement",
+            "description": "Where the vision and audio encoders live. RAM leaves their VRAM to the model; disk reads them for each image.",
+            "type": "select",
+            "options": [
+              "ram",
+              "vram",
+              "disk"
+            ],
+            "emptyLabel": "Default (System RAM)",
+            "common": true,
+            "optionLabels": {
+              "ram": "System RAM",
+              "vram": "VRAM",
+              "disk": "Disk"
+            }
+          },
+          {
+            "arg": "--image-min-pixels",
+            "label": "Image Minimum Pixels",
+            "description": "Smaller images are scaled up. Default: from the model.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--image-max-pixels",
+            "label": "Image Maximum Pixels",
+            "description": "Larger images are scaled down. Default: from the model.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--image-tokens",
+            "label": "Image Token Budget",
+            "description": "Models with a token budget, such as Gemma 4.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--video-fps",
+            "label": "Video Frames per Second",
+            "description": "Frames sampled per second of video.",
+            "type": "number",
+            "min": 0.1
+          },
+          {
+            "arg": "--video-max-frames",
+            "label": "Video Maximum Frames",
+            "description": "Most frames sampled from a video.",
+            "type": "number",
+            "min": 1
+          },
+          {
             "arg": "--documents",
             "label": "Read PDF and Text Files",
-            "description": "Accepts documents sent as file parts of a chat request.",
+            "description": "Accepts file parts in chat requests. PDF needs a build with PDFium.",
             "type": "boolean"
+          },
+          {
+            "arg": "--document-layers",
+            "label": "PDF Page Content",
+            "description": "What each page contributes.",
+            "type": "select",
+            "options": [
+              "both",
+              "image",
+              "text"
+            ],
+            "emptyLabel": "Default (both)",
+            "optionLabels": {
+              "both": "Picture and text",
+              "image": "Picture",
+              "text": "Text"
+            }
+          },
+          {
+            "arg": "--document-max-pages",
+            "label": "Document Page Limit",
+            "description": "Default: 100.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--document-max-mib",
+            "label": "Document Size Limit (MiB)",
+            "description": "Default: 50.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--document-page-tokens",
+            "label": "Tokens per Page Picture",
+            "description": "Default: 1568.",
+            "type": "number",
+            "min": 64,
+            "max": 65536
+          },
+          {
+            "arg": "--voice-dir",
+            "label": "Voice Library",
+            "description": "Speech models: a folder of voice clips and their transcripts.",
+            "type": "string",
+            "widget": "folder"
           }
         ]
       },
@@ -700,6 +1334,13 @@
             "widget": "list"
           },
           {
+            "arg": "--trusted-proxy",
+            "label": "Trusted Proxies",
+            "description": "CIDR ranges of reverse proxies.",
+            "type": "string",
+            "widget": "list"
+          },
+          {
             "arg": "--no-cors",
             "label": "Disable CORS",
             "description": "Sends no CORS headers, so web pages of other origins cannot read the API.",
@@ -710,14 +1351,52 @@
             "label": "Read Timeout (s)",
             "description": "How long a client may go silent while sending a request. Default: 30.",
             "type": "number",
-            "min": 0
+            "min": 1
           },
           {
             "arg": "--write-timeout",
             "label": "Write Timeout (s)",
             "description": "How long one write to a client may block. Default: 600.",
             "type": "number",
-            "min": 0
+            "min": 1
+          },
+          {
+            "arg": "--keep-alive-timeout",
+            "label": "Keep-Alive Timeout (s)",
+            "description": "How long an idle connection stays open.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--http-threads",
+            "label": "HTTP Workers",
+            "description": "Default: one per CPU thread, at least 4.",
+            "type": "number",
+            "min": 4
+          },
+          {
+            "arg": "--max-body-mib",
+            "label": "Request Size Limit (MiB)",
+            "description": "The largest request body accepted.",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "arg": "--log",
+            "label": "Log Level",
+            "description": "What the server writes to the log.",
+            "type": "select",
+            "options": [
+              "info",
+              "debug",
+              "trace"
+            ],
+            "emptyLabel": "Default (info)",
+            "optionLabels": {
+              "info": "Info",
+              "debug": "Debug",
+              "trace": "Trace"
+            }
           },
           {
             "arg": "--live",
@@ -749,7 +1428,7 @@
       },
       {
         "id": "vram-claim",
-        "when": "isSet('--gpu-memory-mib')",
+        "when": "arg('--gpu-memory-mib') > 0",
         "then": [
           {
             "disable": [
@@ -760,7 +1439,7 @@
       },
       {
         "id": "headroom",
-        "when": "isSet('--gpu-headroom-mib') && !isSet('--gpu-memory-mib')",
+        "when": "arg('--gpu-headroom-mib') > 0 && !(arg('--gpu-memory-mib') > 0)",
         "then": [
           {
             "disable": [
@@ -779,6 +1458,94 @@
             "at": "--placement"
           }
         ]
+      },
+      {
+        "id": "save-needs-cache",
+        "when": "isSet('--prefix-cache-save') && !(arg('--prefix-cache-mib') > 0)",
+        "then": [
+          {
+            "warn": "Nothing is saved without a prefix cache: set its size above.",
+            "tone": "warning",
+            "at": "--prefix-cache-save"
+          }
+        ]
+      },
+      {
+        "id": "depth-needs-fixed-window",
+        "when": "arg('--draft-depth') == 'adaptive' && arg('--draft-window') == 'adaptive'",
+        "then": [
+          {
+            "warn": "Adaptive draft depth needs a fixed draft window.",
+            "tone": "warning",
+            "at": "--draft-depth"
+          }
+        ]
+      },
+      {
+        "id": "rank-needs-slots",
+        "when": "isSet('--max-lora-rank') && !isSet('--lora') && !isSet('--max-loras')",
+        "then": [
+          {
+            "warn": "Adapter rank needs adapters or adapter slots.",
+            "tone": "warning",
+            "at": "--max-lora-rank"
+          }
+        ]
+      },
+      {
+        "id": "idle-unload-needs-file",
+        "when": "arg('--prefix-cache-ttl-stop') == true && !isSet('--prefix-cache-save')",
+        "then": [
+          {
+            "warn": "Unloading when idle needs a checkpoint file.",
+            "tone": "warning",
+            "at": "--prefix-cache-ttl-stop"
+          }
+        ]
+      },
+      {
+        "id": "queue-too-small",
+        "when": "isSet('--max-queued-requests') && arg('--max-queued-requests') < max(8, coalesce(arg('--max-num-seqs'), 256))",
+        "then": [
+          {
+            "warn": "Radiance refuses a queue smaller than 8 or the parallel sequences (256 when unset).",
+            "tone": "warning",
+            "at": "--max-queued-requests"
+          }
+        ]
+      },
+      {
+        "id": "kv-not-served",
+        "when": "(model.arch == 'mistrallarge5' || model.arch == 'deepseek41') && isSet('--kv-cache-dtype') && arg('--kv-cache-dtype') != 'bf16' && arg('--kv-cache-dtype') != 'fp8'",
+        "then": [
+          {
+            "warn": "This model takes bf16 or fp8 only.",
+            "tone": "warning",
+            "at": "--kv-cache-dtype"
+          }
+        ]
+      },
+      {
+        "id": "ngram-range",
+        "when": "coalesce(arg('--spec-ngram-min'), 2) > coalesce(arg('--spec-ngram-max'), 4)",
+        "then": [
+          {
+            "warn": "The shortest pattern is longer than the longest.",
+            "tone": "warning",
+            "at": "--spec-ngram-max"
+          }
+        ]
+      },
+      {
+        "id": "min-accept-range",
+        "when": "arg('--draft-min-accept') > 0 && arg('--draft-min-accept') <= 1",
+        "then": [
+          {
+            "warn": "Use 0 (off) or a value above 1.",
+            "tone": "warning",
+            "at": "--draft-min-accept"
+          }
+        ]
       }
     ],
     "presets": [
@@ -787,27 +1554,74 @@
         "name": "FULL AUTO",
         "role": "auto",
         "mode": "replace",
-        "description": "Leave context, placement and speculation to Radiance, which plans them from the model and the cards.",
+        "description": "Leave context, placement and speculation to Radiance, with an 8-bit KV cache.",
         "keep": [
           "category:Sampling",
           "category:Server",
-          "category:Reasoning & Tools"
+          "category:Reasoning & Tools",
+          "--host-pool-mib"
         ],
-        "args": {}
+        "args": {
+          "--kv-cache-dtype": {
+            "expr": "model.arch == 'mistrallarge5' || model.arch == 'deepseek41' ? 'fp8' : model.arch == 'raon1mini' ? 'bf16' : 'i8'"
+          }
+        }
       },
       {
         "id": "quick",
         "name": "Quick",
         "role": "quick",
-        "description": "The context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts, both settable; 0 leaves it to Radiance); Radiance places the rest.",
+        "description": "8-bit KV cache, 4 parallel sequences and the context from Overrides > Default Context (32768 for a dense model, the model's own for a mixture of experts; 0 leaves it to Radiance).",
         "args": {
           "--max-model-len": {
             "expr": "coalesce(arg('--max-model-len'), overrides.defaultContext == 0 ? null : min(coalesce(model.contextLength, coalesce(overrides.defaultContext, 32768)), coalesce(overrides.defaultContext, 32768)))"
+          },
+          "--kv-cache-dtype": {
+            "expr": "model.arch == 'mistrallarge5' || model.arch == 'deepseek41' ? 'fp8' : model.arch == 'raon1mini' ? 'bf16' : 'i8'"
+          },
+          "--max-num-seqs": {
+            "expr": "coalesce(arg('--max-num-seqs'), 4)"
           }
         }
       }
     ],
     "blocks": [
+      {
+        "id": "checkpoint",
+        "kind": "override",
+        "section": "Prefix Cache",
+        "control": "choice",
+        "key": "__checkpointMode",
+        "choices": [
+          {
+            "value": "follow",
+            "label": "Follow global"
+          },
+          {
+            "value": "disabled",
+            "label": "Disabled"
+          },
+          {
+            "value": "enabled",
+            "label": "Enabled"
+          }
+        ],
+        "label": "Automatic Checkpoint Saving",
+        "note": "Per-preset override control - --prefix-cache-save",
+        "row": "Automatic Checkpoint Saving",
+        "texts": {
+          "disabled": "This preset never saves or restores a prefix cache checkpoint, even while KV Cache Checkpoints is on globally.",
+          "enabled": "This preset always saves or restores a prefix cache checkpoint, even while KV Cache Checkpoints is off globally."
+        },
+        "title": "Automatic Checkpoint Saving",
+        "keywords": "automatic checkpoint saving --prefix-cache-save checkpoint save"
+      },
+      {
+        "id": "memory",
+        "kind": "estimate",
+        "section": "Context Window",
+        "label": "Memory"
+      },
       {
         "id": "ctx-size",
         "kind": "context",
@@ -836,5 +1650,18 @@
         "common": true
       }
     ]
+  },
+  "memory": {
+    "estimator": "radiance"
+  },
+  "checkpoints": {
+    "automatic": true,
+    "enable": {
+      "arg": "--prefix-cache-save",
+      "value": "{checkpointDir}/{checkpointName}.radkv"
+    },
+    "also": {
+      "--prefix-cache-mib": 4096
+    }
   }
 }

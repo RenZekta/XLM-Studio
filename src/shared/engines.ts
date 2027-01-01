@@ -47,7 +47,7 @@ export interface EngineDef {
   followLabel: string
   // Set for engines defined by a card.
   card?: EngineCard
-  // The file extensions of the models an engine with a format of its own runs (".basalt").
+  // Accepted model file extensions. When present, this is a hard format limit.
   modelExtensions?: string[]
   // See EngineCard.priority.
   priority?: number
@@ -84,6 +84,7 @@ export const ENGINES: Record<EngineId, EngineDef> = {
     id: 'strata',
     label: 'Strata',
     kind: 'model-specific',
+    modelExtensions: ['.gguf', '.strata'],
     install: 'git',
     caps: {
       gpuLayers: false,
@@ -152,16 +153,19 @@ export function modelSpecificEngines(): EngineDef[] {
   return ENGINE_IDS.map(id => ENGINES[id]).filter(e => e.kind === 'model-specific')
 }
 
-// What a model-specific engine needs to know about a model to take it:
-// Strata runs files it recognises exactly or by layout. A generic engine takes any
-// model, unless it has a priority: then it is preferred only for the architectures
-// its installed build reports (`built`), or else the ones its card lists.
+// A declared extension list is a hard format limit. Strata also requires a
+// positive fingerprint verdict. Architecture-probing engines need model
+// metadata here; preferredEnginesFor applies the actual architecture list.
 export function engineAcceptsModel(engine: EngineId, meta: { strata?: { kind?: string }; architecture?: string | null } | null | undefined, modelPath?: string): boolean {
   const def = engineDef(engine)
-  // An engine with a model format of its own takes the files of that format.
-  if (def.modelExtensions) return !!modelPath && def.modelExtensions.some(ext => modelPath.toLowerCase().endsWith(ext))
+  const matchesFormat = !!modelPath && !!def.modelExtensions?.some(ext => modelPath.toLowerCase().endsWith(ext))
+  if (engine === 'strata') {
+    if (modelPath && !matchesFormat) return false
+    return meta?.strata?.kind === 'known' || meta?.strata?.kind === 'layout'
+  }
+  if (def.modelExtensions) return matchesFormat
   if (def.kind === 'generic') return true
-  if (engine === 'strata') return meta?.strata?.kind === 'known' || meta?.strata?.kind === 'layout'
+  if (def.architectures || def.card?.launch.probe) return !!meta?.architecture
   return false
 }
 
@@ -170,9 +174,11 @@ export function isPreferredEngine(def: EngineDef): boolean {
 }
 
 let gpuScores: GpuScores = NO_GPU_SCORES
+let gpuScoresKnown = false
 
 export function setGpuScores(scores: GpuScores): void {
   gpuScores = scores
+  gpuScoresKnown = true
 }
 
 // How well this machine's GPUs suit the SDK an engine builds against. NVIDIA wins a tie.
@@ -182,17 +188,37 @@ export function gpuFit(def: EngineDef): number {
   return sdk === 'rocm' ? gpuScores.rocm : 0
 }
 
+// Until detection answers, keep the existing priority-based suggestion.
+export function gpuCompatible(def: EngineDef): boolean {
+  const sdk = def.card?.engine.sdk
+  if (!sdk || !gpuScoresKnown) return true
+  return sdk === 'cuda' ? gpuScores.cuda > 0 : gpuScores.rocm > 0
+}
+
 // The engines chosen ahead of the generic ones for a model, best first. `built` holds what each
 // installed engine answered when asked for its architectures.
 export function preferredEnginesFor(meta: Parameters<typeof engineAcceptsModel>[1], modelPath?: string, built: Partial<Record<EngineId, string[] | null>> = {}): EngineDef[] {
-  // A format of an engine's own (Radiance's .rad) makes it the choice for those files, even one that also runs GGUF.
+  // A non-GGUF extension is an own-format match; architecture matching must
+  // not admit an engine that does not accept that format.
   const ownFormat = (def: EngineDef) => !!def.modelExtensions?.some(e => e !== '.gguf' && modelPath?.toLowerCase().endsWith(e))
-  const runs = (def: EngineDef): boolean => {
-    if (ownFormat(def)) return true
-    if (def.kind === 'model-specific') return engineAcceptsModel(def.id, meta, modelPath)
-    const list = built[def.id] ?? def.architectures
-    return !!meta?.architecture && !!list?.includes(meta.architecture) && !modelPath?.toLowerCase().endsWith('.basalt')
+  const architectureSpecific = (def: EngineDef) => !!def.card?.launch.probe || !!def.architectures
+  const bothVendors = gpuScoresKnown && gpuScores.cuda > 0 && gpuScores.rocm > 0
+  const compare = (a: EngineDef, b: EngineDef) => {
+    const aFit = gpuFit(a), bFit = gpuFit(b)
+    // With both vendors present, GPU fit is the primary key and priority is
+    // the tie-breaker. NVIDIA still wins an equal fit through gpuFit.
+    if (bothVendors) return bFit - aFit || (b.priority ?? 0) - (a.priority ?? 0)
+    return (b.priority ?? 0) - (a.priority ?? 0) || bFit - aFit
   }
-  return ENGINE_IDS.map(id => ENGINES[id]).filter(e => (isPreferredEngine(e) || ownFormat(e)) && runs(e))
-    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || gpuFit(b) - gpuFit(a))
+  const runs = (def: EngineDef): boolean => {
+    if (!engineAcceptsModel(def.id, meta, modelPath)) return false
+    if (ownFormat(def)) return true
+    if (architectureSpecific(def)) {
+      const list = built[def.id] ?? def.architectures
+      return !!meta?.architecture && !!list?.includes(meta.architecture) && !modelPath?.toLowerCase().endsWith('.basalt')
+    }
+    return def.kind === 'model-specific' || !!def.modelExtensions
+  }
+  return ENGINE_IDS.map(id => ENGINES[id]).filter(e => gpuCompatible(e) && (isPreferredEngine(e) || ownFormat(e)) && runs(e))
+    .sort(compare)
 }

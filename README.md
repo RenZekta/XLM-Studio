@@ -203,7 +203,7 @@ Settings > General, off by default. Pick a folder, for example on a drive you mo
 
 **Engine priority**
 
-An engine card's `priority` decides which engine a new Template gets when several run its model ([details](docs/engine-cards.md)). Strata has 20 and Ares 10, both ahead of llama.cpp.
+An engine card's `priority` decides which engine a new Template gets when several run its model ([details](docs/engine-cards.md)). Radiance has 100, Strata 20 and Ares 10, all ahead of llama.cpp. SDK cards are also limited to compatible detected GPU vendors; with both vendors present, GPU fit is compared before priority.
 
 **Open Chat**
 

@@ -76,7 +76,31 @@ async function skipValue(r: HeaderReader, type: number): Promise<void> {
   for (let i = 0; i < count; i++) await skipValue(r, elem)
 }
 
-export interface GgufTensorTable { arch: string | null; tensors: StrataTensor[] }
+export interface GgufTensorTable { arch: string | null; tensors: StrataTensor[]; values: Record<string, string | number> }
+
+// A scalar key's value; a per-layer array of counts gives its largest. Anything else is passed over.
+async function readValue(r: HeaderReader, type: number): Promise<string | number | undefined> {
+  if (type === 8) {
+    const length = await r.u64()
+    r.skip(-8)
+    if (length <= 256) return r.string()
+  } else if (type === 4) return r.u32()
+  else if (type === 5) return (await r.u32()) | 0
+  else if (type === 10 || type === 11) return r.u64()
+  else if (type === 9) {
+    const start = r.pos
+    const elem = await r.u32()
+    const count = await r.u64()
+    if ((elem === 4 || elem === 5) && count <= 4096) {
+      let max = 0
+      for (let i = 0; i < count; i++) max = Math.max(max, await r.u32())
+      return max
+    }
+    r.pos = start
+  }
+  await skipValue(r, type)
+  return undefined
+}
 
 export async function readGgufTensors(path: string): Promise<GgufTensorTable> {
   const size = (await stat(path)).size
@@ -92,12 +116,16 @@ export async function readGgufTensors(path: string): Promise<GgufTensorTable> {
     const nKv = await r.u64()
     let arch: string | null = null
     let align = 32
+    const values: Record<string, string | number> = {}
     for (let i = 0; i < nKv; i++) {
       const key = await r.string()
       const type = await r.u32()
       if (key === 'general.architecture' && type === 8) arch = await r.string()
       else if (key === 'general.alignment' && (type === 4 || type === 5)) align = (await r.u32()) || 32
-      else await skipValue(r, type)
+      else {
+        const value = await readValue(r, type)
+        if (value !== undefined) values[key] = value
+      }
     }
     const raw: Array<{ name: string; type: string; offset: number }> = []
     for (let i = 0; i < nTensors; i++) {
@@ -115,7 +143,7 @@ export async function readGgufTensors(path: string): Promise<GgufTensorTable> {
       const end = i + 1 < order.length ? order[i + 1].offset : size - dataStart
       bytes.set(t.name, end - t.offset)
     })
-    return { arch, tensors: raw.map(t => ({ name: t.name, type: t.type, bytes: bytes.get(t.name) ?? 0 })) }
+    return { arch, values, tensors: raw.map(t => ({ name: t.name, type: t.type, bytes: bytes.get(t.name) ?? 0 })) }
   } finally {
     await fh.close()
   }

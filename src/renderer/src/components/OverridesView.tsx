@@ -170,7 +170,7 @@ export default function OverridesView() {
   // How many of an engine's overrides are on, shown on its tab so a setting
   // on a tab you are not looking at is never invisible.
   const activeOverrides: Record<EngineId, number> = {
-    'llama.cpp': [kvCacheCheckpoints?.enabled, modelDefaults.parallelOverrideEnabled, modelDefaults.autoFitEnabled,
+    'llama.cpp': [modelDefaults.parallelOverrideEnabled, modelDefaults.autoFitEnabled,
       modelDefaults.cpuThreadsOverrideEnabled, modelDefaults.mmprojOffloadToRam].filter(Boolean).length,
     strata: strataParallel !== null ? 1 : 0
   }
@@ -368,26 +368,6 @@ export default function OverridesView() {
 
 
       <div className="settings-section">
-        <div className="settings-section-title"><Server /> Engine settings</div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 6 }}>
-          <SegmentedToggle
-            label="Engine:"
-            options={ENGINE_IDS.map(id => ({
-              value: id,
-              label: `${engineDef(id).label}${activeOverrides[id] > 0 ? ` (${activeOverrides[id]} active)` : ''}`
-            }))}
-            value={engineTab}
-            onChange={v => setEngineTab(v as EngineId)}
-          />
-          <div className="settings-row-sub">
-            The settings below belong to the selected engine only. API &amp; Network and Guardrails above apply to every engine.
-          </div>
-        </div>
-      </div>
-
-      {engineTab === 'llama.cpp' && (
-      <>
-      <div className="settings-section">
         <div className="settings-section-title"><Save /> KV Cache Checkpoints</div>
         <div className="settings-row" style={{ borderBottom: 'none', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
@@ -414,6 +394,26 @@ export default function OverridesView() {
         </div>
       </div>
 
+      <div className="settings-section">
+        <div className="settings-section-title"><Server /> Engine settings</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 6 }}>
+          <SegmentedToggle
+            label="Engine:"
+            options={ENGINE_IDS.map(id => ({
+              value: id,
+              label: `${engineDef(id).label}${activeOverrides[id] > 0 ? ` (${activeOverrides[id]} active)` : ''}`
+            }))}
+            value={engineTab}
+            onChange={v => setEngineTab(v as EngineId)}
+          />
+          <div className="settings-row-sub">
+            The settings below belong to the selected engine only. API &amp; Network, Guardrails, and Checkpoints above apply to every engine.
+          </div>
+        </div>
+      </div>
+
+      {engineTab === 'llama.cpp' && (
+      <>
       <div className="settings-section">
         <div className="settings-section-title"><Server /> Parallel Inference</div>
         <div className="settings-row" style={{ borderBottom: 'none', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>

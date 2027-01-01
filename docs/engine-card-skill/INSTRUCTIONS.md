@@ -62,6 +62,8 @@ Raw files: `https://raw.githubusercontent.com/RenZekta/XLM-Studio/main/docs/engi
    they make the Common view and the short list an agent reads first). Copy the look of the built-in cards for every parameter (see Rules of thumb). Use widgets, `rules`, `presets`, `overrides`,
    `checkpoints`, `memory` and `sections` (to regroup categories in the editor) only where the engine really supports what they
    describe. A smaller correct card beats a large guessed one.
+   An engine that saves and reloads its cache by itself takes `"checkpoints": { "automatic": true, "enable": { "arg":
+   ..., "value": "{checkpointDir}/{checkpointName}.bin" }, "also": { ... } }`; `also` holds values saving depends on.
 6. **Check it**: `node check-card.cjs <card.json>`. Fix every error and every
    warning you can, and run it again until it exits with 0. Read the command
    lines it prints and compare them with how the engine is really started. If you

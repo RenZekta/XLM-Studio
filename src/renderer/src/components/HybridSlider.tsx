@@ -90,7 +90,7 @@ export default function HybridSlider({
           min={lo}
           max={max}
           step={step}
-          value={isAuto ? lo : clampedSlider}
+          value={isAuto || (allowAuto && numericVal === 0 && min > 0) ? lo : clampedSlider}
           onChange={e => handleSlider(parseFloat(e.target.value))}
           disabled={disabled}
           style={isAuto ? { opacity: 0.45 } : {}}

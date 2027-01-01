@@ -256,6 +256,8 @@ interface LlamaCppApi {
   getEngineOverrides: () => Promise<Record<string, Record<string, unknown>>>
   setEngineOverrides: (engine: string, values: Record<string, unknown>) => Promise<{ success: boolean }>
   onEngineOverridesChanged: (cb: (all: Record<string, Record<string, unknown>>) => void) => () => void
+  radianceModel: (modelPath: string) => Promise<{ model?: import('../../shared/radianceMemory').RadianceModel; pinLimitMB?: number | null; error?: string }>
+  cardAutoArgs: (engine: string, opts: { modelPath: string; templateName: string; checkpointMode?: string; args: Record<string, unknown> }) => Promise<Record<string, unknown>>
   getKvCacheCheckpoints: () => Promise<KvCacheCheckpointSettings>
   setKvCacheCheckpoints: (opts: Partial<KvCacheCheckpointSettings>) => Promise<{ success: boolean }>
   listExternalCheckpointFolders: () => Promise<string[]>

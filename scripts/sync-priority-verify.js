@@ -61,6 +61,34 @@ for (const [name, want] of [['ares', 10], ['strata', 20]]) {
   check(`${name}.json is valid with priority ${want}`, v.card?.priority === want && v.warnings.length === 0)
 }
 
+const shipped = Object.fromEntries(['ares', 'radiance', 'basalt', 'caldera'].map(name => {
+  const v = C.validateEngineCard(read(path.join(root, 'resources', 'engine-cards', `${name}.json`)))
+  check(`${name}.json is valid for format selection`, v.card !== null && v.warnings.length === 0, v.errors.join('; '))
+  return [name, v.card]
+}))
+E.registerCardEngines(Object.values(shipped).map(C.cardToEngineDef), { strata: 20 })
+const formatIds = (file, architecture = 'qwen4exp') => E.preferredEnginesFor({ architecture }, file, { ares: ['qwen4exp'] }).map(e => e.id)
+check('Radiance has priority 100 and accepts RAD and GGUF', E.ENGINES.radiance.priority === 100 && E.engineAcceptsModel('radiance', null, '/m/a.rad') && E.engineAcceptsModel('radiance', null, '/m/a.gguf'))
+check('Ares is model-specific and GGUF-only', E.ENGINES.ares.kind === 'model-specific' && !E.engineAcceptsModel('ares', { architecture: 'qwen4exp' }, '/m/a.rad') && E.engineAcceptsModel('ares', { architecture: 'qwen4exp' }, '/m/a.gguf'))
+check('Strata rejects RAD even with a positive verdict', !E.engineAcceptsModel('strata', { strata: { kind: 'known' } }, '/m/a.rad'))
+check('RAD selects only Radiance', formatIds('/m/a.rad').join() === 'radiance')
+check('Radiance wins GGUF by priority', formatIds('/m/a.gguf')[0] === 'radiance')
+check('Ares still requires a matching architecture', !formatIds('/m/a.gguf', 'other').includes('ares'))
+check('Basalt formats exclude GGUF engines', formatIds('/m/a.basalt').includes('basalt') && formatIds('/m/a.basalt').includes('caldera') && !formatIds('/m/a.basalt').includes('ares') && !formatIds('/m/a.basalt').includes('radiance'))
+check('unknown GPU detection leaves format selection intact', formatIds('/m/a.rad').join() === 'radiance')
+E.setGpuScores({ cuda: 3, rocm: 0 })
+check('NVIDIA excludes ROCm-only engines', !formatIds('/m/a.rad').includes('radiance') && !formatIds('/m/a.gguf').includes('radiance') && formatIds('/m/a.basalt').includes('basalt') && !formatIds('/m/a.basalt').includes('caldera'))
+E.setGpuScores({ cuda: 0, rocm: 2 })
+check('AMD excludes CUDA-only engines', formatIds('/m/a.rad').includes('radiance') && formatIds('/m/a.basalt').includes('caldera') && !formatIds('/m/a.basalt').includes('basalt'))
+const cudaGGUF = def('cuda-gguf', { priority: 1, modelExtensions: ['.gguf'], card: { engine: { sdk: 'cuda' }, launch: {} } })
+E.registerCardEngines([...Object.values(shipped).map(C.cardToEngineDef), cudaGGUF], { strata: 20 })
+E.setGpuScores({ cuda: 3, rocm: 2 })
+check('RTX 50 beats RX 70 before engine priority', formatIds('/m/a.gguf')[0] === 'cuda-gguf')
+E.setGpuScores({ cuda: 2, rocm: 2 })
+check('NVIDIA wins an equal GPU-fit tie', formatIds('/m/a.gguf')[0] === 'cuda-gguf')
+E.setGpuScores({ cuda: 1, rocm: 2 })
+check('a better AMD fit wins with both vendors', formatIds('/m/a.gguf')[0] === 'radiance')
+
 async function guard() {
   if (process.platform === 'win32') return
   const { POSIX_GUARD } = load('src/shared/watchdog.ts')

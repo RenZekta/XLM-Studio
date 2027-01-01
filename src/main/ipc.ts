@@ -50,7 +50,8 @@ import { initEngineCards, listLoadedCards, customCardsDir, refreshEngineCards, e
 import { buildCardArgv, engineCommandsSchema, CARD_RELEASE_TYPE, cardEnv, cardInstallMode, cardPlatformsLabel, cardSupportsPlatform, cardUnsupportedMessage, cardLauncherCandidates, cardLauncherFile, findLauncher, pickCardAsset, DEFAULT_READY, type EngineCard } from '../shared/engineCard'
 import type { CardCheckpoints, CardHttpSpec } from '../shared/cardLogic'
 import { buildModelContext, buildSystemContext, emptyCardContext, type CardContext } from '../shared/cardContext'
-import { overrideArgsFor } from '../shared/cardRules'
+import { automaticCheckpointArgs, isUnsetValue, overrideArgsFor } from '../shared/cardRules'
+import { pinLimitMB, readRadianceModel } from './radianceModel'
 import { defaultContextFor, globalOverrideValues } from '../shared/cardGlobals'
 import { migrateHarnessSettings, templateModelId, type HarnessSettings } from '../shared/harnesses'
 import { CUSTOM_ARGS_KEY, customArgsLaunchTokens } from '../shared/customArgs'
@@ -866,7 +867,7 @@ async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean
 }
 
 // `port` is the Template's; `enginePort` is where the engine listens, another one behind the reverse proxy.
-const runningProcesses = new Map<string, { proc: ChildProcess; port: number; enginePort: number; proxied: boolean; byQueue: boolean; restore?: Promise<void>; measured?: Promise<void>; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
+const runningProcesses = new Map<string, { proc: ChildProcess; port: number; enginePort: number; proxied: boolean; byQueue: boolean; restore?: Promise<void>; measured?: Promise<void>; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpointFile?: string; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
 let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
@@ -2226,6 +2227,35 @@ function resolveCheckpointEnabled(globalEnabled: boolean, checkpointMode: Checkp
   return globalEnabled
 }
 
+// The file an engine that checkpoints by itself writes, under the same naming mode as slot checkpoints. Its own
+// extension keeps it apart from a llama.cpp checkpoint of a model with the same name.
+async function cardCheckpointArgs(card: EngineCard, o: { modelPath: string; templateName: string; checkpointMode?: CheckpointMode; args: Record<string, unknown> }): Promise<Record<string, unknown>> {
+  if (!card.checkpoints?.automatic || !o.modelPath) return {}
+  const cfg = (await loadSettings()).kvCacheCheckpoints || DEFAULT_KV_CACHE_CHECKPOINTS
+  if (!resolveCheckpointEnabled(!!cfg.enabled, o.checkpointMode)) return {}
+  return automaticCheckpointArgs(card, o.args, {
+    checkpointDir: await resolveCheckpointFolder(),
+    checkpointName: checkpointFileName(o.modelPath, cfg.mode, o.templateName).replace(/\.bin$/, '')
+  })
+}
+
+// What the app supplies on top of the Template: checkpoint places, and a vision tower kept in RAM.
+async function cardAutoArgs(card: EngineCard, o: { modelPath: string; templateName: string; checkpointMode?: CheckpointMode; args: Record<string, unknown> }, skipCheckpoint?: boolean): Promise<Record<string, unknown>> {
+  const out = skipCheckpoint ? {} : await cardCheckpointArgs(card, o)
+  // Radiance keeps the tower in VRAM unless told otherwise, and refuses the setting for a model without one.
+  if (card.memory?.estimator === 'radiance' && o.modelPath && isUnsetValue(o.args['--vision-tower-placement']) && o.args['--mm-max-patches'] !== 0) {
+    try {
+      if ((await readRadianceModel(o.modelPath)).tower > 0) out['--vision-tower-placement'] = 'ram'
+    } catch {
+      // An unreadable weight table leaves Radiance's own default.
+    }
+  }
+  return out
+}
+
+// Writing a large cache at exit outlasts the usual grace.
+const CHECKPOINT_STOP_GRACE_MS = 120_000
+
 // llama.cpp's slot endpoints, which a card replaces with its own.
 const LLAMA_CHECKPOINTS: Required<Pick<CardCheckpoints, 'save' | 'restore'>> = {
   save: { method: 'POST', path: '/slots/0?action=save', body: { filename: '{filename}' } },
@@ -2275,6 +2305,14 @@ async function saveSlotCheckpoint(opts: {
     console.error('[kv-checkpoints] save failed:', err)
     emitAppLog(opts.templateId, opts.templateName, `⚠ KV cache checkpoint save failed: ${err instanceof Error ? err.message : String(err)}`)
   }
+}
+
+// Lists a file the engine wrote itself, so the redundant-checkpoint cleanup covers it.
+async function recordEngineCheckpoint(filePath: string, of: { modelPath: string; templateId: string; templateName: string }): Promise<void> {
+  if (!existsSync(filePath) || join(await resolveCheckpointFolder(), basename(filePath)) !== join(filePath)) return
+  const mode = (await loadSettings()).kvCacheCheckpoints?.mode || 'model'
+  checkpointIndex[filePath] = { tokens: null, ...of, mode, savedAt: Date.now() }
+  saveCheckpointIndex()
 }
 
 // Look up this Template's checkpoint under the CURRENT mode; if that's
@@ -2897,7 +2935,7 @@ export async function cleanupAllProcesses(): Promise<void> {
   // processes actually die, so their data gets persisted to history instead
   // of just vanishing.
   stopAllTracking()
-  await Promise.all(entries.map(([_id, e]) => killProcessTree(e.proc, stopGrace(e.engine, 8000)).catch(() => {})))
+  await Promise.all(entries.map(([_id, e]) => killProcessTree(e.proc, e.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(e.engine, 8000)).catch(() => {})))
 }
 
 // Peek at the running-process count so the quit handler can decide whether to
@@ -3561,6 +3599,17 @@ export function registerIpcHandlers(): void {
   })
 
   // ----- KV Cache Checkpoint settings + redundant-checkpoint scan -----
+  ipcMain.handle('radiance-model', async (_e, modelPath: string) => {
+    try {
+      return { model: await readRadianceModel(modelPath), pinLimitMB: await pinLimitMB() }
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+  })
+  ipcMain.handle('card-auto-args', async (_e, engine: EngineId, o: { modelPath: string; templateName: string; checkpointMode?: CheckpointMode; args: Record<string, unknown> }) => {
+    const card = engineDef(engine).card
+    return card ? cardAutoArgs(card, o) : {}
+  })
   ipcMain.handle('get-kv-cache-checkpoints', async () => {
     const s = await loadSettings()
     return s.kvCacheCheckpoints || { ...DEFAULT_KV_CACHE_CHECKPOINTS }
@@ -4291,6 +4340,7 @@ export function registerIpcHandlers(): void {
       }
     }
     let cardEnvVars: Record<string, string> = {}
+    let checkpointFile: string | undefined
     if (card) {
       // The card says where the port, host and key go, so the argument list
       // is built here, once the resolved port and the overrides are known.
@@ -4316,14 +4366,21 @@ export function registerIpcHandlers(): void {
         context: launchCtx.ctx,
         overrideArgs: launchCtx.overrideArgs
       }
-      const built = buildCardArgv(card, input)
+      const checkpointMode = opts.checkpointMode ?? (input.args['__checkpointMode'] as CheckpointMode | undefined)
+      const autoArgs = await cardAutoArgs(card, { modelPath: input.modelPath, templateName: opts.name, checkpointMode, args: input.args }, opts.skipCheckpoint)
+      const built = buildCardArgv(card, { ...input, autoArgs })
       if ('error' in built) return { success: false, error: built.error }
       finalArgs = built.argv
       // An engine run with an SDK finds its libraries (the app's own SDK, else the system one).
       const launchSdk = card.engine.sdk ? cardSdk(card.engine.sdk, await resolveMainBackendFolder(), process.platform, card.engine.sdkMin) : null
       cardEnvVars = { ...(launchSdk?.runtimeEnv ?? {}), ...cardEnv(card, input) }
       // The engine needs to know where to keep checkpoints, when it has a flag for it.
-      if (!opts.skipCheckpoint && card.checkpoints && resolveCheckpointEnabled(!!cs.kvCacheCheckpoints?.enabled, opts.checkpointMode)) {
+      const saveArg = card.checkpoints?.automatic ? card.checkpoints.enable?.arg : undefined
+      if (saveArg) {
+        // The file the engine was started with, the app's or the Template's own.
+        const at = finalArgs.indexOf(saveArg)
+        if (at >= 0) checkpointFile = finalArgs[at + 1]
+      } else if (!opts.skipCheckpoint && card.checkpoints && resolveCheckpointEnabled(!!cs.kvCacheCheckpoints?.enabled, checkpointMode)) {
         kvCheckpointsEnabled = true
         const flag = card.checkpoints.enable
         if (flag && !finalArgs.includes(flag.arg)) finalArgs.push(flag.arg, (flag.value ?? '{checkpointDir}').replace('{checkpointDir}', await resolveCheckpointFolder()))
@@ -4593,6 +4650,7 @@ export function registerIpcHandlers(): void {
         modelPath: (!isLlama ? opts.modelPath : extractArgValue(finalArgs, '--model', '-m')) || undefined,
         templateName: opts.name,
         checkpointsActive: kvCheckpointsEnabled,
+        checkpointFile,
         checkpoints: card?.checkpoints,
         apiKey: serverApiKey,
         engine: isLlama ? undefined : engineId,
@@ -5071,7 +5129,8 @@ export function registerIpcHandlers(): void {
     // Kill the whole process tree (children included) and wait for the process
     // to actually exit. This fixes the Stop→Start race where the port was still
     // bound when the user clicked Start again right after Stop.
-    await killProcessTree(proc, stopGrace(entry.engine, 20000))
+    await killProcessTree(proc, entry.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(entry.engine, 20000))
+    if (entry.checkpointFile && entry.modelPath) await recordEngineCheckpoint(entry.checkpointFile, { modelPath: entry.modelPath, templateId: id, templateName: entry.templateName || id })
     // Now poll the port until the OS releases the listening socket. This is the
     // critical step: without it, a rapid restart reports "port already in use".
     await waitForPortFree(enginePort, 8000, 100)

@@ -8,7 +8,7 @@ import { engineDef, ENGINE_CHAT_UI_KEY, type EngineId } from '../../../shared/en
 import { buildCardArgv, cardLauncherFile, cardReservedFlags, commonArgsOf } from '../../../shared/engineCard'
 import { blockBoundArgs, blockInCommon, type CardBlock } from '../../../shared/cardLogic'
 import { SAMPLING_PRESET_MARKER } from '../../../shared/presetBaselines'
-import { applyPreset, cardParamMap, differsFromPreset, presetValue, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
+import { applyPreset, cardParamMap, isUnsetValue, differsFromPreset, presetValue, overrideArgsFor, paramView, renderBlock, resolveCard, setArgValue } from '../../../shared/cardRules'
 import { globalOverrideValues } from '../../../shared/cardGlobals'
 import { CUSTOM_ARGS_KEY, importSupportedArgs } from '../../../shared/customArgs'
 import { buildParamSections } from '../../../shared/paramSections'
@@ -25,6 +25,7 @@ import LayoutSections, { type LayoutSection } from './LayoutSections'
 import CardPresetBar, { PresetRoleToggle } from './CardPresetBar'
 import { Banner, ParamControl, ParamRow, ParamSearchBox } from './paramParts'
 import CustomArgsEditor from './CustomArgsEditor'
+import RadianceMemoryPanel from './RadianceMemoryPanel'
 import { BLOCK_COMPONENTS } from './CardBlocks'
 
 // Parameter editor for engines defined by a card. Rows, rules, blocks and
@@ -115,11 +116,30 @@ export default function CardParamsEditor({
   const meta = modelPath ? ggufMetadata[modelPath] : null
   const isMoe = !!meta?.isMoe || (meta?.expertCount || 0) > 0
 
+  // What a launch adds on top of the Template (see cardAutoArgs); shown, never saved into it.
+  const kvCheckpoints = useStore(s => s.kvCacheCheckpoints)
+  const [supplied, setSupplied] = useState<Record<string, unknown>>({})
+  const suppliedKeys = [
+    ...(engineCard?.checkpoints?.automatic ? [engineCard.checkpoints.enable?.arg ?? '', ...Object.keys(engineCard.checkpoints.also ?? {})] : []),
+    ...(engineCard?.memory?.estimator === 'radiance' ? ['--vision-tower-placement', '--mm-max-patches'] : [])
+  ]
+  const suppliedInputs = JSON.stringify(suppliedKeys.map(k => args[k]))
+  useEffect(() => {
+    if (suppliedKeys.length === 0 || !modelPath) { setSupplied({}); return }
+    let live = true
+    window.api?.cardAutoArgs?.(engine, { modelPath, templateName, checkpointMode: args['__checkpointMode'], args })
+      .then(v => { if (live) setSupplied(v ?? {}) }).catch(() => {})
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, modelPath, templateName, args['__checkpointMode'], suppliedInputs, kvCheckpoints])
+  // A value the Template has since set wins over one still in flight.
+  const autoArgs = useMemo(() => Object.fromEntries(Object.entries(supplied).filter(([k]) => isUnsetValue(args[k]) || args[k] === 0)), [supplied, args])
+
   // The same resolution a launch makes, so what is shown is what is sent.
   const overrideArgs = useMemo(() => (engineCard
     ? overrideArgsFor(engineCard, engineOverrides[engine], globalOverrideValues(modelDefaults, isMoe, cpuInfo), ctx)
     : {}), [engineCard, engineOverrides, engine, modelDefaults, isMoe, cpuInfo, ctx])
-  const resolved = useMemo(() => (engineCard ? resolveCard(engineCard, args, ctx, overrideArgs) : null), [engineCard, args, ctx, overrideArgs])
+  const resolved = useMemo(() => (engineCard ? resolveCard(engineCard, { ...args, ...autoArgs }, ctx, overrideArgs) : null), [engineCard, args, autoArgs, ctx, overrideArgs])
   const viewCtx = useMemo(() => ({ ...ctx, args: resolved?.args ?? args }), [ctx, resolved, args])
 
   // A new Template starts on the card's Quick preset, as a new llama.cpp Template does, once the model is read (its kind
@@ -181,7 +201,7 @@ export default function CardParamsEditor({
     if (!engineCard || !modelPath) return { tokens: [] }
     const built = buildCardArgv(engineCard, {
       modelPath, port: effectivePort, host: serverOverrides.host ? '0.0.0.0' : undefined,
-      apiKey: serverOverrides.apiKey || undefined, engineDir: build?.path ?? '', args, context: ctx, overrideArgs
+      apiKey: serverOverrides.apiKey || undefined, engineDir: build?.path ?? '', args, context: ctx, overrideArgs, autoArgs
     })
     if ('error' in built) return { tokens: [], error: built.error }
     const tokens: PreviewToken[] = []
@@ -195,7 +215,7 @@ export default function CardParamsEditor({
       tokens.push({ flag, value: hasValue ? next : undefined, overridden: !!title, title })
     }
     return { tokens }
-  }, [engineCard, args, modelPath, effectivePort, port, overrideOn, serverOverrides.host, serverOverrides.apiKey, build?.path, ctx, overrideArgs])
+  }, [engineCard, args, modelPath, effectivePort, port, overrideOn, serverOverrides.host, serverOverrides.apiKey, build?.path, ctx, overrideArgs, autoArgs])
 
   // Memory estimate: the llama estimator fed with the card's own parameters.
   const mem = engineCard?.memory
@@ -218,13 +238,15 @@ export default function CardParamsEditor({
     if (!resolved) return null
     const view = paramView(cmd, viewCtx)
     const lock = resolved.locked.get(cmd.arg)
-    const value = lock ? resolved.args[cmd.arg] : args[cmd.arg]
+    const filled = !lock && autoArgs[cmd.arg] !== undefined
+    const value = lock || filled ? resolved.args[cmd.arg] : args[cmd.arg]
+    const changed = !lock && !filled && isChanged(cmd, value)
     const inRowBlocks = (engineCard?.params?.blocks ?? []).filter(b => !BLOCK_COMPONENTS[b.kind] && (b.at && typeof b.at === 'object' && b.at.after === cmd.arg) || (b.at === 'end' && lastArgOf(b.section) === cmd.arg))
     const warns = resolved.warnings.filter(w => w.at === cmd.arg)
     return (
       <React.Fragment key={cmd.arg}>
-        <ParamRow label={view.label} description={view.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${cmd.arg}`} note={lock ? lock.reason : undefined} hybrid={cmd.widget === 'slider'}
-          changed={!lock && isChanged(cmd, value)} onReset={!lock && isChanged(cmd, value) ? () => resetRow(cmd) : undefined} resetDisabled={disabled} resetTitle="Reset to this preset's value">
+        <ParamRow label={view.label} description={view.description} arg={`${cmd.short ? `${cmd.short}, ` : ''}${cmd.arg}`} note={lock ? lock.reason : filled ? (cmd.arg === '--vision-tower-placement' ? 'Default for a model with a vision tower' : 'Filled in for KV cache checkpoints') : undefined} hybrid={cmd.widget === 'slider'}
+          changed={changed} onReset={changed ? () => resetRow(cmd) : undefined} resetDisabled={disabled} resetTitle="Reset to this preset's value">
           <ParamControl cmd={cmd} view={view} value={value} disabled={disabled || !!lock || resolved.disabled.has(cmd.arg)} onChange={v => update(cmd, cmd.arg, v)} />
         </ParamRow>
         {warns.map((w, i) => <Banner key={i} tone={w.tone}>{w.text}</Banner>)}
@@ -257,6 +279,9 @@ export default function CardParamsEditor({
     if (b.kind === 'divider' || b.kind === 'group') return <div className="text-sm" style={{ color: 'var(--text-muted)', fontWeight: 600, margin: '8px 0 4px' }}>{b.label}</div>
     if (b.kind === 'estimate') {
       if (!modelPath) return <Banner tone="muted">Pick a model to see the memory estimate.</Banner>
+      if (mem?.estimator === 'radiance' && resolved) {
+        return <RadianceMemoryPanel modelPath={modelPath} args={args} shown={resolved.args} isLocked={arg => !!resolved.locked.get(arg)} commit={next => commit(next)} disabled={disabled} />
+      }
       if (!isGguf) return <Banner tone="warning">The memory estimate reads GGUF models only.</Banner>
       if (!budget) return <Banner tone="muted">Memory figures of this machine are not available yet.</Banner>
       const total = budget.weightMB + budget.vramKV + budget.computeBufferMB + budget.overheadMB
@@ -315,7 +340,7 @@ export default function CardParamsEditor({
     />
   )
 
-  // The same per-Template switch llama.cpp Templates have, for engines whose card describes checkpoints.
+  // Fallback for cards that describe checkpoints without an override block.
   const checkpointMode = (args['__checkpointMode'] as string) || 'follow'
   const checkpointBlock = (
     <SegmentedToggle
@@ -324,6 +349,8 @@ export default function CardParamsEditor({
       onChange={v => update(null, '__checkpointMode', v === 'follow' ? null : v)}
     />
   )
+  // Declared overrides render in their normal section instead of a duplicate group.
+  const hasCheckpointOverride = (engineCard?.params?.blocks ?? []).some(b => b.kind === 'override' && b.key === '__checkpointMode')
 
   // Common view: the parameters the card marks common (with none marked there is no such view).
   const commonArgs = useMemo(() => (engineCard ? commonArgsOf(engineCard) : new Set<string>()), [engineCard])
@@ -356,7 +383,7 @@ export default function CardParamsEditor({
   const layoutSections: LayoutSection<CommandParam>[] = [
     { key: 'card-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }, ...(engineCard?.chatPath ? [{ id: 'chat-ui', title: 'Chat UI', node: chatUiRow }] : [])], hideTitle: true },
     ...visibleSections.map(sec => ({ key: sec.key, title: sec.title, icon: CATEGORY_ICONS[sec.icon] ?? CATEGORY_ICONS.Sliders, rows: sec.rows, blocks: blocksFor(sec.key).filter(b => !query || b.title.toLowerCase().includes(query)) })),
-    ...(engineCard?.checkpoints ? [{ key: 'card-checkpoints', title: 'KV Cache Checkpoints', icon: CATEGORY_ICONS.Database, rows: [] as CommandParam[], blocks: [{ id: 'checkpoints', title: 'KV Cache Checkpoints', node: checkpointBlock }] }] : []),
+    ...(engineCard?.checkpoints && !hasCheckpointOverride ? [{ key: 'card-checkpoints', title: 'KV Cache Checkpoints', icon: CATEGORY_ICONS.Database, rows: [] as CommandParam[], blocks: [{ id: 'checkpoints', title: 'KV Cache Checkpoints', node: checkpointBlock }] }] : []),
     { key: 'card-custom-args', title: 'Custom Arguments', icon: CATEGORY_ICONS.Wrench, hideTitle: true, rows: [], blocks: [{ id: 'custom-args', title: 'Custom Arguments', node: customArgsBlock }] }
   ]
 

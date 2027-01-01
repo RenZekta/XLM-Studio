@@ -279,13 +279,17 @@ export interface CardCheckpoints {
   enable?: { arg: string; value?: string }
   save?: CardHttpSpec
   restore?: CardHttpSpec
+  // The engine saves and restores by itself; the app only names the place.
+  automatic?: boolean
+  // Settings saving depends on, given where the Template has none (or 0).
+  also?: Record<string, number | string>
 }
 
 export const MEMORY_FIELDS = ['contextLength', 'cacheTypeK', 'cacheTypeV', 'parallel', 'gpuLayers'] as const
 export type MemoryField = typeof MEMORY_FIELDS[number]
 
 export interface CardMemory {
-  estimator: 'llama'
+  estimator: 'llama' | 'radiance'
   map: Partial<Record<MemoryField, string>>
 }
 
@@ -836,14 +840,21 @@ function checkHttp(raw: unknown, where: string, input: LogicInput): CardHttpSpec
 function checkCheckpoints(raw: unknown, input: LogicInput): CardCheckpoints | undefined {
   if (raw === undefined) return undefined
   if (!isObj(raw)) { input.errors.push('checkpoints: must be an object'); return undefined }
-  for (const k of Object.keys(raw)) if (!['enable', 'save', 'restore'].includes(k)) input.warnings.push(`checkpoints: unknown key "${k}" is ignored`)
+  for (const k of Object.keys(raw)) if (!['enable', 'save', 'restore', 'automatic', 'also'].includes(k)) input.warnings.push(`checkpoints: unknown key "${k}" is ignored`)
   const out: CardCheckpoints = {}
   if (raw.enable !== undefined) {
     if (!isObj(raw.enable) || !isStr(raw.enable.arg) || !raw.enable.arg.startsWith('-')) input.errors.push('checkpoints.enable.arg: required, a flag')
     else out.enable = { arg: raw.enable.arg, ...(typeof raw.enable.value === 'string' ? { value: raw.enable.value } : {}) }
   }
   for (const k of ['save', 'restore'] as const) if (raw[k] !== undefined) out[k] = checkHttp(raw[k], `checkpoints.${k}`, input)
-  if (!out.save && !out.restore) input.errors.push('checkpoints: needs "save" and/or "restore"')
+  if (raw.automatic === true) {
+    out.automatic = true
+    if (!out.enable) input.errors.push('checkpoints.enable: required with "automatic"')
+  } else if (!out.save && !out.restore) input.errors.push('checkpoints: needs "save" and/or "restore", or "automatic"')
+  if (raw.also !== undefined) {
+    if (!isObj(raw.also) || Object.entries(raw.also).some(([k, v]) => !input.params.has(k) || (typeof v !== 'number' && typeof v !== 'string'))) input.errors.push('checkpoints.also: must map parameters of this card to values')
+    else out.also = raw.also as Record<string, number | string>
+  }
   for (const spec of [out.save, out.restore]) {
     if (!spec) continue
     const text = JSON.stringify([spec.path, spec.body ?? {}])
@@ -854,7 +865,9 @@ function checkCheckpoints(raw: unknown, input: LogicInput): CardCheckpoints | un
 
 function checkMemory(raw: unknown, input: LogicInput): CardMemory | undefined {
   if (raw === undefined) return undefined
-  if (!isObj(raw) || raw.estimator !== 'llama') { input.errors.push('memory.estimator: only "llama" is supported'); return undefined }
+  if (!isObj(raw) || (raw.estimator !== 'llama' && raw.estimator !== 'radiance')) { input.errors.push('memory.estimator: must be "llama" or "radiance"'); return undefined }
+  // The radiance estimator reads Radiance's own flags, so there is nothing to map.
+  if (raw.estimator === 'radiance') return { estimator: 'radiance', map: {} }
   for (const k of Object.keys(raw)) if (!['estimator', 'map'].includes(k)) input.warnings.push(`memory: unknown key "${k}" is ignored`)
   const map: CardMemory['map'] = {}
   if (!isObj(raw.map)) input.errors.push('memory.map: must map estimator inputs to parameters')
