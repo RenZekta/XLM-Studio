@@ -471,7 +471,7 @@ export interface StrataLaunchInput {
 }
 
 // Flags the builder writes itself.
-export const STRATA_OWN_FLAGS = new Set(['--family', '--model', '--host', '--api-key', '--port', '--gguf-dir', '--data-dir', '--yes', '--no-browser'])
+export const STRATA_OWN_FLAGS = new Set(['--family', '--model', '--host', '--api-key', '--port', '--gguf-dir', '--data-dir', '--yes', '--no-browser', '--slot-save-path'])
 
 // setup.py flags a Template never sends: actions that stop short of serving, --browser (undoes the
 // --no-browser every launch sends), the data folder rewriters (XLM owns that setting) and --output

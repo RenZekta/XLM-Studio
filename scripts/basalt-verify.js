@@ -56,6 +56,16 @@ for (const id of ['basalt', 'caldera']) {
   const def = C.cardToEngineDef(card)
   check(`${id}: the engine definition is model-specific with its extensions`, def.kind === 'model-specific' && def.modelExtensions.join() === '.basalt')
   E.registerCardEngines([def])
+  check(`${id}: automatic disk checkpoints use a per-model directory and budget`, (() => {
+    const args = R.automaticCheckpointArgs(card, {}, { checkpointDir: '/checkpoints', checkpointName: 'model-template' })
+    return card.checkpoints.enable.directory === true && args['--conversation-cache-dir'] === '/checkpoints/model-template.conversations' && args['--conversation-cache-disk-mib'] === 4096
+  })())
+  check(`${id}: directory checkpoints require automatic mode`, (() => {
+    const raw = JSON.parse(fs.readFileSync(cardPath(id), 'utf8'))
+    const result = C.validateEngineCard({ ...raw, checkpoints: { ...card.checkpoints, automatic: false } })
+    return result.errors.some(e => e.includes('requires "automatic"'))
+  })())
+  check(`${id}: checkpoint saving uses the shared override block`, card.params.blocks.some(b => b.kind === 'override' && b.key === '__checkpointMode'))
   check(`${id}: it accepts a .basalt file, also a part 1, and no GGUF`,
     E.engineAcceptsModel(id, null, '/m/Qwen4-35B-A3B.basalt') && E.engineAcceptsModel(id, null, 'C:\\m\\Pack-01.BASALT') && !E.engineAcceptsModel(id, null, '/m/a.gguf') && !E.engineAcceptsModel(id, null))
   check(`${id}: a generic engine still takes any model`, E.engineAcceptsModel('llama.cpp', null, '/m/a.gguf') && E.engineAcceptsModel('llama.cpp', null, '/m/a.basalt'))
@@ -114,7 +124,7 @@ for (const id of ['basalt', 'caldera']) {
   check(`${id}: every label is Title Case like the other cards`, all.filter(c => !c.internal).every(c => c.label.split(' ').every(w => !/^[a-z]/.test(w) || small(w))), all.filter(c => !c.internal && !c.label.split(' ').every(w => !/^[a-z]/.test(w) || small(w))).map(c => c.label).join('; '))
   check(`${id}: a path is a text box with a path placeholder`, ['--expert-profile', '--draft-vocab', '--conversation-cache-dir', '--trace-dir', '--draft-log'].every(x => !map.has(x) || /^\/path\/to\//.test(map.get(x).placeholder || '')))
   check(`${id}: the sampling rows have sliders`, ['--temperature', '--top-k', '--top-p', '--min-p'].every(x => map.get(x).widget === 'slider'))
-  check(`${id}: the context size, the drafter, sampling and reasoning are drawn by blocks`, ['--max-context', '--temperature', '--top-p', '--reasoning-budget-tokens'].every(x => bound.has(x)) && card.params.blocks.map(b => b.kind).join() === 'context,speculation,sampling,reasoning')
+  check(`${id}: the context size, the drafter, sampling, reasoning and checkpoint are drawn by blocks`, ['--max-context', '--temperature', '--top-p', '--reasoning-budget-tokens'].every(x => bound.has(x)) && card.params.blocks.map(b => b.kind).join() === 'override,context,speculation,sampling,reasoning')
   check(`${id}: every flag the app sets itself is left out of the list`, ['--model', '--port', '--host', '--api-key', '--alias', '--health-loading', '--config'].every(x => !map.has(x)))
   check(`${id}: the context slider ends at the model's context`, /model\.contextLength/.test(map.get('--max-context').exprs.max))
   check(`${id}: the Parallel Inference override goes to --max-running`, card.overrides.global.parallel === '--max-running' && map.has('--max-running'))

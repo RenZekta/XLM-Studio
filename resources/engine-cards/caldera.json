@@ -1224,6 +1224,36 @@
     ],
     "blocks": [
       {
+        "id": "checkpoint",
+        "kind": "override",
+        "section": "Prompt Cache",
+        "control": "choice",
+        "key": "__checkpointMode",
+        "choices": [
+          {
+            "value": "follow",
+            "label": "Follow global"
+          },
+          {
+            "value": "disabled",
+            "label": "Disabled"
+          },
+          {
+            "value": "enabled",
+            "label": "Enabled"
+          }
+        ],
+        "label": "Automatic Checkpoint Saving",
+        "note": "Per-preset override control - --conversation-cache-dir",
+        "row": "Automatic Checkpoint Saving",
+        "texts": {
+          "disabled": "This preset never saves or restores a conversation checkpoint, even while KV Cache Checkpoints is on globally.",
+          "enabled": "This preset always saves or restores a conversation checkpoint, even while KV Cache Checkpoints is off globally."
+        },
+        "title": "Automatic Checkpoint Saving",
+        "keywords": "automatic checkpoint saving --conversation-cache-dir checkpoint save"
+      },
+      {
         "id": "ctx-size",
         "kind": "context",
         "section": "Context Window",
@@ -1571,6 +1601,17 @@
   "overrides": {
     "global": {
       "parallel": "--max-running"
+    }
+  },
+  "checkpoints": {
+    "automatic": true,
+    "enable": {
+      "arg": "--conversation-cache-dir",
+      "value": "{checkpointDir}/{checkpointName}.conversations",
+      "directory": true
+    },
+    "also": {
+      "--conversation-cache-disk-mib": 4096
     }
   }
 }

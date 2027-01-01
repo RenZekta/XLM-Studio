@@ -617,7 +617,7 @@ engine; leave a key out when the engine has no such setting.
 ## Checkpoints
 
 Saves the prompt cache when the engine stops and restores it when it starts,
-like llama.cpp. The engine must expose HTTP calls for it.
+like llama.cpp. The engine can expose HTTP calls or handle persistence itself.
 
 ```json
 "checkpoints": {
@@ -631,6 +631,13 @@ like llama.cpp. The engine must expose HTTP calls for it.
 when it needs none). `{checkpointDir}` and `{filename}` are the only
 placeholders. `save` and `restore` are optional individually (one is enough).
 The global setting and the per-Template switch work as for llama.cpp.
+
+With `automatic: true`, the engine saves and restores by itself and XLM only
+supplies the location and any companion settings in `also`. Set
+`enable.directory: true` for a directory-valued automatic cache such as
+Basalt's or Caldera's conversation disk tier. XLM gives these caches a longer
+stop grace but does not add them to the file index or rename/delete them during
+checkpoint cleanup; the engine manages those files itself.
 
 ## Memory estimate
 

@@ -867,7 +867,7 @@ async function mainFirstBackendRoots(): Promise<{ dir: string; external: boolean
 }
 
 // `port` is the Template's; `enginePort` is where the engine listens, another one behind the reverse proxy.
-const runningProcesses = new Map<string, { proc: ChildProcess; port: number; enginePort: number; proxied: boolean; byQueue: boolean; restore?: Promise<void>; measured?: Promise<void>; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpointFile?: string; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
+const runningProcesses = new Map<string, { proc: ChildProcess; port: number; enginePort: number; proxied: boolean; byQueue: boolean; restore?: Promise<void>; measured?: Promise<void>; modelPath?: string; templateName?: string; checkpointsActive?: boolean; checkpointFile?: string; checkpointDirectory?: string; checkpoints?: CardCheckpoints; apiKey?: string; engine?: EngineId; cloneDir?: string; dir?: string; contextSize?: number; vision?: boolean }>
 let sharedChatWindow: BrowserWindow | null = null
 
 // Per-model flags so we only emit each "important" app-log event once per run.
@@ -2255,6 +2255,7 @@ async function cardAutoArgs(card: EngineCard, o: { modelPath: string; templateNa
 
 // Writing a large cache at exit outlasts the usual grace.
 const CHECKPOINT_STOP_GRACE_MS = 120_000
+const CHECKPOINT_DIRECTORY_STOP_GRACE_MS = 300_000
 
 // llama.cpp's slot endpoints, which a card replaces with its own.
 const LLAMA_CHECKPOINTS: Required<Pick<CardCheckpoints, 'save' | 'restore'>> = {
@@ -2402,10 +2403,10 @@ function probeHealth(port: number): Promise<boolean> {
 // so a server that never becomes ready (crashes, hangs on load) isn't polled
 // forever.
 function restoreCheckpointWhenReady(opts: {
-  templateId: string; port: number; modelPath: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints
+  templateId: string; port: number; modelPath: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints; timeoutMs?: number
 }): Promise<void> {
   const startedAt = Date.now()
-  const timeoutMs = 10 * 60 * 1000
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000
   const proc = runningProcesses.get(opts.templateId)?.proc
   const stillCurrent = () => !!proc && runningProcesses.get(opts.templateId)?.proc === proc
   return (async () => {
@@ -2935,7 +2936,7 @@ export async function cleanupAllProcesses(): Promise<void> {
   // processes actually die, so their data gets persisted to history instead
   // of just vanishing.
   stopAllTracking()
-  await Promise.all(entries.map(([_id, e]) => killProcessTree(e.proc, e.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(e.engine, 8000)).catch(() => {})))
+  await Promise.all(entries.map(([_id, e]) => killProcessTree(e.proc, e.checkpointDirectory ? { graceMs: CHECKPOINT_DIRECTORY_STOP_GRACE_MS } : e.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(e.engine, 8000)).catch(() => {})))
 }
 
 // Peek at the running-process count so the quit handler can decide whether to
@@ -4233,6 +4234,8 @@ export function registerIpcHandlers(): void {
     const isStrata = engineId === 'strata'
     const isLlama = engineId === 'llama.cpp'
     const card = isBuiltinEngine(engineId) ? null : engineCardOf(engineId)
+    const checkpointCard = isStrata ? nativeCardOf('strata') : card
+    const builtinCheckpointMode = opts.checkpointMode ?? (opts.cardArgs?.['__checkpointMode'] as CheckpointMode | undefined)
     const chatTemplate: ChatTemplateContext | undefined = opts.cardArgs ? {
       id: opts.id,
       name: opts.name,
@@ -4332,15 +4335,17 @@ export function registerIpcHandlers(): void {
     // on the command line for THIS run, so it (not a fresh re-read of
     // settings later) is what Stop and the restore-on-ready poll must use.
     let kvCheckpointsEnabled = false
-    if (!opts.skipCheckpoint && isLlama) {
+    if (!opts.skipCheckpoint && (isLlama || isStrata)) {
       const kvSettings = await loadSettings()
-      kvCheckpointsEnabled = resolveCheckpointEnabled(!!kvSettings.kvCacheCheckpoints?.enabled, opts.checkpointMode)
-      if (kvCheckpointsEnabled && !finalArgs.includes('--slot-save-path')) {
-        finalArgs.push('--slot-save-path', await resolveCheckpointFolder())
+      kvCheckpointsEnabled = resolveCheckpointEnabled(!!kvSettings.kvCacheCheckpoints?.enabled, builtinCheckpointMode)
+      const saveArg = isStrata ? checkpointCard?.checkpoints?.enable?.arg : '--slot-save-path'
+      if (kvCheckpointsEnabled && saveArg && !finalArgs.includes(saveArg)) {
+        finalArgs.push(saveArg, await resolveCheckpointFolder())
       }
     }
     let cardEnvVars: Record<string, string> = {}
     let checkpointFile: string | undefined
+    let checkpointDirectory: string | undefined
     if (card) {
       // The card says where the port, host and key go, so the argument list
       // is built here, once the resolved port and the overrides are known.
@@ -4377,9 +4382,11 @@ export function registerIpcHandlers(): void {
       // The engine needs to know where to keep checkpoints, when it has a flag for it.
       const saveArg = card.checkpoints?.automatic ? card.checkpoints.enable?.arg : undefined
       if (saveArg) {
-        // The file the engine was started with, the app's or the Template's own.
+        // The file or directory the engine was started with, the app's or the Template's own.
         const at = finalArgs.indexOf(saveArg)
-        if (at >= 0) checkpointFile = finalArgs[at + 1]
+        const value = at >= 0 ? finalArgs[at + 1] : undefined
+        if (card.checkpoints?.enable?.directory) checkpointDirectory = value
+        else checkpointFile = value
       } else if (!opts.skipCheckpoint && card.checkpoints && resolveCheckpointEnabled(!!cs.kvCacheCheckpoints?.enabled, checkpointMode)) {
         kvCheckpointsEnabled = true
         const flag = card.checkpoints.enable
@@ -4651,7 +4658,8 @@ export function registerIpcHandlers(): void {
         templateName: opts.name,
         checkpointsActive: kvCheckpointsEnabled,
         checkpointFile,
-        checkpoints: card?.checkpoints,
+        checkpointDirectory,
+        checkpoints: checkpointCard?.checkpoints,
         apiKey: serverApiKey,
         engine: isLlama ? undefined : engineId,
         cloneDir: isStrata ? opts.backendPath : undefined,
@@ -4696,15 +4704,15 @@ export function registerIpcHandlers(): void {
       // background -- it waits on the server's /health itself, so it never
       // delays this function's own return.
       if (!opts.skipCheckpoint && kvCheckpointsEnabled) {
-        const modelPathForCheckpoint = card ? opts.modelPath ?? null : extractArgValue(finalArgs, '--model', '-m')
-        const ctxRaw = card ? null : extractArgValue(finalArgs, '--ctx-size', '-c')
-        const ctxSize = ctxRaw !== null ? (parseInt(ctxRaw, 10) || 0) : 0
+        const modelPathForCheckpoint = isLlama ? extractArgValue(finalArgs, '--model', '-m') : opts.modelPath ?? null
+        const ctxSize = runningProcesses.get(opts.id)?.contextSize ?? 0
         if (modelPathForCheckpoint) {
           runningProcesses.get(opts.id)!.restore = restoreCheckpointWhenReady({
             templateId: opts.id, port: enginePort, modelPath: modelPathForCheckpoint,
             templateName: opts.name, ctxSize, enabled: kvCheckpointsEnabled,
             apiKey: extractArgValue(finalArgs, '--api-key') || undefined,
-            spec: card?.checkpoints
+            spec: checkpointCard?.checkpoints,
+            timeoutMs: isStrata ? 60 * 60 * 1000 : undefined
           })
         }
       }
@@ -5129,7 +5137,7 @@ export function registerIpcHandlers(): void {
     // Kill the whole process tree (children included) and wait for the process
     // to actually exit. This fixes the Stop→Start race where the port was still
     // bound when the user clicked Start again right after Stop.
-    await killProcessTree(proc, entry.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(entry.engine, 20000))
+    await killProcessTree(proc, entry.checkpointDirectory ? { graceMs: CHECKPOINT_DIRECTORY_STOP_GRACE_MS } : entry.checkpointFile ? { graceMs: CHECKPOINT_STOP_GRACE_MS } : stopGrace(entry.engine, 20000))
     if (entry.checkpointFile && entry.modelPath) await recordEngineCheckpoint(entry.checkpointFile, { modelPath: entry.modelPath, templateId: id, templateName: entry.templateName || id })
     // Now poll the port until the OS releases the listening socket. This is the
     // critical step: without it, a rapid restart reports "port already in use".

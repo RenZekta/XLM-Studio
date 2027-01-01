@@ -90,7 +90,7 @@ export const ENGINES: Record<EngineId, EngineDef> = {
       gpuLayers: false,
       backendSelection: 'flag',
       paramViewModes: false,
-      slotCheckpoints: false,
+      slotCheckpoints: true,
       autoFit: false,
       samplingFlags: false,
       vramEstimator: 'strata'

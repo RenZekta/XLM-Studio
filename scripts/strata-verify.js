@@ -39,6 +39,7 @@ const S = bundle('src/shared/strata.ts', 'strata')
 const G = bundle('src/main/ggufTensors.ts', 'gguf')
 const L = bundle('src/main/lineAssembler.ts', 'lines')
 const E = bundle('src/shared/engines.ts', 'engines')
+const EC = bundle('src/shared/engineCard.ts', 'engine-card')
 const C = bundle('src/main/strataCatalog.ts', 'catalog')
 const DM = bundle('src/main/strataDrafting.ts', 'drafting')
 const CL = bundle('src/main/strataCleanup.ts', 'cleanup')
@@ -48,6 +49,13 @@ const SM = bundle('src/shared/strataMemory.ts', 'strataMemory')
 check('engineOf defaults legacy records to llama.cpp and keeps unknown ids', E.engineOf({}) === 'llama.cpp' && E.engineOf(undefined) === 'llama.cpp' && E.engineOf('bogus') === 'bogus')
 check('engineOf resolves strata', E.engineOf({ engine: 'strata' }) === 'strata')
 check('strata is the only model-specific engine', E.modelSpecificEngines().map(e => e.id).join() === 'strata')
+const nativeStrataCard = EC.validateEngineCard(JSON.parse(fs.readFileSync(path.join(root, 'resources/engine-cards/strata.json'), 'utf8')), { native: true }).card
+check('Strata declares slot checkpoint save and restore', nativeStrataCard?.checkpoints?.enable?.arg === '--slot-save-path' && nativeStrataCard.checkpoints.save.path === '/slots/0?action=save' && nativeStrataCard.checkpoints.restore.path === '/slots/0?action=restore')
+check('Strata owns the checkpoint path flag', S.STRATA_OWN_FLAGS.has('--slot-save-path') && S.STRATA_CUSTOM_RESERVED.has('--slot-save-path'))
+check('Strata filters a custom checkpoint path from launch arguments', (() => {
+  const built = S.buildStrataArgv({ ggufDir: '/models/qwen', family: 'qwen4', model: 'iq3_s', port: 8080, args: { '--slot-save-path': '/tmp/other' } })
+  return !('error' in built) && !built.argv.includes('--slot-save-path')
+})())
 
 // -- renderer-side engine/backend resolution ---------------------------------
 const R = bundle('src/renderer/src/utils/engineBackends.ts', 'resolver')

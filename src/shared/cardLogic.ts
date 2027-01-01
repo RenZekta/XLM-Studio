@@ -275,8 +275,8 @@ export interface CardHttpSpec {
 }
 
 export interface CardCheckpoints {
-  // The flag that gives the engine a folder to keep checkpoints in.
-  enable?: { arg: string; value?: string }
+  // The flag that gives the engine a checkpoint file or directory.
+  enable?: { arg: string; value?: string; directory?: boolean }
   save?: CardHttpSpec
   restore?: CardHttpSpec
   // The engine saves and restores by itself; the app only names the place.
@@ -844,7 +844,11 @@ function checkCheckpoints(raw: unknown, input: LogicInput): CardCheckpoints | un
   const out: CardCheckpoints = {}
   if (raw.enable !== undefined) {
     if (!isObj(raw.enable) || !isStr(raw.enable.arg) || !raw.enable.arg.startsWith('-')) input.errors.push('checkpoints.enable.arg: required, a flag')
-    else out.enable = { arg: raw.enable.arg, ...(typeof raw.enable.value === 'string' ? { value: raw.enable.value } : {}) }
+    else {
+      if (raw.enable.directory !== undefined && typeof raw.enable.directory !== 'boolean') input.errors.push('checkpoints.enable.directory: must be a boolean')
+      if (raw.enable.directory === true && raw.automatic !== true) input.errors.push('checkpoints.enable.directory: requires "automatic"')
+      out.enable = { arg: raw.enable.arg, ...(typeof raw.enable.value === 'string' ? { value: raw.enable.value } : {}), ...(raw.enable.directory === true ? { directory: true } : {}) }
+    }
   }
   for (const k of ['save', 'restore'] as const) if (raw[k] !== undefined) out[k] = checkHttp(raw[k], `checkpoints.${k}`, input)
   if (raw.automatic === true) {

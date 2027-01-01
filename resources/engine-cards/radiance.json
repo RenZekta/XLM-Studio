@@ -409,7 +409,8 @@
             "placeholder": "auto",
             "emit": {
               "expr": "arg('--host-headroom-mib') > 0 ? arg('--host-headroom-mib') : null"
-            }
+            },
+            "common": true
           },
           {
             "arg": "--weights-disk-tier",

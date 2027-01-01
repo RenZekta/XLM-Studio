@@ -173,7 +173,8 @@ export default function ModelCard({ card, selected, cut }: Props) {
         port: card.template.serverPort || 8080,
         ignoreBaseUrlOverride: card.template.args?.['__ignoreBaseUrlOverride'] === true,
         engine: cardEngine,
-        modelPath
+        modelPath,
+        checkpointMode: (card.template.args?.['__checkpointMode'] as CheckpointMode) || 'follow'
       })
       if (engineRes.success) setCardStatus(card.template.id, 'running', engineRes.pid, engineRes.port)
       else { alert(`Failed to run: ${engineRes.error}`); setCardStatus(card.template.id, 'error') }

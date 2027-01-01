@@ -862,5 +862,25 @@
         }
       }
     ]
+  },
+  "checkpoints": {
+    "enable": {
+      "arg": "--slot-save-path",
+      "value": "{checkpointDir}"
+    },
+    "save": {
+      "method": "POST",
+      "path": "/slots/0?action=save",
+      "body": {
+        "filename": "{filename}"
+      }
+    },
+    "restore": {
+      "method": "POST",
+      "path": "/slots/0?action=restore",
+      "body": {
+        "filename": "{filename}"
+      }
+    }
   }
 }

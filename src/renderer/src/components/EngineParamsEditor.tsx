@@ -188,6 +188,16 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
       onApiKeyChange={v => update('--api-key', v)}
     />
   )
+  const checkpointMode = (args['__checkpointMode'] as string) || 'follow'
+  const checkpointBlock = (
+    <SegmentedToggle
+      label="Automatic checkpoint saving:"
+      disabled={disabled}
+      value={checkpointMode}
+      options={[{ value: 'follow', label: 'Follow global' }, { value: 'disabled', label: 'Disabled' }, { value: 'enabled', label: 'Enabled' }]}
+      onChange={v => update('__checkpointMode', v === 'follow' ? null : v)}
+    />
+  )
   const chatPath = nativeCardOf(engine)?.chatPath
   const chatUiRow = chatPath ? (
     <ChatUiRow
@@ -196,7 +206,7 @@ export default function EngineParamsEditor(props: StrataEditorProps) {
     />
   ) : null
   const layoutSections: LayoutSection<CommandParam>[] = [
-    { key: 'strata-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }, ...(chatPath ? [{ id: 'chat-ui', title: 'Chat UI', node: chatUiRow }] : [])], hideTitle: true },
+    { key: 'strata-server', title: 'Server', rows: [], blocks: [{ id: 'server', title: 'Server', node: serverBlock }, { id: 'checkpoint', title: 'Automatic Checkpoint Saving', node: checkpointBlock }, ...(chatPath ? [{ id: 'chat-ui', title: 'Chat UI', node: chatUiRow }] : [])], hideTitle: true },
     ...visibleSections.map(sec => ({
       key: sec.key,
       title: sec.title,

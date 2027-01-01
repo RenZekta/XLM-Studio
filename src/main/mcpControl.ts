@@ -1811,14 +1811,15 @@ export async function toolSwitchTemplate(args: { steps: { action: 'start' | 'sto
       engine: engineOf(step.template), modelPath: step.template.modelPath,
           id: step.template.id, name: step.template.name, backendPath: backend.path, exe: backend.exe,
           args: launchArgs, openBrowser: false, port: step.template.serverPort || 8080,
-          ignoreBaseUrlOverride: (step.template.args || {})['__ignoreBaseUrlOverride'] === true
+          ignoreBaseUrlOverride: (step.template.args || {})['__ignoreBaseUrlOverride'] === true,
+          checkpointMode: (step.template.args || {})['__checkpointMode'] as CheckpointMode | undefined
         })
         if (res.success && res.port) {
           // Same reasoning as template-action: block this step (and therefore
           // the whole tool call) until the model is actually ready, so a
           // caller chaining "start" then immediately sending a prompt doesn't
           // race llama-server's own load time.
-          const readiness = await waitForServerReady(res.port, step.template.id)
+          const readiness = await waitForServerReady(res.port, step.template.id, engineOf(step.template) === 'strata' ? 60 * 60 * 1000 : undefined)
           results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error, ready: readiness.ready, loadWaitMs: readiness.waitedMs })
         } else {
           results.push({ template: step.template.name, action: 'start', success: res.success, port: res.port, error: res.error })

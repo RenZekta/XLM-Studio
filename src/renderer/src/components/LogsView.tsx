@@ -206,7 +206,7 @@ export default function LogsView() {
           onClick={jumpToBottom}
           title="Jump to the latest line"
           aria-label="Jump to the latest line"
-          style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', zIndex: 1, background: 'var(--surface)', boxShadow: '0 2px 8px rgba(0,0,0,.25)' }}
+          style={{ position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)', zIndex: 1, background: 'var(--surface)', boxShadow: '0 2px 8px rgba(0,0,0,.25)' }}
         >
           <ArrowDown size={15} />
         </button>
