@@ -66,6 +66,21 @@ export function withDrafting(text: string, mode: DraftingMode): { text: string; 
   return { text: JSON.stringify(cfg, null, 1), changed: true, previous }
 }
 
+// The server reads this top-level key; setup.py does not accept the flag.
+export function withSlotSavePath(text: string, dir: string | null): { text: string; changed: boolean } | null {
+  let cfg: Record<string, unknown>
+  try { cfg = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { return null }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null
+  if (dir === null) {
+    if (!('slot_save_path' in cfg)) return { text, changed: false }
+    delete cfg.slot_save_path
+  } else {
+    if (cfg.slot_save_path === dir) return { text, changed: false }
+    cfg.slot_save_path = dir
+  }
+  return { text: JSON.stringify(cfg, null, 1), changed: true }
+}
+
 export function venvPython(cloneDir: string): string {
   return process.platform === 'win32' ? join(cloneDir, '.venv', 'Scripts', 'python.exe') : join(cloneDir, '.venv', 'bin', 'python')
 }

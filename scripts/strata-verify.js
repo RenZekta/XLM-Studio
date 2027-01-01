@@ -418,6 +418,13 @@ if (process.platform === 'win32' || process.platform === 'linux') {
   check('Strata gets the managed ROCm toolchain for its GPU family', env.ROCM_PATH === sdkRoot && env.HIP_PATH === sdkRoot && env.FOO === 'bar' && pathValue.split(path.delimiter).includes(path.join(sdkRoot, 'bin')))
   const other = SE.strataManagedRocmEnv(rootDir, 'gfx110X', {})
   check('Strata does not use a ROCm SDK for another GPU family', !other.ROCM_PATH && !other.HIP_PATH)
+  const enabled = DM.withSlotSavePath('{"args":["--port","1"],"slot_save_path":"/old"}', '/new')
+  const disabled = enabled ? DM.withSlotSavePath(enabled.text, null) : null
+  check('Strata run config sets and clears slot_save_path', !!enabled?.changed && JSON.parse(enabled.text).slot_save_path === '/new' && !!disabled?.changed && !('slot_save_path' in JSON.parse(disabled.text)))
+  check('Strata run config rejects invalid JSON for checkpoint updates', DM.withSlotSavePath('{', '/new') === null)
+  const stripped = SE.withoutStrataServerArg(['--yes', '--slot-save-path', '/tmp/checkpoints', '--port', '1234'], '--slot-save-path')
+  const strippedEquals = SE.withoutStrataServerArg(['--yes', '--slot-save-path=/tmp/checkpoints', '--port', '1234'], '--slot-save-path')
+  check('setup argv drops the server-only checkpoint flag and its value', stripped.join(' ') === '--yes --port 1234' && strippedEquals.join(' ') === '--yes --port 1234')
 }
 
 // -- clone layouts: 0.2.16 moved the sources into terminal/ -------------------
@@ -817,10 +824,10 @@ print(json.dumps(out))`)
     check('Inkling GGUF experts are sized like bodies_gb_for on every backend', unknown === null && worst < 0.015, `worst ${worst.toFixed(4)} GB${unknown ? ' unknown type ' + unknown : ''}`)
   }
   const schema = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'engine-cards', 'strata.json'), 'utf8')).params
-  // Every add_argument of setup.py, hidden flags included.
-  const setupArgs = JSON.parse(execFileSync('python3', ['-c', `
+  // Every add_argument of setup.py and serve/server.py, hidden flags included.
+  const readArgs = file => JSON.parse(execFileSync('python3', ['-c', `
 import ast, json
-tree = ast.parse(open(${JSON.stringify(path.join(strataDir, 'setup.py'))}, encoding="utf-8").read())
+tree = ast.parse(open(${JSON.stringify(file)}, encoding="utf-8").read())
 out = []
 def lit(n):
     try: return ast.literal_eval(n)
@@ -833,20 +840,24 @@ for n in ast.walk(tree):
                     "type": ast.unparse(t) if t is not None else None, "choices": lit(kw["choices"]) if "choices" in kw else None})
 print(json.dumps(out))
 `]).toString())
+  const setupArgs = readArgs(path.join(strataDir, 'setup.py'))
+  const serverArgs = readArgs(path.join(strataDir, 'serve', 'server.py'))
   const bySetup = Object.fromEntries(setupArgs.map(a => [a.flag, a]))
+  const byServer = Object.fromEntries(serverArgs.map(a => [a.flag, a]))
+  const byLaunch = { ...bySetup, ...byServer }
   const params = schema.categories.flatMap(c => c.commands)
   const grouped = new Set([...params.map(p => p.arg), ...S.STRATA_OWN_FLAGS, ...S.STRATA_ACTION_FLAGS])
   // Defined but never read anywhere in setup.py, and hidden from --help.
   grouped.add('--skip-build')
   const ungrouped = Object.keys(bySetup).filter(f => !grouped.has(f))
   check('every setup.py flag is a Template parameter, one XLM sets itself, or a leave-out action', ungrouped.length === 0, ungrouped.join(' '))
-  const gone = [...params.filter(p => !p.internal).map(p => p.arg), ...S.STRATA_OWN_FLAGS, ...S.STRATA_ACTION_FLAGS].filter(f => !bySetup[f])
-  check('every flag XLM names exists in setup.py', gone.length === 0, gone.join(' '))
+  const gone = [...params.filter(p => !p.internal).map(p => p.arg), ...S.STRATA_OWN_FLAGS, ...S.STRATA_ACTION_FLAGS].filter(f => !byLaunch[f])
+  check('every flag XLM names exists in setup.py or serve/server.py', gone.length === 0, gone.join(' '))
   const both = params.map(p => p.arg).filter(f => S.STRATA_OWN_FLAGS.has(f) && !['--family', '--model', '--host', '--api-key'].includes(f) || S.STRATA_ACTION_FLAGS.has(f))
   check('no Template parameter is also a flag the launch sets or leaves out', both.length === 0, both.join(' '))
   const kinds = []
   for (const p of params) {
-    const a = bySetup[p.arg]
+    const a = bySetup[p.arg] ?? byServer[p.arg]
     if (!a) continue
     const isSwitch = a.action === 'store_true' || a.action === 'store_false'
     if ((p.type === 'boolean') !== isSwitch) kinds.push(p.arg + ' (switch)')
@@ -858,7 +869,7 @@ print(json.dumps(out))
       if (a.choices.some(c => !have.has(c) && !known.includes(c)) || p.options.some(o => !a.choices.includes(o))) kinds.push(p.arg + ' (choices)')
     }
   }
-  check('Template parameters have the type and choices setup.py gives them', kinds.length === 0, kinds.join(' '))
+  check('Template parameters have the type and choices setup.py or serve/server.py gives them', kinds.length === 0, kinds.join(' '))
   check('KV cell bytes for every precision (setup.py UD_FIT_KV_BYTES)', (() => {
     const m = setup.match(/^UD_FIT_KV_BYTES = \{([^}]*)\}/m)
     if (!m) return false

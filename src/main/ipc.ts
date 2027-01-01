@@ -96,13 +96,13 @@ import { resolveVariants, variantGroups, type LatestInfo, type DuplicateGroup, t
 import { pickEngineType, matchEngineType } from '../shared/engineInstall'
 import { oldInstallVerdict, pinNamesInstall, DEFAULT_ENGINE_CLEANUP, type EngineCleanupSettings, type InstallRef, type PinRef } from '../shared/engineCleanup'
 import { writeInstallMarker, readInstallMarker, isAppInstall, installFacts, setInstallKept, isKeptInstall, setInstallTracking } from './installMarker'
-import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython } from './strataDrafting'
+import { prepareDrafting, runStep, setupDrafterArgs, splitDrafter, venvPython, runConfigPath, customRunConfigPath, withSlotSavePath, writeConfigAtomic } from './strataDrafting'
 import { LineAssembler } from './lineAssembler'
 import {
   STRATA_DATA_DIRNAME, DEFAULT_STRATA_DATA, strataLauncherName, looksLikeStrataClone, strataSourceDir, gitAvailable,
   gitEngineVersionLabel, gitVersionLabel, readHeadCommit, baseTagOf, compareTags, latestRemoteTag, updateGitEngine, githubCloneUrl, cloneGitEngine,
   probeRepoEngine, readRememberedDataDir, resolveStrataData, buildStrataSpawn, strataModuleFile, strataModuleReader,
-  gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom, strataManagedRocmEnv
+  gitEngineInstances, instanceForOs, instanceToCopy, instanceNameFor, cloneGitEngineFrom, strataManagedRocmEnv, withoutStrataServerArg, type StrataSpawnSpec
 } from './strataEngine'
 import { prepareBuildTools, installBuildTools, initBuildToolsState, buildToolsStatus, invalidateBuildToolsCaches, toolPresent, type ToolsPlanStatus, type ToolsContext } from './buildTools'
 import { TOOL_LABELS } from '../shared/buildTools'
@@ -116,7 +116,7 @@ import { initWatchdog, armWatchdog, disarmWatchdog, preferAsOomVictim, recordEng
 import { describeRun } from './runOn'
 import {
   buildFromSource, detectToolchain, repoBranches, remoteBranchCommit, scanSourceBuilds, installedBuildKinds, pruneSupersededBuilds, isSourceBuildDir, engineRuntimeEnv, readSourceMarker,
-  workDirs, type BuildPhase
+  workDirs, type BuildPhase, isStaleCmakeLine
 } from './sourceBuild'
 
 const APP_ROOT = app.isPackaged ? join(app.getPath('userData')) : join(process.cwd())
@@ -2275,13 +2275,13 @@ function checkpointRequest(spec: CardHttpSpec, vars: { filename: string; checkpo
 // --slot-save-path support, disk full, server already gone) is logged and
 // otherwise ignored, since it must never block Stop.
 async function saveSlotCheckpoint(opts: {
-  port: number; modelPath: string; templateId: string; templateName: string; enabled: boolean; apiKey?: string; spec?: CardCheckpoints
+  port: number; modelPath: string; templateId: string; templateName: string; enabled: boolean; apiKey?: string; spec?: CardCheckpoints; dir?: string
 }): Promise<void> {
   try {
     if (!opts.enabled || !opts.modelPath) return
     const settings = await loadSettings()
     const cfg = settings.kvCacheCheckpoints || DEFAULT_KV_CACHE_CHECKPOINTS
-    const dir = await resolveCheckpointFolder()
+    const dir = opts.dir ?? await resolveCheckpointFolder()
     const filename = checkpointFileName(opts.modelPath, cfg.mode, opts.templateName)
     const filePath = join(dir, filename)
     const saveSpec = opts.spec?.save
@@ -2347,13 +2347,13 @@ function findCheckpointForTemplate(dir: string, modelPath: string, mode: 'model'
 // corrupt llama-server's buffer). ctxSize of 0 means native/unbounded, so
 // the guard never applies. Never throws.
 async function restoreSlotCheckpoint(opts: {
-  port: number; modelPath: string; templateId: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints
+  port: number; modelPath: string; templateId: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints; dir?: string
 }): Promise<void> {
   try {
     if (!opts.enabled || !opts.modelPath) return
     const settings = await loadSettings()
     const cfg = settings.kvCacheCheckpoints || DEFAULT_KV_CACHE_CHECKPOINTS
-    const dir = await resolveCheckpointFolder()
+    const dir = opts.dir ?? await resolveCheckpointFolder()
     const filePath = findCheckpointForTemplate(dir, opts.modelPath, cfg.mode, opts.templateName)
     if (!filePath) return
     const entry = checkpointIndex[filePath]
@@ -2403,7 +2403,7 @@ function probeHealth(port: number): Promise<boolean> {
 // so a server that never becomes ready (crashes, hangs on load) isn't polled
 // forever.
 function restoreCheckpointWhenReady(opts: {
-  templateId: string; port: number; modelPath: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints; timeoutMs?: number
+  templateId: string; port: number; modelPath: string; templateName: string; ctxSize: number; enabled: boolean; apiKey?: string; spec?: CardCheckpoints; timeoutMs?: number; dir?: string
 }): Promise<void> {
   const startedAt = Date.now()
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000
@@ -4324,22 +4324,16 @@ export function registerIpcHandlers(): void {
     // harnesses.ts) and the MCP tools address the same id. An explicit --alias
     // in the Template wins.
     if (isLlama && opts.name && !finalArgs.includes('--alias') && !finalArgs.includes('-a')) finalArgs.push('--alias', opts.name)
-    // Force-enable --slot-save-path when checkpointing is active, the same
-    // unconditional way as --metrics above, so the /slots save/restore
-    // endpoints exist regardless of the template's own args. Skipped for
-    // benchmark-driven starts (skipCheckpoint) so a benchmark's fresh-slot
-    // measurement is never contaminated by a leftover checkpoint; opts.
-    // checkpointMode ('disabled'/'enabled') pins this Template's own
-    // checkpointing regardless of the global switch, 'follow' (or unset)
-    // defers to it. The resolved value is what actually got --slot-save-path
-    // on the command line for THIS run, so it (not a fresh re-read of
-    // settings later) is what Stop and the restore-on-ready poll must use.
+    // llama.cpp takes --slot-save-path on its command line. Strata takes the
+    // same folder as slot_save_path in its run config, because setup.py does
+    // not accept server-only flags. Skipped for benchmark-driven starts so a
+    // fresh-slot measurement is never contaminated by a leftover checkpoint.
     let kvCheckpointsEnabled = false
     if (!opts.skipCheckpoint && (isLlama || isStrata)) {
       const kvSettings = await loadSettings()
       kvCheckpointsEnabled = resolveCheckpointEnabled(!!kvSettings.kvCacheCheckpoints?.enabled, builtinCheckpointMode)
       const saveArg = isStrata ? checkpointCard?.checkpoints?.enable?.arg : '--slot-save-path'
-      if (kvCheckpointsEnabled && saveArg && !finalArgs.includes(saveArg)) {
+      if (!isStrata && kvCheckpointsEnabled && saveArg && !finalArgs.includes(saveArg)) {
         finalArgs.push(saveArg, await resolveCheckpointFolder())
       }
     }
@@ -4500,21 +4494,31 @@ export function registerIpcHandlers(): void {
         finalArgs = drafter.argv
         // Inkling-2-Mini's setup writes the drafting itself and honors --drafter off.
         finalArgs.push(...setupDrafterArgs(finalArgs[finalArgs.indexOf('--family') + 1] ?? '', drafter.mode))
-        const strataEnv = await strataSpawnEnv(data.env)
-        strataSpawn = buildStrataSpawn(opts.backendPath, finalArgs, strataEnv)
-        if ('error' in strataSpawn) return { success: false, error: strataSpawn.error }
         const valueAfter = (flag: string) => { const i = finalArgs.indexOf(flag); return i !== -1 ? finalArgs[i + 1] ?? '' : '' }
+        const family = valueAfter('--family'), model = valueAfter('--model')
+        const customSource = valueAfter('--custom-label') ? valueAfter('--gguf-dir') : null
         let setupText: string | null = null
         try { setupText = readFileSync(join(strataSourceDir(opts.backendPath), 'setup.py'), 'utf8') } catch { /* tags stay empty */ }
         const sendLine = (line: string) => sendServerLog({ id: opts.id, name: opts.name, stream: 'stdout', line, ts: Date.now() })
+        const tags = parseFamilyTags(setupText, strataModuleReader(opts.backendPath))
+        const checkpointDir = kvCheckpointsEnabled ? await resolveCheckpointFolder() : null
+        finalArgs = withoutStrataServerArg(finalArgs, checkpointCard?.checkpoints?.enable?.arg ?? '--slot-save-path')
+        checkpointDirectory = checkpointDir ?? undefined
+        const strataEnv = await strataSpawnEnv(data.env)
+        const checkpointError = await prepareStrataCheckpoint({
+          cloneDir: opts.backendPath, args: finalArgs, checkpointDir, env: strataEnv,
+          family, model, customSource, tags, log: sendLine
+        })
+        if (checkpointError) return { success: false, error: checkpointError }
+        strataSpawn = buildStrataSpawn(opts.backendPath, finalArgs, strataEnv)
+        if ('error' in strataSpawn) return { success: false, error: strataSpawn.error }
         await prepareDrafting({
-          cloneDir: opts.backendPath, dataDir: data.dataDir, family: valueAfter('--family'), model: valueAfter('--model'),
-          customSource: valueAfter('--custom-label') ? valueAfter('--gguf-dir') : null,
-          mode: drafter.mode, tags: parseFamilyTags(setupText, strataModuleReader(opts.backendPath)), env: strataEnv,
+          cloneDir: opts.backendPath, dataDir: data.dataDir, family, model, customSource,
+          mode: drafter.mode, tags, env: strataEnv,
           io: { log: (line: string) => { sendLine(line); if (line.startsWith('Drafter:')) emitAppLog(opts.id, opts.name, line) } },
           installOnly: () => {
             const dry = buildStrataSpawn(opts.backendPath, [...finalArgs, '--no-start'], strataEnv)
-            return 'error' in dry ? Promise.resolve(null) : runStep(dry.command, dry.args, dry.options, { log: sendLine })
+            return 'error' in dry ? Promise.resolve(null) : runStrataStep(opts.backendPath, dry, sendLine)
           }
         })
       }
@@ -4712,7 +4716,8 @@ export function registerIpcHandlers(): void {
             templateName: opts.name, ctxSize, enabled: kvCheckpointsEnabled,
             apiKey: extractArgValue(finalArgs, '--api-key') || undefined,
             spec: checkpointCard?.checkpoints,
-            timeoutMs: isStrata ? 60 * 60 * 1000 : undefined
+            timeoutMs: isStrata ? 60 * 60 * 1000 : undefined,
+            dir: checkpointDirectory ?? (checkpointFile ? dirname(checkpointFile) : undefined)
           })
         }
       }
@@ -5131,7 +5136,8 @@ export function registerIpcHandlers(): void {
     if (!opts?.skipCheckpoint && entry.modelPath) {
       await saveSlotCheckpoint({
         port: enginePort, modelPath: entry.modelPath, templateId: id, templateName: entry.templateName || id,
-        enabled: !!entry.checkpointsActive, apiKey: entry.apiKey, spec: entry.checkpoints
+        enabled: !!entry.checkpointsActive, apiKey: entry.apiKey, spec: entry.checkpoints,
+        dir: entry.checkpointDirectory ?? (entry.checkpointFile ? dirname(entry.checkpointFile) : undefined)
       })
     }
     // Kill the whole process tree (children included) and wait for the process
@@ -6326,6 +6332,64 @@ export function registerIpcHandlers(): void {
     const sdks = kinds.map(kind => cardSdk(kind, rootDir, process.platform, cardSdkMin(card.engine.sdkMin, kind), kind === 'rocm' ? family : undefined))
     return mergeCardSdks(sdks).runtimeEnv
   }
+  async function runStrataStep(clone: string, spec: StrataSpawnSpec, log: (line: string) => void): Promise<number | null> {
+    let stale = false
+    const watched = (line: string) => {
+      if (isStaleCmakeLine(line)) stale = true
+      log(line)
+    }
+    const code = await runStep(spec.command, spec.args, spec.options, { log: watched })
+    if (code === null || code === 0 || !stale || isEngineRunningFrom(clone)) return code
+    const root = resolve(strataSourceDir(clone))
+    const dir = resolve(root, 'build-hip')
+    if (dirname(dir) !== root || !existsSync(dir)) return code
+    log(`CMake's remembered state in ${dir} is out of date. Removing it and retrying the setup ...`)
+    try { await fsPromises.rm(dir, { recursive: true, force: true }) } catch (err) {
+      log(`Could not remove ${dir}: ${(err as Error).message}`)
+      return code
+    }
+    return runStep(spec.command, spec.args, spec.options, { log: watched })
+  }
+  async function prepareStrataCheckpoint(opts: {
+    cloneDir: string
+    args: string[]
+    checkpointDir: string | null
+    env: NodeJS.ProcessEnv
+    family: string
+    model: string
+    customSource?: string | null
+    tags: Record<string, string>
+    log: (line: string) => void
+  }): Promise<string | null> {
+    const src = strataSourceDir(opts.cloneDir)
+    const find = () => {
+      const direct = opts.customSource ? customRunConfigPath(src, opts.customSource) : runConfigPath(src, opts.tags, opts.family, opts.model)
+      if (direct && existsSync(direct)) return direct
+      if (opts.customSource || !opts.model) return null
+      const suffix = `-${opts.model.toLowerCase()}.json`
+      try {
+        const matches = readdirSync(src).filter(n => /^strata-.+\.json$/.test(n) && n.endsWith(suffix)).sort()
+        return matches.length === 1 ? join(src, matches[0]) : null
+      } catch { return null }
+    }
+    let cfgPath = find()
+    if (!cfgPath && opts.checkpointDir) {
+      const spec = buildStrataSpawn(opts.cloneDir, [...opts.args, '--no-start'], opts.env)
+      if ('error' in spec) return spec.error
+      const code = await runStrataStep(opts.cloneDir, spec, opts.log)
+      if (code !== 0) return `Strata setup failed while preparing checkpoint storage (exit ${code ?? 'none'})`
+      cfgPath = find()
+    }
+    if (!cfgPath) return opts.checkpointDir ? 'Strata did not write a run config for checkpoint storage' : null
+    try {
+      const next = withSlotSavePath(readFileSync(cfgPath, 'utf8'), opts.checkpointDir)
+      if (!next) return `Strata run config is not valid JSON: ${cfgPath}`
+      if (next.changed) writeConfigAtomic(cfgPath, next.text)
+    } catch (err) {
+      return `Could not update Strata checkpoint storage: ${(err as Error).message}`
+    }
+    return null
+  }
   // The launcher builds Strata too. Give that setup the managed SDK so it does
   // not install a second ROCm when the app already has one for this GPU.
   async function strataSpawnEnv(extraEnv: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
@@ -6361,7 +6425,7 @@ export function registerIpcHandlers(): void {
       const spawnSpec = buildStrataSpawn(clone, [...argv, '--no-start'], await strataSpawnEnv(data.env))
       if ('error' in spawnSpec) return spawnSpec.error
       log(`Building ${t.name} after the update (setup for "${template.name}", without starting it) ...`, true)
-      const code = await runStep(spawnSpec.command, spawnSpec.args, spawnSpec.options, { log })
+      const code = await runStrataStep(clone, spawnSpec, log)
       if (code === 0) { log('Build finished.', true); return null }
       log(`Build did not finish (exit ${code ?? 'none'}); it is tried again when a Template starts.`, true)
       return `the build after the update did not finish (exit ${code ?? 'none'}), see its log`

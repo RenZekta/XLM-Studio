@@ -339,6 +339,21 @@ export function resolveStrataData(s: StrataDataSettings, backendRoot: string): {
 
 export interface StrataSpawnSpec { command: string; args: string[]; options: SpawnOptions }
 
+// setup.py and serve/server.py have different argument parsers. The checkpoint
+// path belongs in the run config, not in setup's command line.
+export function withoutStrataServerArg(args: string[], flag: string): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === flag) {
+      if (i + 1 < args.length && !args[i + 1].startsWith('--')) i++
+      continue
+    }
+    if (!arg.startsWith(flag + '=')) out.push(arg)
+  }
+  return out
+}
+
 // Strata's setup prefers ROCM_PATH to downloading wheels. The family selects
 // the device libraries; without a detected family, use the newest managed SDK.
 export function strataManagedRocmEnv(rootDir: string, family: string | undefined, extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
