@@ -54,7 +54,7 @@ for (const a of ['--vram', '--ram']) {
 const names = card.params.categories.map(c => c.name)
 check('the categories follow the llama.cpp order', names.join() === 'Model,Context Window,GPU,Performance,Prompt Cache,Sampling,Server,Logging', names.join())
 const kinds = card.params.blocks.map(b => b.kind).sort().join()
-check('the card uses the shared blocks', kinds === 'context,mmproj,reasoning,sampling,speculation', kinds)
+check('the card uses the shared blocks', kinds === 'context,mmproj,override,reasoning,sampling,speculation', kinds)
 const bound = L.blockBoundArgs(card.params.blocks)
 for (const a of ['--drafters', '--draft-vocab', '--mmproj', '--mmproj-weights', '--image-max-tokens', '--context', '--reasoning-budget-tokens', '--reasoning-budget-message', '--ctx-2x'])
   check(`${a} is drawn by a block, not listed twice`, bound.has(a))
@@ -86,6 +86,11 @@ check('expert pruning sends the rule and the rank', tokens({ '--expert-prune': 8
 check('expert pruning at 0 sends nothing, and a typed RULE:RANK goes through', tokens({ '--expert-prune': 0 }, moe).length === 0 && tokens({ '--expert-prune': 'skip:3' }, moe).join(' ') === '--expert-prune skip:3')
 check('the options of a mixture of experts are hidden for a dense model', tokens({ '--expert-prune': 8, '--mtp-window': 'on' }).length === 0)
 check('the cache sizes are sent with the G', tokens({ '--cache-size': 64, '--cache-write-budget': 20 }).join(' ') === '--cache-size 64G --cache-write-budget 20G', tokens({ '--cache-size': 64, '--cache-write-budget': 20 }).join(' '))
+check('Ares automatic disk checkpoints use a folder and size', (() => {
+  const args = R.automaticCheckpointArgs(card, {}, { checkpointDir: '/checkpoints', checkpointName: 'model-template' })
+  return card.checkpoints.enable.directory === true && args['--cache'] === '/checkpoints/model-template.cache' && args['--cache-size'] === 32
+})())
+check('Ares checkpoint saving uses the shared override block', card.params.blocks.some(b => b.kind === 'override' && b.key === '__checkpointMode'))
 check('the options Ares added are listed', ['--keys', '--mtp-window', '--draft-device', '--cache-write-budget'].every(a => R.cardParamMap(card).has(a)))
 check('the context block shows no note, like the other editors', !card.params.blocks.find(b => b.kind === 'context').note)
 

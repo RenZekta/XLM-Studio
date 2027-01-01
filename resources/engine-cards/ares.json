@@ -959,6 +959,36 @@
     ],
     "blocks": [
       {
+        "id": "checkpoint",
+        "kind": "override",
+        "section": "Prompt Cache",
+        "control": "choice",
+        "key": "__checkpointMode",
+        "choices": [
+          {
+            "value": "follow",
+            "label": "Follow global"
+          },
+          {
+            "value": "disabled",
+            "label": "Disabled"
+          },
+          {
+            "value": "enabled",
+            "label": "Enabled"
+          }
+        ],
+        "label": "Automatic Checkpoint Saving",
+        "note": "Per-preset override control - --cache",
+        "row": "Automatic Checkpoint Saving",
+        "texts": {
+          "disabled": "This preset never saves or restores a conversation checkpoint, even while KV Cache Checkpoints is on globally.",
+          "enabled": "This preset always saves or restores a conversation checkpoint, even while KV Cache Checkpoints is off globally."
+        },
+        "title": "Automatic Checkpoint Saving",
+        "keywords": "automatic checkpoint saving --cache checkpoint save"
+      },
+      {
         "id": "mmproj",
         "kind": "mmproj",
         "section": "Model",
@@ -1077,6 +1107,17 @@
   "overrides": {
     "global": {
       "parallel": "--parallel"
+    }
+  },
+  "checkpoints": {
+    "automatic": true,
+    "enable": {
+      "arg": "--cache",
+      "value": "{checkpointDir}/{checkpointName}.cache",
+      "directory": true
+    },
+    "also": {
+      "--cache-size": 32
     }
   }
 }
